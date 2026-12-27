@@ -33,7 +33,8 @@ new one: `display/`, `pty/` and `input.rs` here, the `viewer` and `input_*` modu
 `merkur-client`, `merkur-codec`, `merkur-fec`, and the edge's `splice.rs`. A wait there is
 for the event itself. A call that has to stay carries an `#[expect]` whose reason names
 the signal the platform does not give; tests are exempt. The owner loop in `lib.rs` holds
-the daemon's deadlines and is outside the rule.
+the daemon's deadlines and is outside the rule; the one that holds display output back is the
+presentation period in `display.md`.
 
 Crates are on edition 2024, toolchain pinned by `rust-toolchain.toml`; new crates start on
 2024. Vendored `[patch.crates-io]` crates keep whatever upstream ships (see

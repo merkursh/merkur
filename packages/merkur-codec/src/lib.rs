@@ -280,8 +280,10 @@ pub fn snapshot_graphics_budget(columns: u16, rows: u16) -> Option<usize> {
 /// adds the MZ refusal count to the display ACK. Version 39 seals a display
 /// datagram under a one-byte counter and sends its header, and a small row, as
 /// what differs from an acknowledged one ([`link`]); one hash over the screen
-/// ([`check`]) replaces the digest of every row.
-pub const VERSION: u8 = 39;
+/// ([`check`]) replaces the digest of every row. Version 40 retrains the MZ
+/// prior, keeps fourteen recent colours a slot instead of eight, and codes run
+/// lengths, first columns and cell counts in more contexts.
+pub const VERSION: u8 = 40;
 pub const PATCH_FLAG_RESET: u8 = 1 << 0;
 pub const PATCH_FLAG_PRESENTATION_COHERENT: u8 = 1 << 1;
 pub const PATCH_FLAG_PRESENTATION_END: u8 = 1 << 2;

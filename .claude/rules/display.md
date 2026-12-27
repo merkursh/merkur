@@ -36,9 +36,10 @@ health. The one-line versions:
   both ends fold from acknowledged frames' symbol traces; a retrained model regenerates the
   browser calibration fixtures and test grids (`packages/display-fixture`). An epoch is used
   only after a datagram declaring it is acknowledged, and a browser refuses a declaration it
-  cannot build. Copies name item runs of an earlier entry of the frame or of a complete row of
-  an acknowledged datagram, which the browser kept as the frame carried it: of the frame's
-  display generation (counted from the presentation id) or the one before (by sequence; a
+  cannot build. When a declaration starts, what carries it and when it ends never follow a typed
+  key's echo (`MzPeerState::may_echo`). Copies name item runs of an earlier entry of the frame or of a
+  complete row of an acknowledged datagram, which the browser kept as the frame carried it: of the
+  frame's display generation (counted from the presentation id) or the one before (by sequence; a
   snapshot is datagram 0). Both ends run the same `MzGenerations`, the daemon's over a superset,
   so it never names a retired row. Rows and epochs survive generations and resizes; traces and
   declarations are a generation's. An unresolvable copy or epoch is a lost datagram, never a

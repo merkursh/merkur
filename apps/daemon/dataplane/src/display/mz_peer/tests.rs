@@ -136,7 +136,7 @@ fn applied(seq: u32, row: u16, cells: &RowCells) -> MzFact {
     MzFact::Applied {
         seq,
         rows: vec![(row, RowCells::clone(cells))],
-        coded: false,
+        fold: MzFold::Apart,
         declared: None,
     }
 }
@@ -165,7 +165,7 @@ impl Model {
 
     fn apply(&mut self, fact: &MzFact, floor: Option<u32>) {
         match fact {
-            MzFact::Cells(_) => {}
+            MzFact::Cells(_) | MzFact::Answered(_) => {}
             MzFact::Applied { seq, rows, .. } => {
                 for (row, cells) in rows {
                     let key = (self.generation, *seq, *row);
@@ -828,4 +828,44 @@ fn failed_forms_and_last_content_owners_return_whole_arcs() {
     drop(valid);
     let form = take_source_form();
     assert_eq!(Arc::as_ptr(&form), address);
+}
+
+/// A state over `frames`, acknowledged datagrams that count, each with a trace.
+fn counted(frames: impl IntoIterator<Item = (u32, MzFold)>) -> MzPeerState {
+    let mut state = MzPeerState::default();
+    for (seq, fold) in frames {
+        state.keep_trace(seq, &[0; 8]);
+        state.apply(MzFact::Applied { seq, rows: Vec::new(), fold, declared: None });
+    }
+    state
+}
+
+#[test]
+fn a_declaration_starts_at_the_same_frame_whatever_form_its_frames_took() {
+    let last = u32::try_from(EPOCH_FOLD_DATAGRAMS).expect("a small count");
+    let form = |raw: bool| if raw { MzFold::Raw } else { MzFold::Coded };
+    for every in [2, 3, 5] {
+        let mut short = counted((1..last).map(|seq| (seq, form(seq % every == 0))));
+        assert!(short.declaration(last + 1).is_none());
+        let mut due = counted((1..=last).map(|seq| (seq, form(seq % every == 0))));
+        let declaration = due.declaration(last + 1).expect("due");
+        assert_eq!(declaration.datagrams.count_ones(), last - last / every);
+    }
+    let mut echoes = counted((1..=2 * last).map(|seq| (seq, MzFold::Apart)));
+    assert!(echoes.declaration(2 * last + 1).is_none());
+}
+
+#[test]
+fn an_echo_is_what_an_input_may_have_drawn_and_a_monitors_row_is_not() {
+    let mut state = MzPeerState::default();
+    assert!(!state.may_echo(0), "no input yet");
+    assert!(state.may_echo(1));
+    assert!(state.may_echo(1), "coding a flush answers nothing");
+    state.apply(MzFact::Answered(1));
+    assert!(!state.may_echo(1), "the input was answered");
+    assert!(state.may_echo(2));
+    let reaches = |rows: &[u16]| one_character_reaches(5, rows.iter().copied());
+    assert!(reaches(&[]) && reaches(&[5]));
+    assert!(reaches(&[4, 5]), "it wrapped");
+    assert!(!reaches(&[3, 5]), "an editor's ruler");
 }

@@ -909,6 +909,38 @@ impl DisplaySim {
         );
     }
 
+    /// Whether the peer's next flush may answer a typed character.
+    pub(crate) fn may_echo(&self, peer_id: &str) -> bool {
+        let peer = self.peers.get(peer_id).expect("peer exists");
+        let mz = peer.display_cache.references.shared();
+        mz.lock().may_echo(self.terminal.answerable_inputs())
+    }
+
+    /// The oldest key on its way to the daemon arrives.
+    fn take_daemon_input(&mut self) -> SimWake {
+        let input = self.pending_daemon_inputs.remove(0);
+        self.now_ms = self.now_ms.max(input.release_at_ms);
+        if input.peer_id.is_empty() {
+            self.terminal.observe_user_input(
+                true,
+                TerminalState::bytes_leave_line_editor(&input.input_bytes),
+            );
+            return SimWake::Pty;
+        }
+        self.write_input(&input.peer_id, input.input_seq, &input.input_bytes, true);
+        // A recorded session's output is scheduled on its own.
+        if !input.echo_bytes.is_empty() {
+            self.enqueue_pty_write(
+                0.0,
+                PendingPtyWrite {
+                    release_at_ms: 0.0,
+                    bytes: input.echo_bytes,
+                },
+            );
+        }
+        SimWake::Input
+    }
+
     /// The peer was sent a state without its presentation END.
     pub(crate) fn peer_owes_an_end(&self, peer_id: &str) -> bool {
         self.peers
@@ -1000,6 +1032,7 @@ impl DisplaySim {
     }
 
     /// Schedule a key's arrival at the daemon, with no echo of its own.
+    /// An empty `peer_id` is a device this simulation has no link to.
     pub(crate) fn schedule_daemon_input(
         &mut self,
         delay_ms: f64,
@@ -2348,20 +2381,7 @@ impl DisplaySim {
             return Some(SimWake::BrowserKey);
         }
         if input_at_ms.is_some_and(|at_ms| at_ms <= next_at_ms) {
-            let input = self.pending_daemon_inputs.remove(0);
-            self.now_ms = self.now_ms.max(input.release_at_ms);
-            self.write_input(&input.peer_id, input.input_seq, &input.input_bytes, true);
-            // A recorded session's output is scheduled on its own.
-            if !input.echo_bytes.is_empty() {
-                self.enqueue_pty_write(
-                    0.0,
-                    PendingPtyWrite {
-                        release_at_ms: 0.0,
-                        bytes: input.echo_bytes,
-                    },
-                );
-            }
-            return Some(SimWake::Input);
+            return Some(self.take_daemon_input());
         }
         if pty_at_ms.is_some_and(|at_ms| at_ms <= next_at_ms) {
             let write = self.pending_pty_writes.remove(0);
@@ -4049,7 +4069,7 @@ mod tests {
 #[cfg(test)]
 mod mz_census {
     use super::*;
-    use crate::display::compressor::{MZ_DISABLED_FOR_CENSUS, MZ_TRAINER};
+    use crate::display::compressor::MZ_DISABLED_FOR_CENSUS;
     use crate::display::viewer::SimViewers;
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -4394,26 +4414,6 @@ mod mz_census {
             totals.iter().map(|total| total.preparations).sum::<usize>());
         assert_eq!(totals[1].diverged_rows, 0, "a browser grid diverged under MZ");
         assert_eq!(totals[0].diverged_rows, 0, "a browser grid diverged without MZ");
-    }
-
-    /// Regenerate `packages/merkur-codec/src/mz/model_data.rs` from every
-    /// frame the daemon codes while replaying the recordings, within
-    /// `MERKUR_MZ_TABLE_KIB` (256 by default) of decode tables.
-    #[tokio::test(flavor = "current_thread")]
-    #[ignore = "writes the MZ model from MERKUR_DISPLAY_RECORDINGS"]
-    async fn mz_train_model() {
-        *MZ_TRAINER.lock().expect("trainer") = Some(Default::default());
-        for recording in recordings() {
-            replay(&recording, true, 0).await;
-        }
-        let trainer = MZ_TRAINER.lock().expect("trainer").take().expect("trainer");
-        let kib: usize = std::env::var("MERKUR_MZ_TABLE_KIB").map_or(256, |v| v.parse().expect("KiB"));
-        let data = trainer.model_data(kib * 1024);
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../packages/merkur-codec/src/mz/model_data.rs");
-        std::fs::write(&path, merkur_codec::mz::train::MzTrainer::model_source(&data))
-            .expect("write the model");
-        println!("wrote {} bytes of model data to {path:?}", data.len());
     }
 }
 

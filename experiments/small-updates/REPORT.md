@@ -339,7 +339,7 @@ Every side is changed on the branch; there is no switch and no old path.
 - TypeScript: `packages/shared/src/transport.ts`, `packages/protocol/src/index.ts`, `apps/web/src/transport/browser-client-session.ts`, `scripts/analyze-quic-netlog.ts`.
 - Theory and gates: `tools/tamarin/merkur_record.spthy` and its README, `scripts/tamarin.ts`, `scripts/security-review.ts`, the fuzz targets in `tools/bolero/`, the simulator's client in `tools/sim/`, and the benchmarks' native daemon (`merkur-client/examples/browser_session_oracle.rs`, `scripts/perf/client-session-fixture.ts`).
 - Docs and rules: `docs/session-wire-spec.md` §7.5, `docs/security.md`, `docs/transport.md`, `docs/display-invariants.md`, and the `display`, `protocol`, `client-core` and `crypto-bootstrap` rules.
-- `merkur_codec::VERSION` is 39.
+- `merkur_codec::VERSION` was 39 for this design; section 11 makes it 40.
 
 ### Proofs
 A new theory, `tools/tamarin/merkur_record.spthy`, models the datagrams of a session in both directions: whole and short forms, the replay guard they share, and the reference a datagram names. **Tamarin 1.12.0 verified all 14 lemmas** through the repository's own gate (`tamarin:prove`):
@@ -358,7 +358,7 @@ The session and rebind theories were not proved again. Their files changed, but 
 
 - Phase 1's padding hid one plain typed character. The reviews showed that it did not hide several at once, a styled one, or one beside a screen check. Now characters go as plain bits and the datagram is padded to the worst case.
 - **A typed space** was the hard one, and gave away where words end. It changes no cell, so it left as a frame without rows, today as well as in my design. Padding that frame to a fixed length hid it only when keys were far apart. Now it is sent as a letter is sent, whether or not the daemon can tell that it answers a key. My first rule asked that. The last review found two everyday orders where the answer is wrong: an echo slower than the next key, and an echo that overtakes the count of its own key. A test types the same line with letters and with spaces through the real send path, on four links, in eleven rhythms that include those two orders, and at the edge of the screen. With the first rule put back, 16 of its lines differ. Every datagram leaves at the same time, and wherever each key is acknowledged before the next it has the same length.
-- One leak is left there. When keys come faster than acknowledgements, and for the first key of a new line, the row goes whole and compressed. Its length depends on its text, and in the test a space changed it by up to 5 bytes. Any compressed row has this, today's included. Hiding it would mean padding every such row.
+- One leak is left there. When keys come faster than acknowledgements, and for the first key of a new line, the row goes whole and compressed. Its length depends on its text, and in the test a space changed it by up to 5 bytes. On longer lines it was up to 16, because of the epoch declaration; section 11 removes that part. Any compressed row has the rest, today's included. Hiding it would mean padding every such row.
 - In a real session every ASCII character, a space over a blank cell included, is 24 bytes. The first Cyrillic, accented or euro character after ASCII is 25 and a wide one 28. Measured with padding off and on, before spaces were sent as rows, padding adds 0 to 7% to all downstream bytes, 13% on the spinner, and up to 2% upstream. Sending spaces as rows adds nothing at the median, at most 3.8% without loss and 7.5% with it, on nvim at 200x60. Every number above includes both.
 - An observer can still see a run of equal characters written at once, whether anything was echoed (as today, as an extra datagram), and the length of a compressed frame, which a frame uses when that is smaller.
 - An input run's length says how many records it holds and how long they are, never what they say.
@@ -379,7 +379,7 @@ The session and rebind theories were not proved again. Their files changed, but 
 - *Recordings:* all requested programs, both sizes, with keys; Mosh received the keys through mosh-client, half a round trip early so that they arrive at their recorded times. The two btop recordings are measured but **not published**, because btop draws the machine it runs on.
 - *Mosh:* loss was applied downstream only. The full-screen gradient at 200x60 ran 30 to 67 ms late in all its runs and at 120x40 15 to 24 ms late; I kept both rather than discard them. No light run was more than 8 ms late. Mosh was run once, in phase 1; both phases are compared with those runs.
 - *Merkur:* a relay path only, no loss of what the browser sends, no prediction, and display credit never short.
-- *Training:* the MZ model was not retrained. The header and upstream tables were trained on `training/`, 18 separate recordings.
+- *Training:* sections 1 to 10 use the MZ model as it was; section 11 retrains it. The header and upstream tables were trained on `training/`, 18 separate recordings.
 - *The earlier arms* are rebuilt from their commits; the branch tip has only the final design.
 - *Branch:* `claude/small-updates-experiment` on origin holds another run of this same experiment, with its own report and different code. I did not push over it. This work is on `claude/small-updates-experiment-2`.
 - *Hooks:* installed, none bypassed. The security-review skill could not run (`fatal: ambiguous argument 'origin/HEAD...'`), so the review notes on my commits are my own.
@@ -394,3 +394,161 @@ The session and rebind theories were not proved again. Their files changed, but 
 4. **Then stop on bytes.** Half of what is left is tags. Two things would still matter, and both are your decisions: the parity datagram per small update, which is what loses to Mosh on lossy links, and the heartbeat period, which is what loses on an idle prompt.
 
 `results/TABLES.md` has every table per recording, loss rate and arm. `results/` has one line per run.
+
+## 11. The MZ model, retrained on more kinds of programs
+
+**Keep it. Compressed display bytes fall 7.6% on programs the model never saw and 8.2% on the measuring set, and btop falls 15% at 120x40 and 11% at 200x60. The length of a typed line no longer moves with the epoch declaration: at most 5 bytes instead of 16, in a shell or in an editor with a ruler. One held-out recording, micro at 120x40, sends up to 3% more in all, with parity. Of 14 recordings, only btop at 200x60 still costs more than Mosh per screen, 1.11 times (before: 1.23). With FEC it is 1.43 times (before: 1.50), and the flood at 200x60 is 1.46.**
+
+Every figure here is a measurement in the simulator, against commit `dccddd93`, unless it says *estimate*.
+
+### Where btop's bytes went
+
+At 200x60, 10,489 bytes of compressed rows: colours 4,107, glyphs 3,979, item tags 625, copies 534, run lengths 491, row heads 461, literal-or-copy choices 292. Cells sent again although unchanged are about 6%. So it was partly the prior and partly the contexts:
+
+- Eight recent colours were too few for a gradient. Now fourteen.
+- A run's length was coded alike for a border, a fill and a space. Now by the class of the character, blanks apart.
+- A row's first column and its cell count were coded without knowing whether rows begin at column 0. Now by that.
+
+### Training
+
+What the shipped model was trained on is not in this repository, so it could not be repeated. The trainer moves the shipped model instead: each old table counts as 64 symbols, no context is dropped, and one recording counts for at most 30,000 symbols.
+
+- *Training set:* 60 recordings, of which 54 are in `training/`. The other six are btop and htop. They show the machine they ran on, so they are not here, **and the exact model cannot be made again from this repository alone.** The model holds symbol frequencies, no text.
+- *Order of work:* the committed model is what the committed trainer writes with the committed encoder and send path, from the shipped model and these 60 recordings.
+- *Choosing:* contexts, weights and the cap were chosen on the held-out set: calcurse, lynx, micro, nano, ranger, rich, visidata and a tools session in `heldout/`, and top and glances, which are not here. The measuring set was not used to choose.
+
+### The send path
+
+Two changes beside the model, both in `apps/daemon/dataplane/src/display/`.
+
+**The declaration no longer follows the text.** The daemon used to count acknowledged *compressed* frames. After 32 it declared an epoch, 14 bytes on every compressed frame until one was acknowledged. One character could decide whether a short row was compressed, so it moved the declaration by a datagram, and there the 14 bytes made another short row go out raw. Now the first flush after an input is taken for a typed echo, and so is each later one that changed only the cursor's row (and the row above, when it wrapped), until a wider one comes. It does not count, is not folded, and carries no declaration. Every other frame counts, compressed or raw. A frame small enough to have both forms never carries one.
+
+`a_long_typed_line_sends_what_letters_send` types 60 lines of 60 and 100 random keys at 40 columns, each with a space and with three letters in one place, in the two rhythms where keys outrun acknowledgements, on the typing device and on one that watches, in a shell and in an editor that also writes the column on its last row. For every other text the program first prints 40 updates, so that a declaration is due as the typing starts. That is 480 lines:
+
+| send path | model | lines over 5 bytes | largest difference |
+|---|---|--:|--:|
+| before | shipped | 33 of 480 | 16 |
+| before | retrained | 26 of 480 | 13 |
+| after | retrained | 0 of 480 | 3 |
+
+With the new code, six more random sets without the 40 updates: at most 4. With 24, 32 or 40 updates before every line, and echoes 1 or 60 ms after their keys: at most 5, where the two rows before differ on 9 to 29 lines by 12 to 16. Those 5 bytes are the row's own text in a compressed row. Removing them would mean sending such rows raw or padded, and was not tried.
+
+What was tried on the way, bytes against the first version of this section on the held-out set at 74 ms, and on the two long btop recordings:
+
+- Leaving out every flush of the cursor's row, input or not: -1.0%, but btop +3.6% (+8.6% at 20 ms). btop writes its own one-row updates there, so its epoch came late.
+- The same with a lower count, 6 to 24: worse held out at every step down.
+- Counting, but never folding, frames small enough for both forms: +0.6%, and still 11 bytes apart on one line.
+- Asking whether an input came first: -0.4%, btop -2.0%. But an editor's flush, with its ruler, was wider than an echo and still differed by 11 to 12 bytes.
+- The last one, and always compressing a frame that may carry a declaration: 6 bytes on one line, but against the last one +0.3% held out, +0.4% measuring and +4.9% on the spinner.
+- Asking whether an input came first, and leaving out the first flush after one whatever its width: 3 bytes, and against asking alone +0.03% held out and +0.02% measuring. Kept.
+
+Not covered: what one key draws after its first wide flush, or when that flush was lost, was thrown away before it was sent, or held other output. Those frames count and may carry a declaration. No test measures this, and all length tests here run without loss.
+
+**The planner's row prices carry over.** It keeps separate prices for frames with and without held rows, and with and without an epoch. The first acknowledged row, or the first epoch, started a set with no prices, so it assumed half of raw: 950 bytes for a 34-row nvim repaint that took 160. It cut the repaint into five datagrams to fit sizes that were not there. The old model had the same fault and happened to cut into two. An empty set now starts from the nearest one with observations.
+
+One coarseness is left. All rows up to 512 bytes share one price, so a few tiny typed rows, which cost over half of raw, raise the price of a wide one. micro at 120x40 shows it: a 24-row repaint goes out in five datagrams.
+
+### Bytes
+
+60 Hz, no loss. "Compressed" is the display payload; "all" is every byte down.
+
+| set | recordings | round trip | compressed | all | least gain |
+|---|--:|--:|--:|--:|---|
+| held-out | 20 | 74 ms | -7.6% | -4.2% | micro 200x60, -2.4% |
+| held-out | 20 | 20 ms | -9.3% | -4.4% | micro 200x60, -2.6% |
+| measuring | 30 | 74 ms | -8.2% | -3.9% | spinner 200x60, +0.2% (5 bytes) |
+| measuring | 30 | 20 ms | -8.0% | -3.9% | spinner 200x60, -0.0% |
+| two longer btop recordings, held out | 2 | 74 ms | -11.1% | -8.9% | 200x60, -10.1% |
+| two longer btop recordings, held out | 2 | 20 ms | -15.6% | -10.9% | 200x60, -14.2% |
+
+At 50 and 110 ms, held-out -8.4% and -7.0%, measuring -8.1% and -8.9%. At 3% loss, 74 ms and three seeds, -7.6% and -8.0%. Percentages are geometric means over recordings.
+
+Screen for screen at 74 ms, payload bytes per screen, and against Mosh:
+
+| recording | before | after | Merkur/Mosh | with FEC |
+|---|--:|--:|--:|--:|
+| btop 120x40 | 326 | 276 | 0.88 -> 0.74 | 1.00 -> 0.80 |
+| btop 200x60 | 614 | 555 | 1.23 -> 1.11 | 1.50 -> 1.43 |
+| bat 120x40 | 725 | 633 | 0.78 -> 0.68 | 0.84 -> 0.68 |
+| bat 200x60 | 965 | 859 | 0.76 -> 0.68 | 1.01 -> 0.82 |
+| flood 120x40 | 1,224 | 1,194 | 0.93 -> 0.91 | 0.99 -> 0.93 |
+| flood 200x60 | 1,901 | 1,805 | 1.02 -> 0.96 | 1.53 -> 1.46 |
+| git log 120x40 | 311 | 270 | 0.84 -> 0.73 | 0.88 -> 0.73 |
+| git log 200x60 | 449 | 403 | 0.98 -> 0.88 | 1.07 -> 0.93 |
+| gradient 120x40 | 5,629 | 5,404 | 0.60 -> 0.58 | 0.74 -> 0.71 |
+| gradient 200x60 | 12,994 | 12,687 | 0.60 -> 0.59 | 0.76 -> 0.75 |
+| bash typing 120x40 | 40 | 40 | 0.47 | 0.47 |
+| spinner 120x40 | 37 | 37 | 0.38 | 0.38 |
+| nvim insert 120x40 | 124 | 119 | 0.88 -> 0.84 | 0.97 -> 0.88 |
+| vim motions 120x40 | 95 | 90 | 0.69 -> 0.65 | 0.80 -> 0.69 |
+
+Mosh was not run on the held-out set.
+
+### Correctness, latency and cost
+
+- No run diverged, refused a frame or left an update unshown, in all 490 runs of each model.
+- Without loss, mean, p50 and p95 latency are identical in every run. With 3% loss, 60 seeds each on five recordings, among them each whose p95 or p99 moved with three seeds, no mean differs beyond its noise (largest, btop 120x40: -0.27 +- 0.26 ms).
+- Codec CPU, both models in one process on the same rows, one core, median of 61 paired rounds, mean over recordings. Without an epoch: encode -1.5%, decode -2.3%. With one: encode -1.5%, decode -3.2%. The worst recording encodes 2.2% slower, and the worst decodes 2.7% slower. Read encode as unchanged: runs differ by about 2%. To pay for the new contexts, a frame that goes out from the static model is no longer walked twice, and the decoder's colour list got cheaper. The daemon's planning time was not measured apart.
+- Size: tables 76,076 -> 77,219 bytes. The browser's terminal module, from the release build: 686,871 -> 686,944 bytes, gzipped 300,665 -> 301,671.
+
+### What got worse
+
+- micro at 120x40, held out, sends 1.6 to 3.1% more in all at 50, 74 and 110 ms (at most 285 bytes of 9,243), and at 200x60 up to 1.3%. The compressed bytes are fewer. One repaint goes out in four more datagrams, and those earn one more parity datagram. The price of a repaint above is why, and it starts with the wider echo rule. At 20 ms both are smaller.
+- The held-out tools session, with its screens far apart at a 20 ms round trip, sends 11 more bytes of 2,687. Raw frames count now, so it declares an epoch it is too short to use. At 74 ms and above it is smaller than before.
+- The spinner at 200x60 sends 5 more bytes at 74 ms, of 2,504 compressed.
+
+### Not done
+
+The model and its contexts change the wire, so `merkur_codec::VERSION` is 40.
+
+- **A palette in the epoch.** 94 to 96% of the 24-bit colours btop sends in full were sent in an earlier frame. *Estimate:* 2 to 4% off btop, at most 0.4% elsewhere. Not built.
+- Not run: `test:e2e:transport`, and the full `bazel test //...`, whose browser and Redis tests need downloads this machine's network refuses. No live session, real browser or phone has run this.
+
+Tests: `bazel test //:protocol //:rust_lint //packages/merkur-codec/... //packages/display-fixture/...` ran 481 targets, and 475 pass, the typed-space test and its longer version among them. The other six (the dataplane, two of the edge, traversal, the native client and the edge network control) fail on the unchanged code here as well; the logs show a missing IPv6 loopback. Test by test, the dataplane's 53 failures are the same 53. The web test that reads the regenerated grids passes.
+
+Runs are in `results/model/replays.jsonl`, one line each. The recordings' made-up home is `/tmp/rec/<name>/home/demo`.
+
+## 12. Both together
+
+The burst rule of `BURSTS.md` and the model and send path of section 11, in one build. 60 Hz, 74 ms, 1 ms turns; the daemon believes 20 ms and 60 Hz, as in section 1. "Before" is commit `dccddd93`. 3% is the mean of three seeds. Bytes are every byte down, p99 is the slowest hundredth of the updates in milliseconds.
+
+| recording | Mosh 0% | before 0% | after 0% | after/Mosh | p99 0% | before 3% | after 3% | p99 3% |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| bash-typing-120x40 | 55,511 | 19,419 | 19,136 | 0.34 | 37 → 37 | 36,981 | 36,477 | 37 → 37 |
+| cyrillic-120x40 | 42,452 | 13,504 | 13,460 | 0.32 | 37 → 37 | 25,447 | 25,375 | 37 → 37 |
+| fast-typist-120x40 | 62,193 | 23,494 | 23,132 | 0.37 | 37 → 37 | 46,147 | 45,300 | 37 → 37 |
+| idle-prompt-120x40 | 2,026 | 3,308 | 3,284 | 1.62 | 37 → 37 | 3,308 | 3,284 | 37 → 37 |
+| nvim-insert-120x40 | 48,421 | 22,291 | 20,571 | 0.42 | 37 → 37 | 39,124 | 37,116 | 37 → 37 |
+| password-120x40 | 9,408 | 3,730 | 3,699 | 0.39 | 37 → 37 | 6,028 | 5,983 | 112 → 112 |
+| spinner-120x40 | 36,862 | 10,963 | 10,964 | 0.30 | 37 → 37 | 20,060 | 20,056 | 37 → 37 |
+| status-clock-120x40 | 12,484 | 7,084 | 6,033 | 0.48 | 37 → 37 | 10,218 | 8,966 | 62 → 62 |
+| tui-input-120x40 | 38,759 | 15,978 | 15,714 | 0.41 | 37 → 37 | 29,875 | 29,369 | 37 → 37 |
+| vim-motions-120x40 | 19,962 | 13,318 | 11,599 | 0.58 | 37 → 37 | 19,546 | 17,767 | 37 → 37 |
+| heavy-bat-120x40 | 3,673 | 34,509 | 5,755 | 1.57 | 61 → 56 | 36,064 | 5,755 | 61 → 56 |
+| heavy-btop-120x40 | 8,133 | 16,512 | 14,414 | 1.77 | 37 → 37 | 18,604 | 16,818 | 87 → 87 |
+| heavy-flood-120x40 | 5,882 | 82,410 | 18,429 | 3.13 | 53 → 54 | 89,922 | 19,984 | 53 → 68 |
+| heavy-gitlog-120x40 | 21,163 | 17,937 | 17,012 | 0.80 | 37 → 37 | 30,713 | 29,143 | 111 → 111 |
+| heavy-gradient-120x40 | 554,232 | 216,682 | 208,046 | 0.38 | 37 → 37 | 244,011 | 232,415 | 62 → 62 |
+| bash-typing-200x60 | 55,063 | 18,433 | 18,287 | 0.33 | 37 → 37 | 35,127 | 34,862 | 37 → 37 |
+| cyrillic-200x60 | 42,166 | 13,502 | 13,467 | 0.32 | 37 → 37 | 25,408 | 25,358 | 37 → 37 |
+| fast-typist-200x60 | 60,790 | 22,110 | 21,782 | 0.36 | 37 → 37 | 43,401 | 42,889 | 37 → 37 |
+| idle-prompt-200x60 | 2,050 | 3,217 | 3,193 | 1.56 | 37 → 37 | 3,217 | 3,193 | 37 → 37 |
+| nvim-insert-200x60 | 47,129 | 22,468 | 21,505 | 0.46 | 37 → 37 | 38,284 | 37,399 | 37 → 37 |
+| password-200x60 | 9,423 | 3,759 | 3,733 | 0.40 | 37 → 37 | 6,065 | 6,026 | 112 → 112 |
+| spinner-200x60 | 36,922 | 10,962 | 10,967 | 0.30 | 37 → 37 | 20,057 | 20,059 | 37 → 37 |
+| status-clock-200x60 | 12,534 | 6,735 | 6,567 | 0.52 | 37 → 37 | 9,929 | 9,657 | 62 → 62 |
+| tui-input-200x60 | 38,459 | 15,933 | 15,662 | 0.41 | 37 → 37 | 29,790 | 29,253 | 37 → 37 |
+| vim-motions-200x60 | 20,838 | 12,853 | 12,327 | 0.59 | 37 → 53 | 19,683 | 18,898 | 37 → 53 |
+| heavy-bat-200x60 | 5,239 | 50,344 | 8,561 | 1.63 | 61 → 56 | 52,611 | 8,561 | 61 → 60 |
+| heavy-btop-200x60 | 8,616 | 17,272 | 15,747 | 1.83 | 37 → 37 | 19,424 | 18,060 | 87 → 87 |
+| heavy-flood-200x60 | 8,404 | 195,866 | 39,798 | 4.74 | 53 → 53 | 196,013 | 39,804 | 53 → 76 |
+| heavy-gitlog-200x60 | 25,052 | 27,400 | 25,039 | 1.00 | 37 → 37 | 46,257 | 42,860 | 86 → 86 |
+| heavy-gradient-200x60 | 1,336,690 | 525,338 | 514,598 | 0.38 | 37 → 37 | 536,060 | 529,641 | 86 → 86 |
+
+- No run diverged, refused a frame or left an update unshown.
+- On light recordings the delay is the same, but for vim-motions at 200x60, where a few updates come 16 ms later.
+- A flood's updates are 2 to 3 ms later on average without loss. With 3% loss they are 4 to 7 ms later, and the slowest come up to 23 ms later at the 99th percentile. Section "What got worse" of `BURSTS.md` has the worst cases.
+- An independent reading of the two together found two ways a typed echo could still carry a declaration, and both are closed. A screen held for its period while a key came in counted as that key's answer; what a flush may answer is now read when its output is applied, not when it leaves. And a flush that was thrown away or refused counted as an answer; now only one a carrier took does. No recording's bytes or delays changed. Section 11 describes the rule before this; `docs/display-invariants.md` has the present one.
+- The length tests of section 11 pass with the burst rule in place. Of the dataplane's unit tests the same 53 fail here before and after, for want of an IPv6 loopback.
+
+The runs are in `results/both/`.

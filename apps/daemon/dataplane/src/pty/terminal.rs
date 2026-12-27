@@ -772,6 +772,10 @@ pub struct TerminalState {
     /// frames. Pending transport work captures this value so a newer parsed
     /// mutation can discard only plaintext frames that have not been offered.
     display_revision: u64,
+    /// Inputs queued for the program, whichever device sent them.
+    user_inputs: u32,
+    /// `user_inputs` when the newest output was applied.
+    answerable_inputs: u32,
     /// Positive only when the latest PTY application completed an explicit ESU.
     completed_sync_update_epoch: u64,
     prediction_safe: bool,
@@ -1035,6 +1039,8 @@ impl TerminalState {
             dirty_rows: DirtyRows::all(usize::from(normalized_rows)),
             display_metadata_dirty: false,
             display_revision: 1,
+            user_inputs: 0,
+            answerable_inputs: 0,
             completed_sync_update_epoch: 0,
             prediction_safe: false,
             last_cursor_line: None,
@@ -1090,6 +1096,7 @@ impl TerminalState {
         if !bytes.is_empty() || self.graphics_pending() {
             self.bump_display_revision();
             self.completed_sync_update_epoch = 0;
+            self.answerable_inputs = self.user_inputs;
         }
         let mut accepted = 0;
         loop {
@@ -1438,6 +1445,7 @@ impl TerminalState {
     /// a judgement of the bytes the record encoded to: an application's
     /// keyboard mode decides those bytes, and must not move this boundary.
     pub fn observe_user_input(&mut self, modelled: bool, leaves_line_editor: bool) -> bool {
+        self.user_inputs = self.user_inputs.wrapping_add(1);
         if modelled {
             return false;
         }
@@ -1454,6 +1462,14 @@ impl TerminalState {
             self.clear_editor_anchor();
         }
         self.set_prediction_safe(false)
+    }
+
+    /// How many inputs, from every device, the newest applied output followed.
+    /// A flush that waits while a key comes in holds output older than the key,
+    /// so what it may answer is read here and not when it leaves.
+    #[inline]
+    pub(crate) fn answerable_inputs(&self) -> u32 {
+        self.answerable_inputs
     }
 
     /// Whether one input byte could submit the line or leave the line editor,

@@ -117,6 +117,11 @@ struct OutputRun {
 /// this path (`merkur_client::viewer::demand`), as if its bank were full. A
 /// budget from the measured round trip and presentation period, no less than the
 /// browser's cold window of two and no more than a window can hold.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole number clamped between two and the largest window"
+)]
 #[inline]
 pub(crate) fn opening_states(network_rtt_ms: f64, period_ms: f64) -> u32 {
     const COLD_WINDOW: f64 = 2.0;
@@ -780,9 +785,9 @@ mod tests {
     #[test]
     fn a_state_held_for_its_period_is_owed_after_the_window_closes() {
         let mut credit = DisplayCredit::new(1);
-        for ms in [0.0, 1.0, 2.0] {
+        for (ms, seq) in [(0.0, 1), (1.0, 2), (2.0, 3)] {
             credit.note_output(ms, PERIOD_MS, 2, 0);
-            turn(&mut credit, ms, ms as u32 + 1);
+            turn(&mut credit, ms, seq);
         }
         assert_eq!(
             credit.held_state_due_ms(2.0, PERIOD_MS),
@@ -830,9 +835,9 @@ mod tests {
     #[test]
     fn a_free_state_no_carrier_took_is_due_at_once() {
         let mut credit = DisplayCredit::new(1);
-        for ms in [0.0, 1.0] {
+        for (ms, seq) in [(0.0, 1), (1.0, 2)] {
             credit.note_output(ms, PERIOD_MS, 2, 0);
-            turn(&mut credit, ms, ms as u32 + 1);
+            turn(&mut credit, ms, seq);
         }
         credit.note_acknowledged(1, 1);
         let stamp = credit.exempt_stamp(1, false);

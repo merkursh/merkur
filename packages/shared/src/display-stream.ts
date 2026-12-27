@@ -180,7 +180,8 @@ export const DISPLAY_COMPRESSED_PAYLOAD_OFFSET = DISPLAY_COMPRESSED_LENGTH_OFFSE
 /// the display ACK.
 /// Version 39 sends a datagram's header as what differs from an acknowledged one;
 /// the layouts above are what it expands to.
-export const DISPLAY_PROTOCOL_VERSION = 39;
+/// Version 40 retrains the MZ prior and codes rows in more contexts; the layouts are unchanged.
+export const DISPLAY_PROTOCOL_VERSION = 40;
 export const DISPLAY_FEC_HEADER_BYTES = 16;
 /**
  * Bytes of the length stripe at the head of every recovery shard: the frames

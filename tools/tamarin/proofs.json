@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "cd7e5ad3d875bb9bc0df5d60a928d27f699b066ef3762b6ed5bdd88dba5ce5f2",
-        "basis": "Only when a display state is admitted changed: the refund of a cancelled preparation, a timing argument to the grant bookkeeping in the ACK handler, and a scheduling comment; no message, key, nonce, associated data, replay or acknowledgement rule of the modelled protocol changes"
+        "sha256": "2cb12225ec6b006a1854467b4458ced58f71b06ed32bb100991a04892ba6b77b",
+        "basis": "Display bookkeeping only: when a state is admitted, that a cancelled preparation is refunded, and which of three parts a sent datagram takes in the compression epochs once it is acknowledged; no message, key, nonce, associated data, counter, replay or acknowledgement rule of the modelled protocol changes"
       }
     },
     "merkur_box_link.spthy": {

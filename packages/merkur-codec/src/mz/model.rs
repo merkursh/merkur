@@ -122,6 +122,21 @@ impl StaticModel {
         unsafe { self.sets.get_unchecked(at as usize) }
     }
 
+    /// The set of `key`'s own, if it has one.
+    pub(super) fn context(&self, key: u32) -> Option<&TableSet> {
+        let at = *self.index.get(key as usize)? as usize;
+        self.sets.get(at).filter(|_| at >= FIELDS)
+    }
+
+    /// The set of a field's other contexts, every low table present.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`parse` reads one set for every field"
+    )]
+    pub(super) fn field(&self, field: usize) -> &TableSet {
+        &self.sets[field]
+    }
+
     /// The model the data describes; `None` for data the format does not
     /// allow, which for the compiled-in data is a build defect.
     pub(super) fn parse(data: &[u8]) -> Option<Self> {

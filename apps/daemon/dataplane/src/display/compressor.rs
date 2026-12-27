@@ -67,7 +67,7 @@ pub struct Compressor {
 }
 
 /// Measurement arms only: `mz_census` runs the same replay with MZ off to
-/// price it against raw frames, and `mz_train_model` collects every coded
+/// price it against raw frames, and `mz_train_model` collects every sent
 /// frame's symbol trace.
 #[cfg(test)]
 pub(crate) static MZ_DISABLED_FOR_CENSUS: std::sync::atomic::AtomicBool =
@@ -100,6 +100,23 @@ pub(crate) struct MzContext<'a> {
     pub(crate) presentation_id: u32,
     /// A chunk of the snapshot that opens the next generation.
     pub(crate) snapshot: bool,
+    /// The flush this frame belongs to may be a typed character's echo
+    /// ([`MzPeerState::may_echo`]).
+    pub(crate) apart: bool,
+}
+
+impl<'a> MzContext<'a> {
+    /// A flush of output that followed `inputs` inputs
+    /// ([`crate::pty::terminal::TerminalState::answerable_inputs`]).
+    pub(crate) fn of_flush(state: &'a mut MzPeerState, presentation_id: u32, inputs: u32) -> Self {
+        let apart = state.may_echo(inputs);
+        Self { state, presentation_id, snapshot: false, apart }
+    }
+
+    /// The snapshot that opens the next generation.
+    pub(crate) fn of_snapshot(state: &'a mut MzPeerState) -> Self {
+        Self { state, presentation_id: 0, snapshot: true, apart: false }
+    }
 }
 
 impl Compressor {
@@ -144,7 +161,8 @@ impl Compressor {
 
     /// Code `frame` as MZ into `out` for `peer`: copies from the rows it
     /// acknowledged, against its usable session epoch, carrying any epoch
-    /// declaration it owes; a snapshot copies from the generation it closes
+    /// declaration it owes unless the frame may be a typed echo or is small
+    /// enough to have two forms; a snapshot copies from the generation it closes
     /// and declares nothing. Without a peer, copies come only from the frame.
     /// `None` when the frame is not one to compress or MZ would not shrink it.
     pub(crate) fn compress_display_rows_into(
@@ -264,7 +282,12 @@ impl Compressor {
                 metadata.encode(&mut self.mz, rows, row_count, &history, session, None, out)?
             }
             Some(peer) => {
-                let declaration = peer.state.declaration(peer.presentation_id);
+                // Its bytes must not decide between the two forms a small frame has.
+                let declaration = if !peer.apart && raw_bits.is_none() {
+                    peer.state.declaration(peer.presentation_id)
+                } else {
+                    None
+                };
                 let history = peer.state.history(peer.presentation_id);
                 let session = peer.state.session();
                 metadata.encode(
@@ -289,10 +312,6 @@ impl Compressor {
             || rows_offset + encoded.rows_len > merkur_codec::MAX_DISPLAY_FRAME_BYTES
         {
             return None;
-        }
-        #[cfg(test)]
-        if let Some(trainer) = MZ_TRAINER.lock().expect("trainer").as_mut() {
-            trainer.add_trace(self.mz.trace());
         }
         out[rows_offset..rows_offset + 4].copy_from_slice(&(encoded.rows_len as u32).to_be_bytes());
         out[DISPLAY_HEADER_FLAGS_OFFSET] =

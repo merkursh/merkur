@@ -436,6 +436,31 @@ async fn an_echo_does_not_wait_for_a_held_states_period() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_state_held_while_a_key_comes_in_does_not_answer_it() {
+    let (mut sim, mut viewers, peer) = explicit_session(100.0);
+    sim.set_measured_path(1_000.0 / 60.0, 200.0);
+    sim.write_input(&peer, 1, b"\r", false);
+    schedule_flood(&mut sim, 0, 1.0, 40.0);
+    viewers.run_for_ms(&mut sim, 40.0, 256).await;
+    assert!(!sim.may_echo(&peer), "the output answered the command");
+    // The flood's last screen waits for its period as the key comes in.
+    let before = sim.wire().len();
+    sim.write_input(&peer, 2, b"x", false);
+    viewers.run_for_ms(&mut sim, 20.0, 256).await;
+    assert!(sim.wire().len() > before, "the held screen left");
+    // Once all of it is acknowledged, a flush holds only what changed.
+    viewers.run_for_ms(&mut sim, 400.0, 256).await;
+    assert!(!sim.may_echo(&peer));
+    sim.write_pty(b"\x1b[5;1Hx");
+    assert!(sim.may_echo(&peer), "the echo is still to come");
+    viewers.run_for_ms(&mut sim, 5.0, 256).await;
+    assert!(sim.may_echo(&peer), "one row does not end what the key drew");
+    sim.write_pty(b"\x1b[3;1Hx\x1b[5;1Hx");
+    viewers.run_for_ms(&mut sim, 5.0, 256).await;
+    assert!(!sim.may_echo(&peer), "a wide flush does");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn the_echoes_of_several_keys_do_not_wait_for_a_period() {
     let (mut sim, mut viewers, peer) = explicit_session(100.0);
     sim.set_measured_path(1_000.0 / 60.0, 10.0);
@@ -1027,7 +1052,7 @@ async fn sustained(
     let steady_commits: Vec<&SimCommit> = commits.iter().filter(|c| steady(c.at_ms)).collect();
     Sustained {
         mean_ms: ages.iter().sum::<f64>() / ages.len().max(1) as f64,
-        p95_ms: ages[((ages.len() as f64) * 0.95) as usize],
+        p95_ms: ages[ages.len() * 95 / 100],
         doubled,
         never_written,
         cadence: steady_commits.len() as f64 / f64::from(frames.max(1)),
@@ -1648,12 +1673,11 @@ async fn small_updates_pty_turns() {
             let mut queued = event_rx.len();
             let mut closed = false;
             while let Some(event) = next.take() {
-                match event {
-                    crate::pty::TerminalEvent::PtyBytes(read, _) => {
-                        bytes += read.len();
-                        sim.write_pty(&read);
-                    }
-                    _ => closed = true,
+                if let crate::pty::TerminalEvent::PtyBytes(read, _) = event {
+                    bytes += read.len();
+                    sim.write_pty(&read);
+                } else {
+                    closed = true;
                 }
                 if queued > 0 {
                     queued -= 1;
@@ -1671,17 +1695,17 @@ async fn small_updates_pty_turns() {
         let took_ms = started.elapsed().as_secs_f64() * 1_000.0;
         applied.sort_by(f64::total_cmp);
         turns.sort_by(f64::total_cmp);
-        let at = |sorted: &[f64], q: f64| sorted[((sorted.len() - 1) as f64 * q) as usize];
+        let at = |sorted: &[f64], percent: usize| sorted[(sorted.len() - 1) * percent / 100];
         eprintln!(
             "{cols}x{rows}: {} turns, {bytes} bytes in {took_ms:.1} ms; reading and applying \
              p50 {:.3} p95 {:.3} max {:.3} ms; with the flush p50 {:.3} p95 {:.3} max {:.3} ms",
             turns.len(),
-            at(&applied, 0.5),
-            at(&applied, 0.95),
-            at(&applied, 1.0),
-            at(&turns, 0.5),
-            at(&turns, 0.95),
-            at(&turns, 1.0)
+            at(&applied, 50),
+            at(&applied, 95),
+            at(&applied, 100),
+            at(&turns, 50),
+            at(&turns, 95),
+            at(&turns, 100)
         );
     }
 }
