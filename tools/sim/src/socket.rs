@@ -112,7 +112,14 @@ impl AsyncUdpSocket for SimSocket {
     fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
         let socket = self.mapped()?;
         // A cut datagram is lost on the wire: the sender saw it leave.
-        if crate::faults::admits(self.host) {
+        let admitted = crate::faults::admits(self.host);
+        crate::trace::left(
+            SocketAddr::new(self.host.unwrap_or(self.local.ip()), self.local.port()),
+            transmit.destination,
+            transmit.contents.len(),
+            !admitted,
+        );
+        if admitted {
             socket.try_send_to(transmit.contents, transmit.destination)?;
             crate::trace::sent(
                 socket.local_addr()?,

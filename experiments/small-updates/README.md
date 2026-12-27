@@ -14,6 +14,8 @@
 - `harness/matrix.sh`: every arm on every recording, delay, loss rate and seed of the report.
 - `harness/bursts.py`: two sets of heavy or burst-tail runs side by side, from `results/bursts/`.
 - `harness/tables.py`: the report's tables, from `results/`.
+- `harness/mosh-echo.py`: the delay of each key through Mosh, under loss and across a cut.
+- `wire/`: the packets both programs put on the wire, and what was done about them.
 - `recordings/`: what is measured. `training/`: a separate set that priors are trained on.
   `heldout/`: other programs, never trained on, by which a trained prior is chosen.
 - `results/`: one JSON object per run.

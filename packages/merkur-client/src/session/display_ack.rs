@@ -3,7 +3,10 @@
 //!
 //! The datagram ACK is the low-latency signal. The reliable copy advances the
 //! daemon's acknowledged baseline when datagram ACKs are lost, at a coarse
-//! cadence, plus at once for what a lost datagram would strand: a new
+//! cadence while the ACK names a lost display datagram: a path that has lost
+//! none is not paid for twice, and there the next ACK datagram restates a lost
+//! one, or the row's resend draws another. It goes at once for what a lost
+//! datagram would strand: a new
 //! generation, newly FEC-recovered sequences (the daemon's repair evidence),
 //! and a durable grant, which fills the viewer's demand window so that nothing
 //! would repeat it.
@@ -12,7 +15,7 @@ use merkur_wire::protocol::{DISPLAY_ACK_MASK_WINDOW, DISPLAY_ACK_MASK_WORDS, Dis
 
 use crate::viewer::display_serial_is_newer;
 
-/// Mirrored from `RELIABLE_ACK_MIN_INTERVAL_MS`.
+/// The spacing of the reliable copies on a path that loses display datagrams.
 const RELIABLE_ACK_MIN_INTERVAL_MS: u64 = 400;
 
 #[derive(Default)]
@@ -45,7 +48,9 @@ impl ReliableAcks {
                 let durable_grant_added = durable && display_serial_is_newer(ack.grant, last.grant);
                 let interval_elapsed =
                     now_ms.saturating_sub(last.at_ms) >= RELIABLE_ACK_MIN_INTERVAL_MS;
-                (seq_advanced && interval_elapsed) || recovery_added || durable_grant_added
+                (seq_advanced && interval_elapsed && names_a_loss(ack))
+                    || recovery_added
+                    || durable_grant_added
             }
         };
         if admitted {
@@ -87,6 +92,16 @@ impl Sent {
     }
 }
 
+/// Whether a datagram is missing between two that `ack` reports.
+fn names_a_loss(ack: &DisplayAckPayload) -> bool {
+    let received = ack
+        .received
+        .iter()
+        .rev()
+        .fold(0u128, |mask, &word| mask << 32 | u128::from(word));
+    received & received.wrapping_add(1) != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,15 +117,41 @@ mod tests {
         }
     }
 
+    fn holding(mut ack: DisplayAckPayload, received: [u32; 4]) -> DisplayAckPayload {
+        ack.received = received;
+        ack
+    }
+
     #[test]
-    fn a_generation_goes_reliably_at_once_then_at_the_coarse_cadence() {
+    fn a_generation_goes_reliably_at_once_then_at_the_coarse_cadence_after_a_loss() {
+        let mut acks = ReliableAcks::default();
+        let lossy = |seq| holding(ack(1, seq, 0, 1), [0b101, 0, 0, 0]);
+        assert!(acks.admit(0, &lossy(5), false));
+        assert!(!acks.admit(100, &lossy(6), false));
+        assert!(acks.admit(400, &lossy(7), false));
+        // Nothing advanced: the cadence alone sends nothing.
+        assert!(!acks.admit(900, &lossy(7), false));
+        assert!(acks.admit(901, &ack(2, 1, 0, 1), false));
+    }
+
+    #[test]
+    fn a_path_that_lost_nothing_sends_no_copies() {
         let mut acks = ReliableAcks::default();
         assert!(acks.admit(0, &ack(1, 5, 0, 1), false));
-        assert!(!acks.admit(100, &ack(1, 6, 0, 1), false));
-        assert!(acks.admit(400, &ack(1, 7, 0, 1), false));
-        // Nothing advanced: the cadence alone sends nothing.
-        assert!(!acks.admit(900, &ack(1, 7, 0, 1), false));
-        assert!(acks.admit(901, &ack(2, 1, 0, 1), false));
+        for received in [[1, 0, 0, 0], [u32::MAX, 0b11, 0, 0], [u32::MAX; 4]] {
+            let whole = holding(ack(1, 6, 0, 1), received);
+            assert!(!acks.admit(1_000, &whole, false), "{received:x?}");
+        }
+        // A hole at a word's edge, and one in the last word.
+        for received in [
+            [u32::MAX >> 1, 1, 0, 0],
+            [u32::MAX, u32::MAX, u32::MAX, 0b1011],
+        ] {
+            let mut acks = ReliableAcks::default();
+            assert!(acks.admit(0, &ack(1, 5, 0, 1), false));
+            let holed = holding(ack(1, 6, 0, 1), received);
+            assert!(acks.admit(1_000, &holed, false), "{received:x?}");
+        }
     }
 
     #[test]

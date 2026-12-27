@@ -4,6 +4,7 @@
     "scripts/*.ts",
     "scripts/natlab/run-native.ts",
     "tools/bazel/**/*.ts",
+    "experiments/small-updates/wire/chromium/replay.js",
     "tests/**/*.ts",
     "apps/web/src/terminal-worker.ts",
     "uno.config.ts",

@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, watch};
 use crate::client::{self, Client};
 use crate::daemon::{self, EventLog};
 use crate::server::{Account, Control, EDGE_HOST, EDGE_PORT, Server};
-use crate::shell::Transcript;
+use crate::shell::{Program, Terminal, Transcript};
 
 pub const DAEMON_HOST: &str = "daemon";
 
@@ -57,6 +57,16 @@ impl<'a> World<'a> {
 
     /// An edge and a daemon on `network`, simulated for at most `duration`.
     pub fn on(seed: u64, network: Network, duration: Duration) -> Self {
+        let terminal = Terminal {
+            cols: client::COLS,
+            rows: client::ROWS,
+            program: Program::Editor,
+        };
+        Self::hosting(terminal, seed, network, duration)
+    }
+
+    /// As [`World::on`], with `terminal` on the daemon.
+    pub fn hosting(terminal: Terminal, seed: u64, network: Network, duration: Duration) -> Self {
         let account = Arc::new(Account::new());
         let events = EventLog::default();
         crate::faults::set_loss(network.loss);
@@ -88,7 +98,8 @@ impl<'a> World<'a> {
                 let rotations = async {
                     while identity.changed().await.is_ok() {
                         let rotated = Arc::clone(&identity.borrow_and_update());
-                        edge.reload(&rotated).expect("the edge reloads its certificate");
+                        edge.reload(&rotated)
+                            .expect("the edge reloads its certificate");
                         cert_tx.send_replace(Some(rotated.cert_hashes()));
                     }
                 };
@@ -113,18 +124,10 @@ impl<'a> World<'a> {
             let transcript = daemon_transcript.clone();
             let control_rx = Arc::clone(&control_rx);
             let edge = leased_edge.clone();
+            let terminal = terminal.clone();
             async move {
                 crate::hosts::register(DAEMON_HOST);
-                daemon::serve(
-                    account,
-                    edge,
-                    control_rx,
-                    events,
-                    transcript,
-                    client::COLS,
-                    client::ROWS,
-                )
-                .await
+                daemon::serve(account, edge, control_rx, events, transcript, terminal).await
             }
         });
 

@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "1284959bbe59b0fc32026f7e5ec68ce3c4a071686bc8aa771fcb42c0c4d47bc5",
-        "basis": "Only when a display state is admitted changed: the refund of a cancelled preparation, a timing argument to the grant bookkeeping in the ACK handler, and a scheduling comment; no message, key, nonce, associated data, replay or acknowledgement rule of the modelled protocol changes"
+        "sha256": "0205d317c0ef22b1dfae7c56585f36e92758dc1fff2fd3766843cbdb59da6dfe",
+        "basis": "The native client's driver gained a command that exists only in simulator builds (cfg merkur_sim). It hands a host measurement to the established session; no modelled message, key or check changed."
       }
     },
     "merkur_rebind.spthy": {

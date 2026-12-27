@@ -41,6 +41,7 @@ pub struct TransportConfig {
     pub(crate) mtu_discovery_config: Option<MtuDiscoveryConfig>,
     pub(crate) pad_to_mtu: bool,
     pub(crate) ack_frequency_config: Option<AckFrequencyConfig>,
+    pub(crate) max_ack_delay: Duration,
 
     pub(crate) persistent_congestion_threshold: u32,
     pub(crate) keep_alive_interval: Option<Duration>,
@@ -250,6 +251,16 @@ impl TransportConfig {
         self
     }
 
+    /// How long an acknowledgement may wait for a packet to ride in, below 2^14 ms.
+    ///
+    /// The peer is told (`max_ack_delay`, RFC 9000 section 18.2) and adds it to its probe timeout,
+    /// so the loss of the last packet of a flight is noticed that much later. A peer that sends
+    /// ACK_FREQUENCY sets its own. Defaults to 25 ms.
+    pub fn max_ack_delay(&mut self, value: Duration) -> &mut Self {
+        self.max_ack_delay = value;
+        self
+    }
+
     /// Number of consecutive PTOs after which network is considered to be experiencing persistent congestion.
     pub fn persistent_congestion_threshold(&mut self, value: u32) -> &mut Self {
         self.persistent_congestion_threshold = value;
@@ -387,6 +398,7 @@ impl Default for TransportConfig {
             mtu_discovery_config: Some(MtuDiscoveryConfig::default()),
             pad_to_mtu: false,
             ack_frequency_config: None,
+            max_ack_delay: Duration::from_millis(25),
 
             persistent_congestion_threshold: 3,
             keep_alive_interval: None,
@@ -424,6 +436,7 @@ impl fmt::Debug for TransportConfig {
             mtu_discovery_config,
             pad_to_mtu,
             ack_frequency_config,
+            max_ack_delay,
             persistent_congestion_threshold,
             keep_alive_interval,
             crypto_buffer_size,
@@ -453,6 +466,7 @@ impl fmt::Debug for TransportConfig {
             .field("mtu_discovery_config", mtu_discovery_config)
             .field("pad_to_mtu", pad_to_mtu)
             .field("ack_frequency_config", ack_frequency_config)
+            .field("max_ack_delay", max_ack_delay)
             .field(
                 "persistent_congestion_threshold",
                 persistent_congestion_threshold,

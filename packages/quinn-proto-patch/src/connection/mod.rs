@@ -379,9 +379,10 @@ impl Connection {
             path_responses: PathResponses::default(),
             close: false,
 
-            ack_frequency: AckFrequencyState::new(get_max_ack_delay(
-                &TransportParameters::default(),
-            )),
+            ack_frequency: AckFrequencyState::new(
+                get_max_ack_delay(&TransportParameters::default()),
+                config.max_ack_delay,
+            ),
             next_bundled_ack_time: None,
 
             pto_count: 0,
@@ -3837,7 +3838,7 @@ impl Connection {
         let space = &mut self.spaces[SpaceId::Data];
         if space
             .pending_acks
-            .packet_received(now, number, ack_eliciting, &space.dedup)
+            .packet_received(now, number, ack_eliciting, &space.dedup, payload_len)
         {
             self.timers
                 .set(Timer::MaxAckDelay, now + self.ack_frequency.max_ack_delay);
@@ -5072,7 +5073,7 @@ mod tests {
                 space.dedup.insert(pn);
                 space
                     .pending_acks
-                    .packet_received(now, pn, true, &space.dedup);
+                    .packet_received(now, pn, true, &space.dedup, 1200);
             }
             conn.close(now, 0u32.into(), Bytes::new());
             let mut buf = Vec::new();
