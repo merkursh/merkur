@@ -821,6 +821,33 @@ impl SentDatagram {
     }
 }
 
+/// When a sent row or header may go on the wire again while nothing confirms it.
+#[derive(Clone, Copy, Debug)]
+pub struct RowResend {
+    /// The path's measured re-send interval.
+    pub(crate) interval_ms: f64,
+    /// Sooner than that for content on its first send: its one spare.
+    pub(crate) spare_ms: Option<f64>,
+}
+
+impl RowResend {
+    #[inline]
+    pub(crate) fn after_ms(self, first_send: bool) -> f64 {
+        self.spare_ms
+            .filter(|_| first_send)
+            .map_or(self.interval_ms, |spare_ms| spare_ms.min(self.interval_ms))
+    }
+}
+
+impl From<f64> for RowResend {
+    fn from(interval_ms: f64) -> Self {
+        Self {
+            interval_ms,
+            spare_ms: None,
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayDatagramProtection {
     #[default]
@@ -2318,7 +2345,7 @@ impl PerPeerDisplayCache {
             now_ms,
             false,
             SentPaths::default(),
-            resend_interval_ms,
+            resend_interval_ms.into(),
         );
     }
 
@@ -2328,9 +2355,9 @@ impl PerPeerDisplayCache {
         rows: impl IntoIterator<Item = &'a SentRow>,
         now_ms: f64,
         sent_via: SentPaths,
-        resend_interval_ms: f64,
+        resend: impl Into<RowResend>,
     ) {
-        self.record_sent_rows_on_lane(seq, rows, now_ms, false, sent_via, resend_interval_ms);
+        self.record_sent_rows_on_lane(seq, rows, now_ms, false, sent_via, resend.into());
     }
 
     /// Test-state builder for reliable row-delivery cases that intentionally
@@ -2350,7 +2377,7 @@ impl PerPeerDisplayCache {
             now_ms,
             true,
             SentPaths::default(),
-            resend_interval_ms,
+            resend_interval_ms.into(),
         );
     }
 
@@ -2368,7 +2395,7 @@ impl PerPeerDisplayCache {
             now_ms,
             true,
             SentPaths::single(sent_path),
-            resend_interval_ms,
+            resend_interval_ms.into(),
         );
     }
 
@@ -2379,10 +2406,9 @@ impl PerPeerDisplayCache {
         now_ms: f64,
         reliable: bool,
         sent_via: SentPaths,
-        resend_interval_ms: f64,
+        resend: RowResend,
     ) {
         let cols = usize::from(self.cols);
-        let resend_after_ms = now_ms + resend_interval_ms;
         for sent in rows {
             let r = usize::from(sent.row);
             if r >= usize::from(self.rows) || sent.cells.len() != cols {
@@ -2551,7 +2577,7 @@ impl PerPeerDisplayCache {
             // Set on EVERY send, including an identical re-send: the deadline
             // paces how often the same bytes may reoccupy the link.
             if let Some(slot) = self.sent_row_resend_after_ms.get_mut(r) {
-                *slot = resend_after_ms;
+                *slot = now_ms + resend.after_ms(starts_attempt_lineage);
             }
         }
     }

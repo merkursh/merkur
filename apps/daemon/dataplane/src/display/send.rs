@@ -28,7 +28,7 @@ use merkur_codec::{
 use crate::connection::{
     DisplayDatagramProtection, FecEvidenceByPath, HeaderOnlySend, K1ProtectionDecision,
     PathTargets, PeerDisplayState, PeerMap, PeerPaths, PeerTransport, PerPeerDisplayCache,
-    SelectableRowShape, SendIntent, SentDatagram, SentPaths, SentRow, SentRows,
+    RowResend, SelectableRowShape, SendIntent, SentDatagram, SentPaths, SentRow, SentRows,
     display_row_is_selectable, pick_path,
 };
 #[cfg(test)]
@@ -5552,6 +5552,9 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
                 // blocked rows still owe one.
                 return;
             }
+            if !selected_rows.is_empty() {
+                peer.display_credit.note_repair();
+            }
         }
     }
     if selected_rows.is_empty()
@@ -7558,16 +7561,18 @@ fn record_sent_datagram_with_protection(
 ) {
     peer.last_datagram_seq = datagram.seq;
     peer.note_display_seq_sent(datagram.seq);
+    let resend = display_resend(peer, now_ms, protection);
     if datagram.utility == DisplayUtility::Critical {
+        let first_send = peer.last_admitted_critical_header_signal != datagram.header_signal;
         peer.last_admitted_critical_header_signal = datagram.header_signal;
         // A row-bearing frame's rows carry the header again when they are
         // repaired; a header-only frame has only its own deadline.
         peer.header_only_unconfirmed = datagram.rows.is_empty().then(|| HeaderOnlySend {
             seq: datagram.seq,
-            resend_after_ms: now_ms + peer_row_resend_interval_ms(peer, now_ms),
+            resend_after_ms: now_ms + resend.after_ms(first_send),
         });
     }
-    record_display_datagram_snapshot(peer, datagram, now_ms, sent_via, protection);
+    record_display_datagram_snapshot(peer, datagram, now_ms, sent_via, protection, resend);
 }
 
 /// The repair actually entered a carrier and can reconstruct this original,
@@ -7586,7 +7591,25 @@ fn record_repair_exposed_original(
         now_ms,
         SentPaths::default(),
         DisplayDatagramProtection::Fec,
+        display_resend(peer, now_ms, DisplayDatagramProtection::Fec),
     );
+}
+
+/// When what leaves now may go again. A state past its run's opening that left
+/// with neither parity nor a copy has one spare, a presentation period later:
+/// the instant its successor would leave, which carries the rows itself if it
+/// comes. Everything sent as produced keeps the measured interval alone.
+fn display_resend(
+    peer: &PeerDisplayState,
+    now_ms: f64,
+    protection: DisplayDatagramProtection,
+) -> RowResend {
+    RowResend {
+        interval_ms: peer_row_resend_interval_ms(peer, now_ms),
+        spare_ms: (protection == DisplayDatagramProtection::Unprotected
+            && peer.display_credit.owes_a_spare())
+        .then_some(peer.adaptive.presentation_period_ms),
+    }
 }
 
 fn record_display_datagram_snapshot(
@@ -7595,8 +7618,8 @@ fn record_display_datagram_snapshot(
     now_ms: f64,
     sent_via: SentPaths,
     protection: DisplayDatagramProtection,
+    resend: RowResend,
 ) {
-    let resend_interval_ms = peer_row_resend_interval_ms(peer, now_ms);
     let header_only = datagram.rows.is_empty();
     if datagram.history_copies {
         peer.display_cache
@@ -7608,13 +7631,8 @@ fn record_display_datagram_snapshot(
     // frees nothing.
     let rows = std::mem::take(&mut datagram.rows);
     peer.display_cache.references.note_sent(datagram.seq, &rows);
-    peer.display_cache.record_sent_rows_on_paths(
-        datagram.seq,
-        &rows,
-        now_ms,
-        sent_via,
-        resend_interval_ms,
-    );
+    peer.display_cache
+        .record_sent_rows_on_paths(datagram.seq, &rows, now_ms, sent_via, resend);
     peer.display_cache.insert_sent_datagram(
         datagram.seq,
         SentDatagram {

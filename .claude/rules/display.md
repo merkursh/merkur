@@ -27,6 +27,8 @@ health. The one-line versions:
 - The daemon waits on one clock: past a free run's opening, and between grants that came
   together, a state leaves one presentation period after the newest; damage is not an emit reason; write
   completions are confirmed before the read that echoes them is applied.
+- A state past its run's opening, sent with neither parity nor a copy, goes once more a period
+  later unless acknowledged or replaced. A repair earns no such spare.
 - The ACK is a selective 128-bit bitmap; loss is declared after `LOSS_PACKET_THRESHOLD`
   actually applied successors, never from sequence distance.
 - A flush is bounded by the carrier's measured free datagram-buffer space, never a byte

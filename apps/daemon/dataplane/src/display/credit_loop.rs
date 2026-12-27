@@ -674,6 +674,53 @@ async fn a_lost_paid_state_is_repaired_without_a_grant() {
     assert!(viewers.diverged_rows(&peer, &daemon).is_empty());
 }
 
+/// A counter redrawn every millisecond for 40 ms over a 200 ms round trip, one small datagram
+/// a state. Loses datagram `lost` and returns when each left, and when the last screen was
+/// complete at the browser.
+async fn counter_burst(lost: Option<u64>) -> (Vec<f64>, f64) {
+    let (mut sim, mut viewers, peer) = explicit_session(100.0);
+    sim.set_measured_path(1_000.0 / 60.0, 200.0);
+    sim.set_drop_indices(lost.as_slice());
+    for tick in 0..40u32 {
+        sim.schedule_pty_write(
+            f64::from(tick),
+            format!("\x1b[1;1Hcounter {tick:08}").into_bytes(),
+        );
+    }
+    let mut daemon = Vec::new();
+    viewers.run_for_ms(&mut sim, 45.0, 256).await;
+    loop {
+        viewers.run_for_ms(&mut sim, 1.0, 256).await;
+        sim.terminal_row_hashes(&mut daemon);
+        if viewers.diverged_rows(&peer, &daemon).is_empty() {
+            break;
+        }
+        assert!(sim.now_ms() < 1_000.0, "the last screen never came");
+    }
+    let complete_ms = sim.now_ms();
+    viewers.run_for_ms(&mut sim, 500.0, 256).await;
+    (sim.wire().iter().map(|frame| frame.at_ms).collect(), complete_ms)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_bursts_lost_last_screen_comes_a_period_later() {
+    let period_ms = 1_000.0 / 60.0;
+    let (sent, complete_ms) = counter_burst(None).await;
+    // The opening leaves once; the last screen, held for its period, leaves twice and no more.
+    let last = sent.len() - 2;
+    assert!(
+        (period_ms..period_ms + 1.5).contains(&(sent[last + 1] - sent[last])),
+        "{sent:?}"
+    );
+    assert!(sent[last] >= 39.0, "{sent:?}");
+    let (_, healed_ms) = counter_burst(Some(last as u64)).await;
+    assert!(
+        healed_ms <= complete_ms + period_ms + 2.0,
+        "the last screen came {} ms late",
+        healed_ms - complete_ms
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_resize_opens_a_fresh_grant_sequence() {
     let (mut sim, mut viewers, peer) = explicit_session(10.0);

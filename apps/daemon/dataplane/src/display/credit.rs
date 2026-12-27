@@ -41,7 +41,7 @@
 //!   has not carried — it is the same state, completed as carrier space
 //!   returns;
 //! * repair of a row whose newest admitted send is unconfirmed past its
-//!   measured re-send deadline — that state was already paid for;
+//!   re-send deadline, measured or a spare's — that state was already paid for;
 //! * snapshots, which begin a generation and with it a fresh grant sequence.
 //!
 //! Those frames carry the newest consumed serial rather than a new one, so they
@@ -111,22 +111,26 @@ struct OutputRun {
     /// Output came after that state and before its presentation period was over: one
     /// more state is owed when the period ends, whether or not the window has closed.
     owed: bool,
+    /// Rows went again since that state was captured: it has had its spare.
+    spared: bool,
 }
 
 /// States a new output run may send at once: the browser's own grant window for
 /// this path (`merkur_client::viewer::demand`), as if its bank were full. A
 /// budget from the measured round trip and presentation period, no less than the
-/// browser's cold window of two and no more than a window can hold.
+/// four reads one key's redraw takes in an editor and no more than a window can
+/// hold. (With the browser's cold window of two as the floor, a redraw on a
+/// round trip shorter than two frames could show a frame late.)
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "a whole number clamped between two and the largest window"
+    reason = "a whole number clamped between four and the largest window"
 )]
 #[inline]
 pub(crate) fn opening_states(network_rtt_ms: f64, period_ms: f64) -> u32 {
-    const COLD_WINDOW: f64 = 2.0;
+    const ONE_REDRAW: f64 = 4.0;
     ((network_rtt_ms / period_ms).ceil() + 1.0)
-        .clamp(COLD_WINDOW, f64::from(DISPLAY_DEMAND_MAX_WINDOW)) as u32
+        .clamp(ONE_REDRAW, f64::from(DISPLAY_DEMAND_MAX_WINDOW)) as u32
 }
 
 impl OutputRun {
@@ -137,6 +141,7 @@ impl OutputRun {
         self.sent = 0;
         self.state_at_ms = f64::NEG_INFINITY;
         self.owed = false;
+        self.spared = false;
         self.paced_seq = None;
     }
 
@@ -238,6 +243,7 @@ impl DisplayCredit {
                 sent: 0,
                 state_at_ms: f64::NEG_INFINITY,
                 owed: false,
+                spared: false,
             },
             preparing: None,
             current: DemandStamp::default(),
@@ -327,6 +333,23 @@ impl DisplayCredit {
             return f64::NEG_INFINITY;
         }
         self.run.state_at_ms + period_ms
+    }
+
+    /// What leaves now may be the only datagram to carry a state that came after
+    /// its run's opening and so had to wait for its period: a burst's last one has
+    /// nothing behind it. Sent unprotected, it goes once more a period later unless
+    /// it was acknowledged or replaced. The spare itself, and any other repair,
+    /// earns none: it may carry newer rows, and a peer waiting for a grant would be
+    /// sent a state every period.
+    #[inline]
+    pub(crate) fn owes_a_spare(&self) -> bool {
+        self.run.sent > i64::from(self.run.opening) && !self.run.spared
+    }
+
+    /// Rows whose re-send deadline passed are about to go again.
+    #[inline]
+    pub(crate) fn note_repair(&mut self) {
+        self.run.spared = true;
     }
 
     /// When rows this peer holds back can leave with no grant yet to come, if
@@ -520,6 +543,7 @@ impl DisplayCredit {
     pub(crate) fn note_state(&mut self, now_ms: f64, first_seq: u32) {
         self.run.state_at_ms = now_ms;
         self.run.owed = false;
+        self.run.spared = false;
         self.run.sent += 1;
         self.ledger.state_first_seq = first_seq;
     }
@@ -735,9 +759,9 @@ mod tests {
     }
 
     #[test]
-    fn an_opening_is_the_browsers_grant_window() {
-        assert_eq!(opening_states(0.0, PERIOD_MS), 2);
-        assert_eq!(opening_states(10.0, PERIOD_MS), 2);
+    fn an_opening_is_one_redraw_or_the_browsers_grant_window() {
+        assert_eq!(opening_states(0.0, PERIOD_MS), 4);
+        assert_eq!(opening_states(10.0, PERIOD_MS), 4);
         assert_eq!(opening_states(74.0, PERIOD_MS), 6);
         assert_eq!(opening_states(74.0, PERIOD_MS / 2.0), 10);
         assert_eq!(opening_states(1.0e9, PERIOD_MS), DISPLAY_DEMAND_MAX_WINDOW);
@@ -760,6 +784,26 @@ mod tests {
             credit.admit_state(1, seq, !free);
         }
         admission
+    }
+
+    #[test]
+    fn only_a_state_past_its_opening_owes_one_spare() {
+        let mut credit = DisplayCredit::new(1);
+        credit.note_output(0.0, PERIOD_MS, 4, 0);
+        for state in 1..=4u32 {
+            credit.note_state(f64::from(state), state);
+            assert!(!credit.owes_a_spare(), "state {state} left as produced");
+        }
+        credit.note_state(20.0, 5);
+        assert!(credit.owes_a_spare());
+        credit.note_repair();
+        assert!(!credit.owes_a_spare(), "a spare earns no spare");
+        credit.note_state(40.0, 6);
+        assert!(credit.owes_a_spare());
+        // A key starts the opening again: its echo leaves as today.
+        credit.note_output(41.0, PERIOD_MS, 4, 1);
+        credit.note_state(41.0, 7);
+        assert!(!credit.owes_a_spare());
     }
 
     #[test]

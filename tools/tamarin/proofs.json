@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "2cb12225ec6b006a1854467b4458ced58f71b06ed32bb100991a04892ba6b77b",
-        "basis": "Display bookkeeping only: when a state is admitted, that a cancelled preparation is refunded, and which of three parts a sent datagram takes in the compression epochs once it is acknowledged; no message, key, nonce, associated data, counter, replay or acknowledgement rule of the modelled protocol changes"
+        "sha256": "e7b15d76fa26b5f7a3648e663995e8e0e9bb1c743cb7cc6feb8aa3294176e01b",
+        "basis": "Only when an unacknowledged row may be sent again changed; a row sent again is sealed as a new record under its own counter, as before."
       }
     },
     "merkur_box_link.spthy": {

@@ -284,8 +284,8 @@ The owner loop applies every PTY read the reader thread had already queued, then
 flushes in the same turn; a "now" decision runs at the bottom of that turn, never
 through a zero-delay timer rearm. The only waits on the flush path are refusal evidence
 (snapshot backoff, zero-progress admission retry), a re-send deadline, which is never
-shorter than the path's measured round trip, and the end of the newest state's presentation
-period.
+shorter than the path's measured round trip except for a state's one spare (below), and the
+end of the newest state's presentation period.
 
 That last one is a clock, and the only one that holds output back. It applies to a free output
 run past its opening and to banked grants other than the last (below), where no event can
@@ -401,7 +401,9 @@ present, and the user's own interrupt and its echo queued behind them.)
   across frames; closing the window after one period at a long round trip left the run
   waiting a whole loop for its first grants.)
 - A free run's opening leaves as produced: `ceil(network RTT / presentation period) + 1`
-  states, at least 2 and at most 255, the browser's own grant window as if its bank were full.
+  states, at least 4 and at most 255: the browser's own grant window as if its bank were full,
+  and never less than the four reads an editor's redraw for one key takes. (With at least 2, that
+  redraw could show a frame late on a round trip shorter than two frames.)
   After it a state leaves no sooner than one period after the newest. (Sent as produced, a
   flood put about one state per owner turn on the wire for a whole round trip, for a browser
   that shows one per frame.) Output applied after new input reached the PTY starts the opening
@@ -410,6 +412,14 @@ present, and the user's own interrupt and its echo queued behind them.)
   A burst that fits the opening and output slower than the display
   are never held. A longer burst's last screen can leave up to one period after its output
   stopped, so it can be shown one frame later than unpaced delivery would.
+- A state sent after its run's opening, in a datagram with neither parity nor a copy, has one
+  spare: what is still unacknowledged goes again one presentation period later, in the next state
+  if one leaves by then. A repair, the spare included, earns no spare, because it carries the
+  screen as it is then: a peer waiting for a grant would otherwise be sent a state every period.
+  (Pacing leaves few states, so a lost one, above all a burst's last, had no successor to cover
+  it and waited a round trip.) States of the opening have none: they leave as unpaced delivery
+  sends them, and a lone lost update waits its measured re-send deadline. Healing that sooner
+  takes a second datagram for every update.
 - Output that arrives in the free window while the next state is not yet due is owed one
   state, which leaves at the end of the period without a grant even if the window has closed
   by then. (Left to a grant, the last screen of a burst waited a loop.)
