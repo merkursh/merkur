@@ -1,0 +1,19 @@
+Security-Review-Diff: sha256:307c027f9e0376a091a3803a721a900df500a1db11cb10d3eab79d7e7bab9763
+
+Security review of the staged diff: a changed certificate answer ends the retry's backoff.
+
+Reviewed by the author of the change, reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review.
+
+- What is pinned does not change. The answer's hashes replaced the pins before this change, from the same
+  message on the same account API connection; only the time of the next dial moves.
+- The dial still pins, and the rebind still proves the lineage to the daemon. An edge that the server
+  names wrongly gains nothing it did not have.
+- Load: an early dial needs a failed dial, one renewal request and an answer whose hashes differ from the
+  ones held. After a rotation that is once for each client. A server that changed its answer every time
+  would get one dial for each request it answered, spaced by that round trip and the failed handshake; it
+  is the server that issues the sessions, and the failure count still rises, so the first unchanged answer
+  waits the full backoff.
+- An answer without hashes, or with the same ones, changes no deadline.
+
+No change to keys, tokens, signatures or the handshake. Findings: none.
