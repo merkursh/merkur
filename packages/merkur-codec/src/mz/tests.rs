@@ -741,7 +741,18 @@ fn a_key_does_not_show_in_what_is_told_with_it_or_after_it() {
                 line(&mut typist, 23, step);
                 lengths.insert((step, typist.show(0..24, (6, 0), true)));
             }
+            // Two typed lines, and an editor puts a line in above them.
+            let mut typist = begin();
+            for (row, text) in [(5, b"let"), (6, b"now")] {
+                typist.put(row, 0, &[b' '; 80]);
+                typist.put(row, 0, text);
+                typist.put(row, 3, &[key]);
+                typist.show([row], (row, 4), true);
+            }
+            typist.screen.cells.copy_within(5 * 80..23 * 80, 6 * 80);
+            typist.put(5, 0, &[b' '; 80]);
+            lengths.insert((7, typist.show(5..24, (5, 0), true)));
         }
-        assert_eq!(lengths.len(), 7, "{around}: {lengths:?}");
+        assert_eq!(lengths.len(), 8, "{around}: {lengths:?}");
     }
 }

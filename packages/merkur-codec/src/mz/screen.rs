@@ -234,6 +234,11 @@ impl Ring {
         (None, at, starts)
     }
 
+    /// Whether the row at `row` holds cells told flat.
+    pub(super) fn holds_flat(self, arena: &Arena, row: u32) -> bool {
+        row != 0 && arena.get(self.at(row)) & HOLDS_FLAT != 0
+    }
+
     /// Which screen row the row at `row` was.
     pub(super) fn number(self, arena: &Arena, row: u32) -> usize {
         (arena.get(self.at(row)) & 255) as usize

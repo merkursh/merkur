@@ -697,14 +697,17 @@ A length must not tell what was typed:
   them and nothing looks them up. In a frame that may be an echo no cell is predicted from a marked
   one (`Sight::Hidden`): a row that moved is asked once for each marked stretch, at a fixed price,
   whether it stands as it did in the row the scroll or the rows around it say it was, and if so the
-  cells and their mark are carried over (`carry_flat`). In any other frame they are read like the
+  cells and their mark are carried over (`carry_flat`). Where that finds none, the same is asked of
+  the nearest row that held marked cells before the frame, and the row below one that moved is taken
+  to come from the row below its own (prevents a line inserted above typed text, with blank rows
+  around it, from telling the text). In any other frame they are read like the
   rest (`Sight::Whole`) (prevents the length of what follows a wrapped key, or of another row sent
   with an echo, from telling the key). A run that goes on past the cursor is
   looked up by the part past it, and past the cursor nothing is expected from the part of the kept
   row that the cursor had passed (prevents an erasure's length from depending on what it erased).
-- **What still shows.** A line inserted above typed text that has only blank rows around it, in a
-  frame that may be an echo: nothing says which row the text came from, and the length can vary by
-  1 to 3 bytes with the text. Of a program that draws its own cursor, an echo wider than three cells, as
+- **What still shows.** Typed text that moves in a frame that may be an echo, where neither the
+  scroll, the rows around it nor the nearest marked row is where it came from, is told like any other
+  text. Of a program that draws its own cursor, an echo wider than three cells, as
   when a whole row goes because the key before is unacknowledged, or one that goes out with another
   changed row, is coded by what the session has shown. Two keys that one state holds, the first
   moving the cursor back and the second typing, leave no cursor in between for the daemon to have
