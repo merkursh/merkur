@@ -5685,6 +5685,9 @@ async fn handle_peer_message(
         if peer.resume_waiting_for_data {
             peer.begin_resume_receive_budget(now_ms_since(start_instant), msg.via_transport);
         }
+        if msg.via_transport == PeerTransport::Edge {
+            session::liveness::end_silence(peer, now_ms_since(start_instant));
+        }
         peer.paths
             .get_mut(msg.via_transport)
             .record_inbound_activity();

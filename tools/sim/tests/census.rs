@@ -185,7 +185,8 @@ fn census() {
 
 /// Types a letter every 300 ms into the echoing editor, and times each to the screen that shows
 /// it. `OUTAGE` cuts the client from the edge for that many seconds, ten seconds into the typing.
-/// With `QUIET` nobody types from two seconds before the cut until its end.
+/// With `QUIET` nobody types from two seconds before the cut until its end. `RELAY_DIES` restarts
+/// the edge that many seconds into the cut.
 #[test]
 #[ignore = "times echoes for the environment it is given"]
 fn echo() {
@@ -196,6 +197,7 @@ fn echo() {
     );
     let (outage, keys) = (number("OUTAGE", 0.0), number("KEYS", 100.0) as usize);
     let quiet = outage > 0.0 && number("QUIET", 0.0) > 0.0;
+    let relay_dies = number("RELAY_DIES", 0.0);
     let link = Duration::from_micros((rtt_ms * 250.0) as u64);
     let step = Duration::from_millis(300);
     let typed = keys as u32 * step;
@@ -265,7 +267,12 @@ fn echo() {
             client.close().await;
             Ok(())
         });
-        world.sim.run().expect("the simulation completes");
+        if relay_dies > 0.0 {
+            world.run_bouncing("edge", START + cut + Duration::from_secs_f64(relay_dies))
+        } else {
+            world.sim.run()
+        }
+        .expect("the simulation completes");
         shown.lock().unwrap().clone()
     });
     let mut late: Vec<f64> = late
