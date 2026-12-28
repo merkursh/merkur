@@ -10,6 +10,7 @@ When should each state leave the daemon, and what should protect it, so that no 
 | `hold=MS` | how long input waits for its echo to state it, instead of 1 ms |
 | `noecho` | no spare for the state that answers input |
 | `within=F` | that spare leaves within this share of the re-send deadline, instead of half; 1 leaves it a period |
+| `gain=F` | output's spare only where it leaves F periods before the re-send deadline |
 | `notie` | no least margin on the re-send deadline |
 | `old` | without the spare past the opening and with an opening of at least two |
 | `keyed`, `first` | no opening count: a run a key started leaves as produced for a period; every run does |
@@ -78,6 +79,17 @@ That simulator has the real QUIC, 1 ms of jitter and four seeds, and was built w
 ## Why each number is what it is
 
 **At least four states in an opening.** It is a budget for one redraw: what a program writes less than a period apart. `redraws.py` counts owner turns per redraw. Chosen on `recordings/`, where all take at most 3; checked on `heldout/` (99.79% take at most 4, the longest 7) and `training/` (99.93%, the longest 5). It belongs to the programs, not the path, so 10 ms or 120 Hz changes nothing in it. A longer redraw waits at most one period. Replaying `heldout/`, 4 against 2 takes the p99 of visidata at 120x40 on 10 ms from 36 to 23 ms; one maximum is worse (visidata at 200x60 on 30 ms, 34 to 49). The rule without a number, leave everything as produced for a period (`first`), costs 1.4 to 2.7 times the bytes on bursts.
+
+**A key as the signal instead of the four.** The daemon knows which output follows an input, so only that could leave as produced (`keyed`), and the rest keep an opening of two. In the recordings bat and the flood have no key before them, and there it saves what two saves. In use an Enter starts them. With one added 3 ms before, at 60 Hz without loss (bytes, and ms at p99):
+
+| | four | two | `keyed` |
+|---|--:|--:|--:|
+| bat 200x60, 10 ms | 8,829, 28 | 7,506, 28 | 20,420, 28 |
+| flood 120x40, 10 ms | 16,753, 28 | 14,824, 29 | 28,643, 28 |
+
+It also leaves redraws that begin more than a period after the key as late as two does. On `heldout/` at 20 ms the slowest update of lynx at 200x60 is 26 ms with four and 42 with two or `keyed`, of ranger at 120x40 29 and 38; vim at 200x60 has 29, 45 and 29. Three is as late as two there on 20 and 30 ms, where the grants allow three anyway. So four costs a burst up to 31% more bytes on 10 ms with the key, and two makes the redraw after a key late.
+
+**A spare just before the ACK.** Where the re-send deadline is little more than a period away, output's spare saves little (`gain=F`: only if it leaves F periods sooner). 30 seeds at 3% loss: leaving out one that would save a quarter or a third of a period (20 ms at 60 Hz, 10 ms at 120 Hz) takes 1 to 11% off the bytes and changes no delay measurably. Leaving out one that would save half a period (25 ms at 60 Hz) makes bat's p99 12 to 13 ms later. The line lies between, and only a fitted number would draw it, so every one is sent.
 
 **1 ms for the echo.** The shortest wait the owner's timer keeps. 4 and 17 ms save almost nothing more (nvim 439, 417 and 408 datagrams).
 
