@@ -281,11 +281,12 @@ attempt immediately without allowing the same failed input to spin.
 The owner loop applies every PTY read the reader thread had already queued, then
 flushes in the same turn; a "now" decision runs at the bottom of that turn, never
 through a zero-delay timer rearm. The only waits on the flush path are refusal evidence
-(snapshot backoff, zero-progress admission retry), a re-send deadline, which is always at least
-one step of the owner's timer longer than the path's measured round trip except for a state's one
-spare (below), the wait of an input for its echo to state it, and the end of the newest
-state's presentation period. (On a path without jitter the re-send deadline used to fall on the
-millisecond the ACK was due, and typing's echoes often went twice.)
+(snapshot backoff, zero-progress admission retry), a re-send deadline, which is never sooner than
+the path's measured round trip except for a state's one spare (below), the wait of an input for its
+echo to state it, and the end of the newest
+state's presentation period. (On a path without jitter that deadline falls on the millisecond the
+ACK is due and sometimes wins. One timer step more would avoid those sends, but a row with no spare,
+such as the second write of a key's redraw, would when lost show that much later, up to a frame.)
 
 That last one is a clock, and the only one that holds output back. It applies to a free output
 run past its opening and to banked grants other than the last (below), where no event can
@@ -416,12 +417,7 @@ present, and the user's own interrupt and its echo queued behind them.)
   across frames; closing the window after one period at a long round trip left the run
   waiting a whole loop for its first grants.)
 - A free run's opening leaves as produced: `ceil(network RTT / presentation period) + 1`
-  states, at least 4 and at most 255: the browser's own grant window as if its bank were full,
-  and never less than 4. That is a budget: a redraw is what a program writes less than a period
-  apart, and in the recordings nearly every one takes at most four owner turns. It belongs to the
-  programs, not the path, so it is the same for every round trip and refresh rate; a longer redraw
-  waits at most one period. (With at least 2, an editor's redraw for one key could show a frame
-  late on a round trip shorter than two frames.)
+  states, at least 2 and at most 255: the browser's own grant window as if its bank were full.
   After it a state leaves no sooner than one period after the newest. (Sent as produced, a
   flood put about one state per owner turn on the wire for a whole round trip, for a browser
   that shows one per frame.) Output applied after new input reached the PTY starts the opening
@@ -436,7 +432,10 @@ present, and the user's own interrupt and its echo queued behind them.)
   moved cursor, wherever in its run (its echo). What is still unacknowledged goes again one presentation period later, in the
   next state if one leaves by then. A repair, the spare included, earns no spare, because it
   carries the screen as it is then: a peer waiting for a grant would otherwise be sent a state
-  every period. (Pacing leaves few states, so a lost one, above all a burst's last, had no
+  every period. A flush of nothing but rows that go again unchanged is a repair and no state of its
+  run: it takes no place in the opening and spends no grant. (Counted as a state, an echo's spare
+  used up the opening of a short path, and the rest of that key's redraw waited a period.)
+  (Pacing leaves few states, so a lost one, above all a burst's last, had no
   successor to cover it and waited a round trip. An echo's spare is the datagram its input would
   otherwise have been stated in, and a cursor key's frame has one too, or a watcher could count it
   apart from a letter's.) An input's spare leaves no later than halfway to the re-send deadline.

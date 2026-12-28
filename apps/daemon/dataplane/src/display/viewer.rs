@@ -195,6 +195,8 @@ pub(crate) struct SimViewer {
     pub(crate) skipped_repair: usize,
     pub(crate) compressed_seen: usize,
     pub(crate) multi_chunk_seen: usize,
+    /// Frames that named an earlier presentation to wait for.
+    pub(crate) predecessors_seen: usize,
     /// Snapshots this viewer applied. Deltas and snapshots are written by
     /// different row encoders, so a test that only ever converges on deltas
     /// leaves half the wire untested.
@@ -823,6 +825,7 @@ impl SimViewers {
                     skipped_repair: 0,
                     compressed_seen: 0,
                     multi_chunk_seen: 0,
+                    predecessors_seen: 0,
                     snapshots_applied: 0,
                     apply_rejected: 0,
                     references_unresolved: 0,
@@ -1436,6 +1439,7 @@ impl SimViewers {
         if header.chunk_count > 1 {
             viewer.multi_chunk_seen += 1;
         }
+        viewer.predecessors_seen += usize::from(header.row_predecessor_presentation_id != 0);
         viewer.rows_applied += usize::from(header.row_count);
         if std::env::var("CAPTURE_FRAMES").is_ok() {
             viewer.captured.push(wire.to_vec());
@@ -2774,10 +2778,7 @@ mod tests {
                  {floor_ms} ms floor ({interval_ms} ms)"
             );
         } else {
-            assert_eq!(
-                interval_ms,
-                floor_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS
-            );
+            assert_eq!(interval_ms, floor_ms);
         }
 
         let before_bytes = sim.wire_bytes();
@@ -2923,6 +2924,62 @@ mod tests {
             instants[2].first(),
             Some(&crate::display::policy::DisplayPolicy::ECHO_WAIT_MS)
         );
+    }
+
+    /// An echo's spare is no state of its run: the rest of that key's redraw
+    /// still leaves as produced, not a presentation period after the spare.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_echos_spare_leaves_the_opening_to_the_redraw() {
+        let mut sim = DisplaySim::new(80, 24);
+        sim.set_downlink_delay_ms(10.0);
+        let mut viewers = SimViewers::attach(&mut sim, 80, 24);
+        let peer = sim_peer_id(0);
+        viewers.viewer(&peer).set_ack_delay_ms(10.0);
+        sim.use_explicit_demand();
+        sim.write_pty(b"x");
+        viewers.settle(&mut sim, &peer, SETTLE_BUDGET_MS).await;
+        viewers.run_for_ms(&mut sim, 100.0, 256).await;
+        // The spare leaves halfway to the re-send deadline, before an acknowledgement
+        // could come. The opening of a 20 ms path holds three states beside the echo.
+        sim.set_measured_path(1_000.0 / 60.0, 20.0);
+        let (start_ms, wire_before) = (sim.now_ms(), sim.wire().len());
+        sim.note_keystroke(&peer, 1);
+        sim.write_pty(b"y");
+        for (after_ms, row) in [(12.0, 5), (14.0, 7), (16.0, 9)] {
+            sim.schedule_pty_write(
+                after_ms,
+                format!("\x1b7\x1b[{row};1Hredrawn\x1b8").into_bytes(),
+            );
+        }
+        viewers.run_for_ms(&mut sim, 18.0, 256).await;
+        let sent: Vec<f64> = sim.wire()[wire_before..]
+            .iter()
+            .map(|frame| frame.at_ms - start_ms)
+            .collect();
+        assert_eq!(sent.len(), 5, "an echo, its spare and three updates: {sent:?}");
+        assert!(sent[1] < 12.0 && sent[4] < 17.0, "{sent:?}");
+    }
+
+    /// The browser has applied the row a key is typed into. Neither a letter's echo
+    /// nor that of a space, which leaves the row as it was, waits for an earlier one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_typed_space_waits_for_no_earlier_presentation() {
+        let mut named = Vec::new();
+        for echo in [&b"y"[..], b" "] {
+            let mut sim = DisplaySim::new(80, 24);
+            let mut viewers = SimViewers::attach(&mut sim, 80, 24);
+            let peer = sim_peer_id(0);
+            sim.write_pty(b"user@host:~$ git status and ");
+            viewers.settle(&mut sim, &peer, SETTLE_BUDGET_MS).await;
+            for (seq, key) in [(1, &b"x"[..]), (2, echo)] {
+                sim.note_keystroke(&peer, seq);
+                sim.write_pty(key);
+                viewers.run_for_ms(&mut sim, 200.0, 256).await;
+            }
+            named.push(viewers.viewer(&peer).predecessors_seen);
+        }
+        // The two spares name the echoes they repeat, and nothing else does.
+        assert_eq!(named, [2, 2]);
     }
 
     /// A carrier can disappear after admitting a header-only input-sequence
@@ -3080,8 +3137,7 @@ mod tests {
         assert!(SIM_ACK_DELAY_MS <= sim.peer_round_trip_floor_ms(&peer));
         assert_eq!(
             sim.peer_row_resend_interval_ms(&peer),
-            sim.peer_round_trip_floor_ms(&peer)
-                + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS,
+            sim.peer_round_trip_floor_ms(&peer),
             "on the default viewer the round-trip floor binds"
         );
 
@@ -3117,7 +3173,6 @@ mod tests {
         assert_eq!(
             sim.peer_row_resend_interval_ms(&peer),
             SIM_SLOW_ACK_DELAY_MS
-                + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS
         );
     }
 
@@ -4509,14 +4564,13 @@ mod tests {
         viewers.acknowledge(&mut sim);
 
         // Queued out of instant order, released in it — with the paced rows'
-        // re-send deadline (the blind round-trip floor) landing one timer step
-        // behind the second acknowledgement's instant.
+        // re-send deadline (the blind round-trip floor) landing on the second
+        // acknowledgement's instant, where the tie rule puts the ACK first.
         let floor_ms = sim.peer_round_trip_floor_ms(&sim_peer_id(0));
         assert_eq!(
             floor_ms, 20.0,
             "the fixture's second viewer confirms at the floor"
         );
-        let resend_ms = floor_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
         let mut wakes = Vec::new();
         for _ in 0..4 {
             let wake = sim.step().await.expect("an event is due");
@@ -4527,7 +4581,7 @@ mod tests {
             vec![
                 (SimWake::Ack, 10.0),
                 (SimWake::Ack, 20.0),
-                (SimWake::Timer, resend_ms),
+                (SimWake::Timer, floor_ms),
                 (SimWake::Ack, 30.0),
             ]
         );
@@ -4543,14 +4597,14 @@ mod tests {
         let mut sim = DisplaySim::new(80, 24);
         let mut viewers = SimViewers::attach(&mut sim, 80, 24);
         let peer = sim_peer_id(0);
-        viewers.viewer(&peer).set_ack_delay_ms(resend_ms);
+        viewers.viewer(&peer).set_ack_delay_ms(floor_ms);
         sim.write_pty(b"x");
         assert_eq!(sim.step().await, Some(SimWake::Timer));
         viewers.pump(&sim);
         viewers.acknowledge(&mut sim);
         assert_eq!(
             sim.flush_due_in_ms(),
-            Some(resend_ms),
+            Some(floor_ms),
             "the paced row's deadline is armed"
         );
         assert_eq!(

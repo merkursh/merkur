@@ -124,21 +124,18 @@ struct OutputRun {
 
 /// States a new output run may send at once: the browser's own grant window for
 /// this path (`merkur_client::viewer::demand`), as if its bank were full. A
-/// budget from the measured round trip and presentation period, no more than a
-/// window can hold and no less than one redraw takes: what a program writes less
-/// than a period apart. That is a fact about programs, so it does not move with
-/// the path or the refresh rate. In the recordings (`next/redraws.py`) over 99.7%
-/// of redraws take at most four owner turns; a longer one waits one period.
+/// budget from the measured round trip and presentation period, no less than the
+/// browser's cold window of two and no more than a window can hold.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "a whole number clamped between four and the largest window"
+    reason = "a whole number clamped between two and the largest window"
 )]
 #[inline]
 pub(crate) fn opening_states(network_rtt_ms: f64, period_ms: f64) -> u32 {
-    const ONE_REDRAW: f64 = 4.0;
+    const COLD_WINDOW: f64 = 2.0;
     ((network_rtt_ms / period_ms).ceil() + 1.0)
-        .clamp(ONE_REDRAW, f64::from(DISPLAY_DEMAND_MAX_WINDOW)) as u32
+        .clamp(COLD_WINDOW, f64::from(DISPLAY_DEMAND_MAX_WINDOW)) as u32
 }
 
 impl OutputRun {
@@ -367,6 +364,12 @@ impl DisplayCredit {
     #[inline]
     pub(crate) fn note_repair(&mut self) {
         self.run.spared = true;
+    }
+
+    /// Every row as it is now has been sent: no state is held back.
+    #[inline]
+    pub(crate) fn note_nothing_held(&mut self) {
+        self.run.owed = false;
     }
 
     /// When rows this peer holds back can leave with no grant yet to come, if
@@ -815,9 +818,9 @@ mod tests {
     }
 
     #[test]
-    fn an_opening_is_one_redraw_or_the_browsers_grant_window() {
-        assert_eq!(opening_states(0.0, PERIOD_MS), 4);
-        assert_eq!(opening_states(10.0, PERIOD_MS), 4);
+    fn an_opening_is_the_browsers_grant_window() {
+        assert_eq!(opening_states(0.0, PERIOD_MS), 2);
+        assert_eq!(opening_states(10.0, PERIOD_MS), 2);
         assert_eq!(opening_states(74.0, PERIOD_MS), 6);
         assert_eq!(opening_states(74.0, PERIOD_MS / 2.0), 10);
         assert_eq!(opening_states(1.0e9, PERIOD_MS), DISPLAY_DEMAND_MAX_WINDOW);
