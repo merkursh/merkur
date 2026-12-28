@@ -633,8 +633,7 @@ A length must not tell what was typed:
   for its period while a key comes in holds none of the key's output and answers nothing, and
   neither does one thrown away or refused before a carrier took it. Not covered is what the same key
   draws after that wide flush, as when it was lost, or when other output was applied between the key
-  and its echo. Nor are cells outside the flat ones below: rows told flat are kept and predict later cells, so
-  the length of what follows a wrapped key, or of another row sent with an echo, can vary by a few bytes.
+  and its echo.
 - **The choice of form asks nothing of the text.** Such a frame goes raw when it writes one cell, or
   up to three of one row the cursor is not on or just below (`DRAWN_CELLS`), and as MZ whenever it
   writes more, even where raw would be shorter (prevents one character deciding the form, and the form
@@ -654,11 +653,19 @@ A length must not tell what was typed:
   decisions hold can leave it a byte shorter. Zeros make it as long as the longest that differs only
   in what even bits hold, three even bits of the payload's head say how many, and the datagram coder
   goes on from the highest state such a stream can leave (`coder::longest`, `push_level`).
-- **It teaches the screen, not the text.** Acknowledged, such a frame's flat cells become the row the
-  next ones are told against, and no context counts them. A run that goes on past the cursor is
+- **What was told flat predicts nothing else.** Acknowledged, such a frame's flat cells are kept with a
+  mark, one item a cell, so that not even the number of items follows from them. No context counts
+  them and nothing looks them up. In a frame that may be an echo no cell is predicted from a marked
+  one (`Sight::Hidden`): a row that moved is asked once for each marked stretch, at a fixed price,
+  whether it stands as it did in the row the scroll or the rows around it say it was, and if so the
+  cells and their mark are carried over (`carry_flat`). In any other frame they are read like the
+  rest (`Sight::Whole`) (prevents the length of what follows a wrapped key, or of another row sent
+  with an echo, from telling the key). A run that goes on past the cursor is
   looked up by the part past it, and past the cursor nothing is expected from the part of the kept
   row that the cursor had passed (prevents an erasure's length from depending on what it erased).
-- **What still shows.** Of a program that draws its own cursor, an echo wider than three cells, as
+- **What still shows.** A line inserted above typed text that has only blank rows around it, in a
+  frame that may be an echo: nothing says which row the text came from, and the length can vary by
+  1 to 3 bytes with the text. Of a program that draws its own cursor, an echo wider than three cells, as
   when a whole row goes because the key before is unacknowledged, or one that goes out with another
   changed row, is coded by what the session has shown. Two keys that one state holds, the first
   moving the cursor back and the second typing, leave no cursor in between for the daemon to have

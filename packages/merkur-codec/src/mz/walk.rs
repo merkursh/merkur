@@ -11,7 +11,7 @@
 
 use super::arena::{Arena, Undo};
 use super::predict::{Io, Predictor, SET, WEIGHTS, contexts, hash};
-use super::screen::{Item, Place, RING, Ring, WRITTEN};
+use super::screen::{Item, Place, RING, Ring, Sight, WRITTEN};
 use super::shade::{self, Shades};
 
 /// What a frame's header says that its rows are coded with.
@@ -37,6 +37,15 @@ impl Shown {
             cursor_row: header.cursor_row,
             scroll_serial: header.scroll_serial,
             typed,
+        }
+    }
+
+    /// What a prediction may see of the cells told flat before.
+    const fn sight(&self) -> Sight {
+        if self.typed {
+            Sight::Hidden
+        } else {
+            Sight::Whole
         }
     }
 
@@ -73,6 +82,33 @@ fn read_on(rows: &mut Rows, item_at: &mut usize, joins: bool, item: Item) {
         rows.items.push(item);
         *item_at += 1;
     }
+}
+
+/// `items`, from column `col` on, cut where one of the stretches `flats` begins or ends, and whether
+/// each is in one.
+#[inline(always)]
+fn pieces<'a>(
+    items: &'a [Item],
+    mut col: u16,
+    flats: &'a [(u16, u16)],
+) -> impl Iterator<Item = (Item, bool)> + 'a {
+    let mut flats = flats.iter().copied();
+    let mut flat = flats.next().unwrap_or((u16::MAX, u16::MAX));
+    let mut items = items.iter().copied();
+    let mut left = Item::default();
+    std::iter::from_fn(move || {
+        if left.run == 0 {
+            left = items.next()?;
+        }
+        if flat.1 <= col {
+            flat = flats.next().unwrap_or((u16::MAX, u16::MAX));
+        }
+        let within = col >= flat.0;
+        let run = left.run.min(if within { flat.1 } else { flat.0 } - col);
+        left.run -= run;
+        col += run;
+        Some((Item { run, ..left }, within))
+    })
 }
 
 /// A row entry as items.
@@ -311,6 +347,10 @@ pub(super) struct Model {
     coloured: bool,
     /// The columns of the entry its streaks take.
     streaks: Vec<(u16, u16)>,
+    /// Those that hold cells told flat where the row stood before the screen scrolled.
+    carried: Vec<(u16, u16)>,
+    /// Each screen row's place in the ring before the frame, of the rows the screen has.
+    stood: Vec<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -332,6 +372,8 @@ impl Model {
             spelled: 0,
             coloured: false,
             streaks: Vec::new(),
+            carried: Vec::new(),
+            stood: Vec::new(),
         };
         model.reset();
         model
@@ -434,6 +476,10 @@ impl Model {
             .cast_signed();
         self.p.arena.set(SCROLL, shown.scroll_serial);
         let last_row = shown.rows.min(ROWS as u16);
+        let sight = shown.sight();
+        self.stood.clear();
+        self.stood
+            .extend((GRID..GRID + usize::from(last_row)).map(|at| self.p.arena.get(at)));
         let mut matched = Place::default();
         let mut previous: Option<Entry> = None;
         // How the last entry lay: nothing, inside, from the edge, to the edge, across.
@@ -519,39 +565,47 @@ impl Model {
             previous = Some(entry);
             lay = 1 + u32::from(end == shown.cols) + 2 * u32::from(entry.left == 0);
 
-            // The match goes on into the row below its own.
-            matched = match (matched.row, adjacent) {
-                (0, _) | (_, false) => Place::default(),
-                (row, true) => {
-                    let below = if RING_OF.holds(&self.p.arena, row) {
-                        RING_OF.below(&self.p.arena, row)
-                    } else {
-                        Err(255)
-                    };
-                    let next = below.unwrap_or_else(|number| {
-                        if number + 1 < last_row {
-                            self.p.arena.get(GRID + usize::from(number) + 1)
-                        } else {
-                            0
-                        }
-                    });
-                    RING_OF.place(&self.p.arena, next, 0)
-                }
-            };
+            // The match goes on into the row below its own: as the screen stood before the frame,
+            // when it is of that screen, else as it was told then.
+            let followed = matched.row;
+            let mut stood = None;
+            matched = Place::default();
+            if followed != 0 && adjacent {
+                let number = RING_OF.number(&self.p.arena, followed);
+                let below = |number: usize| self.stood.get(number + 1).copied();
+                let next = if self.stood.get(number) == Some(&followed) {
+                    stood = below(number);
+                    stood
+                } else if RING_OF.holds(&self.p.arena, followed) {
+                    RING_OF
+                        .below(&self.p.arena, followed)
+                        .map_or_else(|number| below(usize::from(number)), Some)
+                } else {
+                    None
+                };
+                matched = RING_OF.place(&self.p.arena, next.unwrap_or(0), 0, sight);
+            }
+            // Where the row stood before: as the screen scrolled, else below one that moved, else here.
+            let scrolled_from = u16::try_from(scrolled)
+                .ok()
+                .filter(|&scrolled| scrolled > 0 && scrolled < last_row - row)
+                .and_then(|scrolled| self.stood.get(usize::from(row + scrolled)).copied());
             if matched.row == 0
-                && scrolled > 0
-                && let Ok(scrolled) = u16::try_from(scrolled)
-                && scrolled < last_row - row
+                && let Some(stood) = scrolled_from
             {
-                matched = RING_OF.place(
-                    &self.p.arena,
-                    self.p.arena.get(GRID + usize::from(row + scrolled)),
-                    0,
-                );
+                matched = RING_OF.place(&self.p.arena, stood, 0, sight);
+            }
+            let stood = scrolled_from
+                .or(stood)
+                .or_else(|| self.stood.get(usize::from(row)).copied())
+                .unwrap_or(0);
+            self.carried.clear();
+            if shown.typed && shown.passes(row).is_none() {
+                self.carry_flat(io, stood, &entry, rows.items.get(item_at..).unwrap_or(&[]));
             }
             let first = item_at;
             entry.items_end = given.items_end;
-            self.items(io, shown, &entry, &mut matched, rows, &mut item_at)?;
+            self.items(io, shown, &entry, &mut matched, stood, rows, &mut item_at)?;
             entry.items_end = item_at as u32;
             self.keep(
                 shown,
@@ -583,6 +637,39 @@ impl Model {
             each(io, row);
         }
         Ok(())
+    }
+
+    /// Say of each stretch of cells told flat in the row `stood`, now in `entry`, whether it is as it
+    /// was, for a price that does not follow from what it is.
+    fn carry_flat<I: Io>(&mut self, io: &mut I, stood: u32, entry: &Entry, items: &[Item]) {
+        let mut col = entry.left;
+        let end = entry.left + entry.cells;
+        while let Some((from, to)) = RING_OF.next_flat(&self.p.arena, stood, col, end) {
+            let same = I::READS || {
+                let mut was = RING_OF.place(&self.p.arena, stood, 0, Sight::Whole);
+                let mut at = entry.left;
+                let mut same = true;
+                for item in items {
+                    let upto = to.min(at + item.run);
+                    let mut col = at.max(from);
+                    while same && col < upto {
+                        match RING_OF.from(&self.p.arena, &mut was, col) {
+                            Some(kept) if kept.same_cells(item) => col += kept.run,
+                            _ => same = false,
+                        }
+                    }
+                    at += item.run;
+                    if !same || at >= to {
+                        break;
+                    }
+                }
+                same
+            };
+            if !io.bit(CHANGES, !same) {
+                self.carried.push((from, to));
+            }
+            col = to;
+        }
     }
 
     /// Whether `items`, given for column `col` on, hold up to `end` what the kept row does.
@@ -809,25 +896,28 @@ impl Model {
     }
 
     /// An entry's items.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the entry, where its row stood, and where its items go"
+    )]
     fn items<I: Io>(
         &mut self,
         io: &mut I,
         shown: &Shown,
         entry: &Entry,
         matched: &mut Place,
+        stood: u32,
         rows: &mut Rows,
         item_at: &mut usize,
     ) -> Result<(), Malformed> {
-        let mut old = RING_OF.place(
-            &self.p.arena,
-            self.p.arena.get(GRID + usize::from(entry.row)),
-            0,
-        );
+        let sight = shown.sight();
+        let own = self.p.arena.get(GRID + usize::from(entry.row));
+        let mut old = RING_OF.place(&self.p.arena, own, 0, sight);
         let above = entry
             .row
             .checked_sub(1)
             .map_or(0, |row| self.p.arena.get(GRID + usize::from(row)));
-        let mut above = RING_OF.place(&self.p.arena, above, 0);
+        let mut above = RING_OF.place(&self.p.arena, above, 0, sight);
         // What a key erased, or moved back over, was is not to be told from by what is there now.
         let erased = if shown.typed && entry.row == shown.cursor_row {
             self.p.arena.get(PASSED + usize::from(entry.row)) as u16
@@ -884,21 +974,19 @@ impl Model {
                 }
             }
             if held > col {
-                let was = old;
+                // That a cell is as it was may be told of one told flat too.
+                let mut was = RING_OF.place(&self.p.arena, own, 0, Sight::Whole);
                 let same = I::READS
                     || self.is_kept(
-                        &mut old,
+                        &mut was.clone(),
                         rows.items.get(*item_at..).unwrap_or(&[]),
                         col,
                         held,
                     );
-                if io.bit(CHANGES, !same) {
-                    old = was;
-                } else {
-                    old = was;
+                if !io.bit(CHANGES, !same) {
                     while col < held {
                         let kept = RING_OF
-                            .from(&self.p.arena, &mut old, col)
+                            .from(&self.p.arena, &mut was, col)
                             .ok_or(Malformed)?;
                         let kept = Item {
                             run: kept.run.min(held - col),
@@ -946,7 +1034,49 @@ impl Model {
         }
         // An item that began before the cursor goes on: the rest of it is told as one of its own.
         let mut joins = I::READS && col > entry.left;
+        let mut stood = RING_OF.place(&self.p.arena, stood, 0, Sight::Whole);
+        let mut carried = 0;
         while col < end {
+            // What went on as it was is not told, and nothing before it looks into it.
+            let next = self.carried.get(carried).copied();
+            if let Some((from, to)) = next
+                && from == col
+            {
+                carried += 1;
+                if I::READS {
+                    while col < to {
+                        let kept = RING_OF
+                            .from(&self.p.arena, &mut stood, col)
+                            .ok_or(Malformed)?;
+                        let kept = Item {
+                            run: kept.run.min(to - col),
+                            ..kept
+                        };
+                        read_on(rows, item_at, col > entry.left, kept);
+                        col += kept.run;
+                    }
+                    joins = true;
+                } else {
+                    cells_told += to - col;
+                    while let Some(item) = rows.items.get(*item_at)
+                        && item.run <= cells_told
+                    {
+                        cells_told -= item.run;
+                        *item_at += 1;
+                    }
+                    col = to;
+                }
+                self.coloured = false;
+                before = Before {
+                    item: None,
+                    cps: [1, 0, 0, 0],
+                    pair: 0,
+                    phase: 1,
+                };
+                (pair, single) = (Place::default(), Place::default());
+                continue;
+            }
+            let end = next.map_or(end, |(from, _)| from);
             if I::FOLLOWS && self.followed >= LESSONS {
                 *item_at = entry.items_end as usize;
                 break;
@@ -981,7 +1111,7 @@ impl Model {
                     };
                     let arena = &mut self.p.arena;
                     let over = over.at(arena, &mut above, at);
-                    let under = under.at(arena, &mut old, at);
+                    let under = under.at(arena, &mut old, at).filter(|_| at >= erased);
                     item = shades.cell(arena, io, alike, &given, over, under);
                     if I::READS {
                         read_on(rows, item_at, at > col || joins, item);
@@ -1063,7 +1193,10 @@ impl Model {
             } else {
                 *rows.items.get(*item_at).ok_or(Malformed)?
             };
-            given.run -= std::mem::take(&mut cells_told).min(given.run);
+            given.run -= cells_told.min(given.run);
+            // Only so much of it is told here.
+            let rest = given.run.saturating_sub(remaining);
+            given.run -= rest;
             let mut item = None;
             if let Some(Some(guess)) = predicted.get(best) {
                 let mut agree = 0u32;
@@ -1147,13 +1280,18 @@ impl Model {
             let two = hash(own, before.pair);
             before.pair = own;
             if col < end {
-                pair = self.seen(PAIRS, two, col);
-                single = self.seen(SINGLES, own, col);
+                pair = self.seen(PAIRS, two, col, sight);
+                single = self.seen(SINGLES, own, col, sight);
             }
             if predicted[MATCH] != Some(item) && pair.row != 0 {
                 *matched = pair;
             }
             before.item = Some(item);
+            if !I::READS && rest > 0 {
+                cells_told += item.run;
+                continue;
+            }
+            cells_told = 0;
             if std::mem::take(&mut joins)
                 && let Some(last) = rows.items.last_mut()
                 && last.same_cells(&item)
@@ -1247,6 +1385,8 @@ impl Model {
                     break;
                 }
             }
+            // The last may go on past what is told here.
+            cells = cells.min(end - col);
             if cells < STREAK_LEAST {
                 cells = 0;
             }
@@ -1280,7 +1420,7 @@ impl Model {
         Some((cells, alike))
     }
 
-    fn seen(&self, table: usize, key: u32, col: u16) -> Place {
+    fn seen(&self, table: usize, key: u32, col: u16, sight: Sight) -> Place {
         let at = table + (key >> 20) as usize * 4;
         if self.p.arena.get(at + 1) != key | 1 {
             return Place::default();
@@ -1292,6 +1432,7 @@ impl Model {
             (place >> 16) as u16,
             (place & 0xffff).cast_signed(),
             i32::from(col),
+            sight,
         )
     }
 
@@ -1299,7 +1440,7 @@ impl Model {
     fn keep(&mut self, shown: &Shown, entry: &Entry, items: &[Item], fold: u32) {
         let arena = &mut self.p.arena;
         let grid = GRID + usize::from(entry.row);
-        let mut old = RING_OF.place(arena, arena.get(grid), 0);
+        let mut old = RING_OF.place(arena, arena.get(grid), 0, Sight::Kept);
         let mut writer = RING_OF.begin(arena);
         let mut col = 0;
         while col < entry.left {
@@ -1314,11 +1455,36 @@ impl Model {
             writer.push(arena, item);
             col += item.run;
         }
-        let first = writer.items_if(items.first());
-        for &item in items {
-            writer.push(arena, item);
-        }
         let end = entry.left + entry.cells;
+        let typed = if shown.typed {
+            shown.passes(entry.row).unwrap_or(0)
+        } else {
+            0
+        };
+        // What may have been typed is kept apart, whatever it is. Either the row is one the cursor
+        // passed or it is one that moved.
+        let own = [(entry.left, typed)];
+        let flats = if typed > entry.left {
+            &own
+        } else {
+            self.carried.as_slice()
+        };
+        let mut at = writer.items();
+        let mut joins =
+            writer.joins(items.first()) && flats.first().is_none_or(|flat| flat.0 > col);
+        if flats.is_empty() {
+            for &item in items {
+                writer.push(arena, item);
+            }
+        } else {
+            for (piece, flat) in pieces(items, col, flats) {
+                if flat {
+                    writer.push_flat(arena, piece);
+                } else {
+                    writer.push(arena, piece);
+                }
+            }
+        }
         col = end;
         while col < shown.cols {
             let Some(item) = RING_OF.from(arena, &mut old, col) else {
@@ -1333,30 +1499,22 @@ impl Model {
         }
         let row = writer.end(arena, entry.row, fold);
         arena.set(grid, row);
+        // Where each stands: of what may have been typed nothing is looked up, and what goes on past
+        // it began there, after nothing.
         let (mut pair, mut streak) = (0, 0);
-        let mut col = entry.left;
-        // Each item of the entry against the row's, one of which may hold the last kept one before.
-        let mut at = first;
-        let typed = if shown.typed {
-            shown.passes(entry.row).unwrap_or(0)
-        } else {
-            0
-        };
-        for item in items {
+        col = entry.left;
+        for (item, flat) in pieces(items, col, flats) {
             let from = col;
             col += item.run;
-            at += 1;
+            if flat {
+                at += u32::from(item.run);
+                pair = 0;
+                continue;
+            }
+            at += u32::from(!std::mem::take(&mut joins));
             if col >= end {
                 break;
             }
-            // What goes on past the cursor began there, after nothing: that a key was the same as
-            // what follows it is not to show in what follows the next.
-            let run = if from <= typed && typed < col {
-                pair = 0;
-                col - typed
-            } else {
-                item.run
-            };
             // Colours of a picture seldom come again, and are too many to look up.
             while self
                 .streaks
@@ -1371,7 +1529,10 @@ impl Model {
                 pair = 0;
                 continue;
             }
-            let own = hash(hash(hash(7, item.cp), hash(item.fg, item.bg)), run.into());
+            let own = hash(
+                hash(hash(7, item.cp), hash(item.fg, item.bg)),
+                item.run.into(),
+            );
             let two = hash(own, pair);
             pair = own;
             for (table, key) in [(PAIRS, two), (SINGLES, own)] {
