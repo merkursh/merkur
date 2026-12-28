@@ -524,6 +524,9 @@ decoder walks it once. Both change one 1 MiB arena of words in place and take ev
 when the frame is done, so a warm frame allocates nothing on either end and copies no table. Each
 datagram the browser acknowledges costs both ends one more walk, that learns: the daemon takes it before it
 codes the next frame, the browser before it reads the first frame that names it.
+Colours that come one per cell are told from small tables instead, and items no predictor knew, and what a
+datagram teaches, are bounded in number, so no screen takes the model more than a bounded number of
+decisions (`docs/display-invariants.md`).
 `display::sim::mz_census` replays recorded PTY sessions (`MZPTY1` files in
 `MERKUR_DISPLAY_RECORDINGS`) through `DisplaySim` and the real `term-wasm` viewer, with MZ on and
 off (raw frames): bytes on every lane, frames refused for an unresolved reference, grid

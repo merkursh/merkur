@@ -14,9 +14,7 @@ test('detached whole-span hardcut retains interactive selection and shared heade
   );
   const candidate = wholeSpanDeliveryOverlay(source);
   expect(candidate).toContain('#[cfg(not(test))]\n    let whole_span_delivery = true;');
-  expect(candidate).toContain(
-    'whole_span_delivery && presentation_workload != DisplayWorkload::Interactive',
-  );
+  expect(candidate).toContain('whole_span_delivery && rows.len() > 1');
   expect(candidate).toContain(
     'let whole_span_delivery = *experiment == PackingExperiment::WholeSpan;',
   );

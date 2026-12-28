@@ -286,8 +286,10 @@ pub fn snapshot_graphics_budget(columns: u16, rows: u16) -> Option<usize> {
 /// coder: a mix of predictions prices every decision, copies of rows and
 /// session epochs give way to one model both ends teach with the same
 /// acknowledged datagrams, a payload says which of them its model has seen, and
-/// it no longer says how long its rows are.
-pub const VERSION: u8 = 41;
+/// it no longer says how long its rows are. Version 42 tells cells that each
+/// bring a colour, or that nothing guesses, from small adaptive tables in a
+/// fixed number of steps, and bounds what a datagram teaches.
+pub const VERSION: u8 = 42;
 pub const PATCH_FLAG_RESET: u8 = 1 << 0;
 pub const PATCH_FLAG_PRESENTATION_COHERENT: u8 = 1 << 1;
 pub const PATCH_FLAG_PRESENTATION_END: u8 = 1 << 2;

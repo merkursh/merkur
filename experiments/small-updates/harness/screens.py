@@ -238,6 +238,54 @@ def picture(seconds):
     w("\x1b[?25h\x1b[?1049l")
 
 
+def clouds(frames):
+    """Film in half blocks of true colour: soft shapes that drift, brighten and carry grain."""
+    rng = random.Random(23)
+    grid = [[rng.random() for _ in range(64)] for _ in range(64)]
+
+    def soft(x, y):
+        i, j = int(x) & 63, int(y) & 63
+        u, v = x % 1, y % 1
+        u, v = u * u * (3 - 2 * u), v * v * (3 - 2 * v)
+        i2, j2 = (i + 1) & 63, (j + 1) & 63
+        return (grid[j][i] * (1 - u) + grid[j][i2] * u) * (1 - v) + (grid[j2][i] * (1 - u) + grid[j2][i2] * u) * v
+
+    w("\x1b[?1049h\x1b[?25l")
+    for n in range(int(frames)):
+        def at(x, y):
+            v = soft(x / 23 + n / 11, y / 17) * 0.7 + soft(x / 7 + n / 5, y / 9 + 31) * 0.3
+            grain = rng.randint(-1, 1)
+            return [max(0, min(255, int(c) + grain)) for c in (40 + 200 * v, 70 + 150 * v + n, 120 + 100 * v * v)]
+        out = ["\x1b[?2026h\x1b[H"]
+        for y in range(rows):
+            out.append(f"\x1b[{y + 1};1H")
+            for x in range(cols):
+                (r, g, b), (r2, g2, b2) = at(x, 2 * y), at(x, 2 * y + 1)
+                out.append(f"\x1b[38;2;{r};{g};{b};48;2;{r2};{g2};{b2}m▀")
+        w("".join(out) + "\x1b[0m\x1b[?2026l")
+        time.sleep(0.12)
+    w("\x1b[?25h\x1b[?1049l")
+
+
+def tunnel(frames):
+    """Rings that run towards the viewer, their hue turning, with a caption over them."""
+    from colorsys import hsv_to_rgb
+    w("\x1b[?1049h\x1b[?25l")
+    for n in range(int(frames)):
+        out = ["\x1b[?2026h\x1b[H"]
+        for y in range(rows):
+            out.append(f"\x1b[{y + 1};1H")
+            for x in range(cols):
+                dx, dy = (x - cols / 2) / 2, y - rows / 2
+                far = math.hypot(dx, dy) + 1
+                light = 0.55 + 0.4 * math.sin(60 / far + n / 2 + math.atan2(dy, dx))
+                r, g, b = (int(255 * c) for c in hsv_to_rgb((far / 90 + n / 40) % 1, 0.6, light))
+                out.append(f"\x1b[48;2;{r};{g};{b}m ")
+        w("".join(out) + f"\x1b[3;5H\x1b[1;97mframe {n:03d} of {int(frames):03d}\x1b[0m\x1b[?2026l")
+        time.sleep(0.1)
+    w("\x1b[?25h\x1b[?1049l")
+
+
 def dashboard(seconds, light=0):
     """Boxes of meters, block graphs, a table and a log, each redrawn where it changed, in true colour."""
     rng = random.Random(21 + int(light))
