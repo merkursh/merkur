@@ -28,7 +28,7 @@ use merkur_codec::{
 use crate::connection::{
     DisplayDatagramProtection, FecEvidenceByPath, HeaderOnlySend, K1ProtectionDecision,
     PathTargets, PeerDisplayState, PeerMap, PeerPaths, PeerTransport, PerPeerDisplayCache,
-    SelectableRowShape, SendIntent, SentDatagram, SentPaths, SentRow, SentRows,
+    RowResend, SelectableRowShape, SendIntent, SentDatagram, SentPaths, SentRow, SentRows,
     display_row_is_selectable, pick_path,
 };
 #[cfg(test)]
@@ -353,6 +353,8 @@ struct DisplayPrepareRequest {
     causal_input_advanced: bool,
     /// The inputs the captured output followed ([`TerminalState::answerable_inputs`]).
     answerable_inputs: u32,
+    /// A row of this flush went before and is not confirmed ([`repeats_a_row`]).
+    repeats: bool,
     input_seq: u32,
     header_signal: u128,
     header_changed: bool,
@@ -1932,6 +1934,7 @@ fn prepare_display_off_loop(
         presentation_continues,
         causal_input_advanced,
         answerable_inputs,
+        repeats,
         input_seq,
         header_signal,
         header_changed,
@@ -1955,7 +1958,7 @@ fn prepare_display_off_loop(
     let mut compression = compression;
     compression.planning_context.successor_waiting = mz.successor_waiting();
     let mut mz_state = mz.lock();
-    let mut mz_context = MzContext::of_flush(&mut mz_state, answerable_inputs);
+    let mut mz_context = MzContext::of_flush(&mut mz_state, answerable_inputs, repeats);
     let pack_span = merkur_trace::span!("display.pack");
     pack_captured_rows(
         rows,
@@ -2078,6 +2081,7 @@ fn cancelled_display_prepare(request: DisplayPrepareRequest) -> DisplayPrepareCo
         presentation_continues: _,
         causal_input_advanced: _,
         answerable_inputs: _,
+        repeats: _,
         input_seq: _,
         header_signal: _,
         header_changed: _,
@@ -3689,7 +3693,8 @@ fn build_captured_datagram_batches<const ROW_STORAGE: usize>(
     let mz = peer.display_cache.references.shared();
     let mut mz_state = mz.lock();
     let inputs = terminal.answerable_inputs();
-    let mut mz_context = MzContext::of_flush(&mut mz_state, inputs);
+    let repeats = repeats_a_row(peer, captured_rows, now_ms);
+    let mut mz_context = MzContext::of_flush(&mut mz_state, inputs, repeats);
     pack_captured_rows(
         captured_rows,
         header,
@@ -5181,7 +5186,7 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
     // outcome, which is exactly when this bites. A stale advertisement is
     // itself a reason to emit, and the frame it produces is header-only.
     let input_seq = peer.latest_input_seq;
-    let input_seq_stale = input_seq != peer.last_advertised_input_seq;
+    let input_seq_stale = states_input(peer, now_ms);
     // Not `input_seq_stale`: the header-only advertisement that releases the
     // barrier is admitted before the shell's echo is even read, and the echo
     // is still the causal answer to that input.
@@ -5227,6 +5232,9 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
                 // that carries those rows. Do not emit an END solely because
                 // blocked rows still owe one.
                 return;
+            }
+            if !selected_rows.is_empty() {
+                peer.display_credit.note_repair();
             }
         }
     }
@@ -5348,6 +5356,7 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
             presentation_continues,
             causal_input_advanced,
             answerable_inputs: terminal.answerable_inputs(),
+            repeats: repeats_a_row(peer, &buffers.rows, now_ms),
             input_seq,
             header_signal,
             header_changed,
@@ -5615,6 +5624,9 @@ fn restate_passed_cells(
             && is_one_run(cells)
     };
     if changed || passed.is_some_and(blank) {
+        // Restating forgets that the row was confirmed, which says that its presentation applied:
+        // left open, the frame would name a predecessor where a letter's names none.
+        prune_applied_presentation_rows(peer);
         peer.display_cache
             .restate_passed_cells(index, (from, to), changed, now_ms);
     }
@@ -5633,6 +5645,14 @@ fn retain_repair_due_rows(
         causal_cursor_row == Some(request.row)
             || cache.row_repair_due(usize::from(request.row), now_ms)
     });
+}
+
+/// Whether one of `rows` goes again because it was not confirmed in time.
+fn repeats_a_row(peer: &PeerDisplayState, rows: &[DisplayPrepareRow], now_ms: f64) -> bool {
+    rows.iter().any(|row| {
+        peer.display_cache
+            .row_repair_due(usize::from(row.sent.row), now_ms)
+    })
 }
 
 /// Only a changed cursor row, or one the cursor went along, can consume the
@@ -7230,16 +7250,19 @@ fn record_sent_datagram_with_protection(
 ) {
     peer.last_datagram_seq = datagram.seq;
     peer.note_display_seq_sent(datagram.seq);
+    let answers = peer.latest_input_seq != peer.last_advertised_input_seq;
+    let resend = display_resend(peer, now_ms, protection, answers);
     if datagram.utility == DisplayUtility::Critical {
+        let first_send = peer.last_admitted_critical_header_signal != datagram.header_signal;
         peer.last_admitted_critical_header_signal = datagram.header_signal;
         // A row-bearing frame's rows carry the header again when they are
         // repaired; a header-only frame has only its own deadline.
         peer.header_only_unconfirmed = datagram.rows.is_empty().then(|| HeaderOnlySend {
             seq: datagram.seq,
-            resend_after_ms: now_ms + peer_row_resend_interval_ms(peer, now_ms),
+            resend_after_ms: now_ms + resend.after_ms(first_send),
         });
     }
-    record_display_datagram_snapshot(peer, datagram, now_ms, sent_via, protection);
+    record_display_datagram_snapshot(peer, datagram, now_ms, sent_via, protection, resend);
 }
 
 /// The repair actually entered a carrier and can reconstruct this original,
@@ -7258,7 +7281,40 @@ fn record_repair_exposed_original(
         now_ms,
         SentPaths::default(),
         DisplayDatagramProtection::Fec,
+        display_resend(peer, now_ms, DisplayDatagramProtection::Fec, false),
     );
+}
+
+/// When what leaves now may go again. A state past its run's opening that left
+/// with neither parity nor a copy has one spare, a presentation period later:
+/// the instant its successor would leave, which carries the rows itself if it
+/// comes. So has what `answers` input, being the first to state it: it saved the
+/// datagram that would have said so on its own. That is an echo's rows or the
+/// cursor a key only moved, so that a watcher cannot count the two apart; a key
+/// that changed neither sends nothing new, which earns none
+/// ([`RowResend::after_ms`]). An answer's spare leaves no later than halfway to
+/// the re-send deadline, which on a short round trip comes before the period
+/// ends and would leave the echo no spare at all. Everything else sent as
+/// produced keeps the measured interval alone.
+fn display_resend(
+    peer: &PeerDisplayState,
+    now_ms: f64,
+    protection: DisplayDatagramProtection,
+    answers: bool,
+) -> RowResend {
+    let interval_ms = peer_row_resend_interval_ms(peer, now_ms);
+    let period_ms = peer.adaptive.presentation_period_ms;
+    let spare_ms = if answers {
+        period_ms.min(interval_ms / 2.0)
+    } else {
+        period_ms
+    };
+    RowResend {
+        interval_ms,
+        spare_ms: (protection == DisplayDatagramProtection::Unprotected
+            && peer.display_credit.owes_a_spare(answers))
+        .then_some(spare_ms),
+    }
 }
 
 fn record_display_datagram_snapshot(
@@ -7267,20 +7323,15 @@ fn record_display_datagram_snapshot(
     now_ms: f64,
     sent_via: SentPaths,
     protection: DisplayDatagramProtection,
+    resend: RowResend,
 ) {
-    let resend_interval_ms = peer_row_resend_interval_ms(peer, now_ms);
     let header_only = datagram.rows.is_empty();
     // The rows move into the record as they are — inline for a datagram
     // batch — so the send side allocates nothing for them and the ACK side
     // frees nothing.
     let rows = std::mem::take(&mut datagram.rows);
-    peer.display_cache.record_sent_rows_on_paths(
-        datagram.seq,
-        &rows,
-        now_ms,
-        sent_via,
-        resend_interval_ms,
-    );
+    peer.display_cache
+        .record_sent_rows_on_paths(datagram.seq, &rows, now_ms, sent_via, resend);
     peer.display_cache.insert_sent_datagram(
         datagram.seq,
         SentDatagram {
@@ -7605,13 +7656,19 @@ pub(crate) fn compute_next_flush_delay_ms(
     peers
         .values()
         .filter_map(|peer| {
-            peer_next_flush_delay_ms(
+            let flush = peer_next_flush_delay_ms(
                 peer,
                 terminal_damage,
                 header_signal,
                 current_row_hashes,
                 now_ms,
-            )
+            );
+            let statement = input_awaits_echo(peer, now_ms)
+                .then(|| (peer.input_statement_due_ms - now_ms).ceil() as u64);
+            match (flush, statement) {
+                (Some(flush), Some(statement)) => Some(flush.min(statement)),
+                (flush, statement) => flush.or(statement),
+            }
         })
         .min()
 }
@@ -7692,7 +7749,7 @@ fn peer_next_flush_delay_ms(
         // not carry, and repair of a row whose newest admitted send is overdue.
         if (header_signal != peer.header_signal_held(now_ms)
             && header_change_is_grant_exempt(peer, header_signal, current_row_hashes, now_ms))
-            || peer.latest_input_seq != peer.last_advertised_input_seq
+            || states_input(peer, now_ms)
             || scheduler_urgent_feedback(
                 peer,
                 terminal_damage,
@@ -7775,6 +7832,23 @@ fn peer_next_flush_delay_ms(
     }
     next_resend_due_ms(peer, now_ms)
         .map(|due_ms| ((due_ms - now_ms).max(0.0).ceil() as u64).max(snapshot_backoff_delay))
+}
+
+/// Input no admitted frame has stated is reason enough for a frame of its own.
+#[inline]
+fn states_input(peer: &PeerDisplayState, now_ms: f64) -> bool {
+    peer.latest_input_seq != peer.last_advertised_input_seq && !input_awaits_echo(peer, now_ms)
+}
+
+/// Newly written input still waits for its echo to state it
+/// (`PeerDisplayState::note_input_written`). Only where the echo could leave: a
+/// peer whose display cannot go has its input acknowledged at once.
+pub(crate) fn input_awaits_echo(peer: &PeerDisplayState, now_ms: f64) -> bool {
+    now_ms < peer.input_statement_due_ms
+        && peer.latest_input_seq != peer.last_advertised_input_seq
+        && peer.awaiting_resume_until_ms.is_none()
+        && peer_display_ready(peer)
+        && !display_held(peer, now_ms)
 }
 
 /// The earliest re-send deadline still ahead: an unconfirmed row's, or the
@@ -7939,9 +8013,7 @@ fn scheduler_urgent_feedback(
     );
     (causal_input_advanced
         && urgent_row_shape
-        && (row_bearing_work
-            || header_changed
-            || peer.latest_input_seq != peer.last_advertised_input_seq))
+        && (row_bearing_work || header_changed || states_input(peer, now_ms)))
         || (header_changed && !row_bearing_work)
 }
 
@@ -7961,7 +8033,7 @@ fn peer_has_display_emit_reason(
         // and this one cannot disagree into a spin.
         return terminal_dirty
             || peer.latest_input_seq != peer.last_row_advertised_input_seq
-            || peer.latest_input_seq != peer.last_advertised_input_seq
+            || states_input(peer, now_ms)
             || peer.presentation_end_owed
             || (header_signal != peer.header_signal_held(now_ms)
                 && header_change_is_grant_exempt(peer, header_signal, current_row_hashes, now_ms))
@@ -8030,7 +8102,7 @@ fn peer_has_runnable_display_work(
 /// echo dead until unrelated output happened to dirty the terminal. The screen
 /// check is no backstop for it: it covers rows, and no `input_seq` at all.
 fn peer_has_header_only_reason(peer: &PeerDisplayState, header_signal: u128, now_ms: f64) -> bool {
-    peer.latest_input_seq != peer.last_advertised_input_seq
+    states_input(peer, now_ms)
         || header_signal != peer.header_signal_held(now_ms)
         || peer.presentation_end_owed
 }

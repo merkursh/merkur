@@ -827,6 +827,7 @@ mod tests {
                     &mut parked,
                     &mut refill,
                     &mut perf,
+                    0.0,
                 )
                 .unwrap();
                 assert!(!refill.pending);

@@ -1,0 +1,103 @@
+Chromium 159.0.8154.112 webgl headed frame clock on   1%  5%  50%  95%  99%
+frame interval, ms                             16.60  16.60  16.70  16.70  16.80  n 1560
+callback after its frame time, ms              0.30  0.50  1.00  1.60  2.10  n 1561
+frame predicted 1 ahead, wrong by ms           -0.07  -0.07  0.03  0.04  0.14  n 1496
+frame predicted 5 ahead, wrong by ms           -0.14  -0.04  -0.03  0.08  0.08  n 1492
+frame predicted 13 ahead, wrong by ms          -0.17  -0.07  0.03  0.07  0.17  n 1484
+frame predicted 60 ahead, wrong by ms          -0.13  -0.13  0.06  0.16  0.26  n 1437
+frame predicted 300 ahead, wrong by ms         -0.46  -0.46  0.11  0.58  0.68  n 1197
+message to the compositor, ms                  0.58  0.68  1.01  2.20  2.63  n 503
+arrival, ms into the frame -> share still drawn for that frame
+  0  100%  n 36  worst -0 frames later
+  1  100%  n 25  worst -0 frames later
+  2  100%  n 18  worst -0 frames later
+  3   97%  n 33  worst 1 frames later
+  4   95%  n 22  worst 1 frames later
+  5  100%  n 20  worst -0 frames later
+  6   94%  n 34  worst 1 frames later
+  7   95%  n 37  worst 1 frames later
+  8   97%  n 37  worst 1 frames later
+  9   89%  n 28  worst 1 frames later
+ 10  100%  n 31  worst -0 frames later
+ 11   97%  n 31  worst 1 frames later
+ 12   95%  n 43  worst 1 frames later
+ 13  100%  n 26  worst -0 frames later
+ 14   73%  n 22  worst 1 frames later
+ 15   42%  n 33  worst 1 frames later
+ 16    0%  n 27  worst 1 frames later
+Chromium 159.0.8154.112 webgpu headed frame clock on   1%  5%  50%  95%  99%
+frame interval, ms                             16.60  16.60  16.70  16.70  16.80  n 1559
+callback after its frame time, ms              0.30  0.50  1.00  1.60  2.10  n 1560
+frame predicted 1 ahead, wrong by ms           -0.07  -0.07  0.03  0.04  0.14  n 1495
+frame predicted 5 ahead, wrong by ms           -0.14  -0.13  -0.03  0.08  0.08  n 1491
+frame predicted 13 ahead, wrong by ms          -0.17  -0.07  0.03  0.07  0.15  n 1483
+frame predicted 60 ahead, wrong by ms          -0.23  -0.13  0.06  0.16  0.26  n 1436
+frame predicted 300 ahead, wrong by ms         -0.46  -0.46  0.11  0.58  0.68  n 1196
+message to the compositor, ms                  0.59  0.70  1.05  1.76  2.35  n 505
+arrival, ms into the frame -> share still drawn for that frame
+  0   95%  n 21  worst 1 frames later
+  1   98%  n 43  worst 1 frames later
+  2  100%  n 27  worst -0 frames later
+  3  100%  n 39  worst -0 frames later
+  4   91%  n 35  worst 1 frames later
+  5  100%  n 23  worst -0 frames later
+  6   96%  n 24  worst 1 frames later
+  7   95%  n 40  worst 1 frames later
+  8   98%  n 41  worst 1 frames later
+  9   95%  n 22  worst 1 frames later
+ 10   96%  n 26  worst 1 frames later
+ 11   91%  n 32  worst 1 frames later
+ 12   97%  n 29  worst 1 frames later
+ 13  100%  n 27  worst -0 frames later
+ 14   93%  n 28  worst 1 frames later
+ 15   41%  n 32  worst 1 frames later
+ 16    0%  n 16  worst 1 frames later
+Chromium 159.0.8154.112 webgl headed frame clock off   1%  5%  50%  95%  99%
+frame interval, ms                             16.60  16.60  16.70  16.70  16.80  n 200
+callback after its frame time, ms              0.30  0.40  1.00  1.60  1.80  n 201
+message to the compositor, ms                  0.66  0.78  1.12  2.31  3.06  n 591
+arrival, ms into the frame -> share still drawn for that frame
+  0   97%  n 39  worst 1 frames later
+  1   96%  n 26  worst 1 frames later
+  2  100%  n 33  worst -0 frames later
+  3   97%  n 36  worst 1 frames later
+  4  100%  n 25  worst -0 frames later
+  5   95%  n 37  worst 1 frames later
+  6   98%  n 49  worst 1 frames later
+  7  100%  n 36  worst -0 frames later
+  8   96%  n 28  worst 1 frames later
+  9   93%  n 41  worst 1 frames later
+ 10   97%  n 38  worst 1 frames later
+ 11   97%  n 32  worst 1 frames later
+ 12   92%  n 36  worst 1 frames later
+ 13   93%  n 41  worst 1 frames later
+ 14   64%  n 33  worst 1 frames later
+ 15   10%  n 30  worst 2 frames later
+ 16    0%  n 31  worst 2 frames later
+Chromium 159.0.8154.112 webgl headless frame clock on   1%  5%  50%  95%  99%
+frame interval, ms                             16.60  16.60  16.70  16.70  16.80  n 1259
+callback after its frame time, ms              0.30  0.40  0.70  1.90  3.90  n 1260
+frame predicted 1 ahead, wrong by ms           -0.07  -0.07  0.03  0.04  0.14  n 1195
+frame predicted 5 ahead, wrong by ms           -0.14  -0.13  -0.03  0.08  0.08  n 1191
+frame predicted 13 ahead, wrong by ms          -0.17  -0.07  0.03  0.07  0.17  n 1183
+frame predicted 60 ahead, wrong by ms          -0.22  -0.13  -0.03  0.16  0.26  n 1136
+frame predicted 300 ahead, wrong by ms         -0.46  -0.46  0.11  0.58  0.68  n 896
+message to the compositor, ms                  4.15  4.35  4.80  5.67  6.16  n 407
+arrival, ms into the frame -> share still drawn for that frame
+  0  100%  n 25  worst 0 frames later
+  1   94%  n 18  worst 1 frames later
+  2   96%  n 24  worst 1 frames later
+  3   96%  n 24  worst 1 frames later
+  4   93%  n 27  worst 1 frames later
+  5   94%  n 17  worst 1 frames later
+  6   92%  n 24  worst 1 frames later
+  7   96%  n 26  worst 1 frames later
+  8  100%  n 19  worst 0 frames later
+  9   96%  n 25  worst 1 frames later
+ 10   96%  n 23  worst 1 frames later
+ 11   81%  n 27  worst 1 frames later
+ 12    3%  n 32  worst 1 frames later
+ 13    0%  n 17  worst 1 frames later
+ 14    0%  n 29  worst 2 frames later
+ 15    0%  n 29  worst 2 frames later
+ 16    0%  n 21  worst 1 frames later

@@ -1,0 +1,89 @@
+Paired seed by seed against prior (next/pairs.py). now = as shipped; within=1 = an echo's spare a whole period later; step = 1 ms later.
+Payload bytes down.
+
+== 60 Hz
+ 10 ms 3% bash-typing-120x40     now      n  24  -37%  mean   -0.01 ±  0.02  p95   -0.00 ±  0.00  p99   -0.01 ±  0.01  max   -0.42 ±  1.28
+ 10 ms 3% cyrillic-120x40        now      n  24  -39%  mean   -0.01 ±  0.03  p95   -0.01 ±  0.03  p99   -0.05 ±  0.10  max   -0.87 ±  1.31
+ 10 ms 3% fast-typist-120x40     now      n  24  -42%  mean   -0.01 ±  0.01  p95   -0.00 ±  0.01  p99   -0.00 ±  0.01  max   -2.09 ±  1.74
+ 10 ms 3% heavy-gitlog-120x40    now      n  24   -7%  mean   +0.06 ±  0.08  p95   +0.35 ±  0.70  p99   +0.89 ±  2.04  max   +0.89 ±  2.04
+ 10 ms 3% nvim-insert-120x40     now      n  24  -18%  mean   +0.00 ±  0.02  p95   +0.00 ±  0.01  p99   +0.00 ±  0.04  max   -0.08 ±  1.57
+ 10 ms 3% password-120x40        now      n  24  -16%  mean   -0.15 ±  0.10  p95   -0.14 ±  0.09  p99   -2.61 ±  1.73  max   -2.61 ±  1.73
+ 10 ms 3% tui-input-120x40       now      n  24  -27%  mean   -0.02 ±  0.02  p95   -0.02 ±  0.02  p99   -0.01 ±  0.01  max   -1.78 ±  1.21
+ 10 ms 3% vim-motions-120x40     now      n  24  -21%  mean   +0.00 ±  0.04  p95   +0.01 ±  0.06  p99   +0.03 ±  0.12  max   -0.16 ±  1.67
+ 20 ms 3% bash-typing-120x40     now      n  24  -37%  mean   -0.01 ±  0.02  p95   -0.01 ±  0.02  p99   -0.01 ±  0.02  max   -3.41 ±  2.34
+ 20 ms 3% cyrillic-120x40        now      n  24  -39%  mean   -0.05 ±  0.03  p95   -0.01 ±  0.01  p99   -0.56 ±  1.08  max   -6.17 ±  3.59
+ 20 ms 3% fast-typist-120x40     now      n  24  -42%  mean   -0.02 ±  0.02  p95   -0.01 ±  0.01  p99   -0.00 ±  0.01  max   -4.64 ±  4.63
+ 20 ms 3% heavy-gitlog-120x40    now      n  24   -7%  mean   +0.12 ±  0.16  p95   +1.11 ±  1.66  p99   +2.22 ±  4.62  max   +2.22 ±  4.62
+ 20 ms 3% nvim-insert-120x40     now      n  24  -19%  mean   -0.01 ±  0.04  p95   +0.00 ±  0.02  p99   +0.00 ±  0.01  max   -2.62 ±  3.41
+ 20 ms 3% password-120x40        now      n  24  -16%  mean   -0.15 ±  0.17  p95   -0.01 ±  0.03  p99   -3.87 ±  3.51  max   -3.87 ±  3.51
+ 20 ms 3% tui-input-120x40       now      n  24  -27%  mean   -0.02 ±  0.03  p95   -0.02 ±  0.04  p99   -0.01 ±  0.02  max   -3.60 ±  4.31
+ 20 ms 3% vim-motions-120x40     now      n  24  -21%  mean   -0.01 ±  0.07  p95   +0.00 ±  0.11  p99   -0.01 ±  0.07  max   -2.10 ±  4.57
+ 74 ms 3% bash-typing-120x40     now      n  24  -37%  mean   -0.10 ±  0.07  p95   -0.00 ±  0.02  p99   +0.00 ±  0.01  max  -25.64 ± 14.53
+ 74 ms 3% cyrillic-120x40        now      n  24  -39%  mean   -0.18 ±  0.10  p95   -0.02 ±  0.03  p99   -2.88 ±  5.75  max  -32.66 ± 15.44
+ 74 ms 3% fast-typist-120x40     now      n  24  -40%  mean   -0.07 ±  0.06  p95   -0.02 ±  0.03  p99   +0.01 ±  0.02  max  -23.67 ± 18.62
+ 74 ms 3% heavy-gitlog-120x40    now      n  24   -7%  mean   +0.27 ±  0.33  p95   +2.44 ±  4.87  p99   +7.09 ± 13.99  max   +7.09 ± 13.99
+ 74 ms 3% nvim-insert-120x40     now      n  24  -19%  mean   -0.11 ±  0.13  p95   +0.01 ±  0.02  p99   +0.31 ±  0.64  max  -17.54 ± 18.26
+ 74 ms 3% password-120x40        now      n  24  -16%  mean   -0.42 ±  0.47  p95   -0.00 ±  0.01  p99  -17.49 ± 17.83  max  -17.49 ± 17.83
+ 74 ms 3% tui-input-120x40       now      n  24  -27%  mean   -0.15 ±  0.09  p95   -0.01 ±  0.05  p99   -0.02 ±  0.05  max  -28.27 ± 16.09
+ 74 ms 3% vim-motions-120x40     now      n  24  -23%  mean   -0.15 ±  0.19  p95   +0.02 ±  0.05  p99   -2.54 ±  5.32  max  -16.21 ± 19.31
+200 ms 3% bash-typing-120x40     now      n  24  -35%  mean   -0.20 ±  0.15  p95   +0.00 ±  0.01  p99   +0.00 ±  0.00  max  -59.34 ± 40.01
+200 ms 3% cyrillic-120x40        now      n  24  -36%  mean   -0.32 ±  0.18  p95   +0.00 ±  0.11  p99   -0.00 ±  0.01  max  -72.88 ± 37.11
+200 ms 3% fast-typist-120x40     now      n  24  -39%  mean   -0.07 ±  0.11  p95   +0.00 ±  0.02  p99   -0.00 ±  0.01  max  -21.35 ± 33.05
+200 ms 3% heavy-gitlog-120x40    now      n  24   -9%  mean   +0.78 ±  0.96  p95   +8.28 ± 16.52  p99  +16.98 ± 47.23  max  +16.98 ± 47.23
+200 ms 3% nvim-insert-120x40     now      n  24  -19%  mean   -0.23 ±  0.24  p95   +0.01 ±  0.03  p99   +5.59 ± 10.65  max  -47.22 ± 39.09
+200 ms 3% password-120x40        now      n  24  -14%  mean   -0.97 ±  1.06  p95   -0.00 ±  0.00  p99  -37.22 ± 39.83  max  -37.22 ± 39.83
+200 ms 3% tui-input-120x40       now      n  24  -25%  mean   -0.39 ±  0.19  p95   -0.01 ±  0.02  p99   -3.72 ±  7.42  max  -83.13 ± 33.80
+200 ms 3% vim-motions-120x40     now      n  24  -24%  mean   -0.65 ±  0.68  p95   -0.00 ±  0.01  p99  -22.30 ± 25.63  max  -45.00 ± 51.75
+
+== 120 Hz
+ 10 ms 3% bash-typing-120x40     now      n  12  -37%  mean   -0.00 ±  0.01  p95   -0.00 ±  0.01  p99   -0.00 ±  0.01  max   -0.22 ±  1.73
+ 10 ms 3% cyrillic-120x40        now      n  12  -38%  mean   -0.01 ±  0.02  p95   -0.01 ±  0.01  p99   -0.01 ±  0.02  max   -1.76 ±  2.89
+ 10 ms 3% fast-typist-120x40     now      n  12  -42%  mean   -0.02 ±  0.01  p95   -0.01 ±  0.00  p99   -0.01 ±  0.01  max   -4.89 ±  3.41
+ 10 ms 3% heavy-gitlog-120x40    now      n  12   -6%  mean   +0.00 ±  0.06  p95   +0.00 ±  0.00  p99   +0.89 ±  2.52  max   +0.89 ±  2.52
+ 10 ms 3% nvim-insert-120x40     now      n  12  -18%  mean   -0.01 ±  0.02  p95   -0.00 ±  0.01  p99   -0.01 ±  0.01  max   -1.23 ±  2.26
+ 10 ms 3% password-120x40        now      n  12  -15%  mean   -0.10 ±  0.09  p95   -0.03 ±  0.02  p99   -2.43 ±  1.83  max   -2.43 ±  1.83
+ 10 ms 3% tui-input-120x40       now      n  12  -26%  mean   -0.01 ±  0.02  p95   -0.00 ±  0.01  p99   -0.03 ±  0.04  max   -1.41 ±  2.31
+ 10 ms 3% vim-motions-120x40     now      n  12  -21%  mean   +0.00 ±  0.05  p95   +0.00 ±  0.03  p99   +0.00 ±  0.10  max   -0.37 ±  3.20
+ 74 ms 3% bash-typing-120x40     now      n  12  -37%  mean   -0.06 ±  0.08  p95   +0.00 ±  0.00  p99   +0.00 ±  0.00  max  -18.83 ± 26.78
+ 74 ms 3% cyrillic-120x40        now      n  12  -38%  mean   -0.18 ±  0.09  p95   -0.00 ±  0.01  p99   -0.01 ±  0.02  max  -38.04 ± 21.62
+ 74 ms 3% fast-typist-120x40     now      n  12  -39%  mean   -0.11 ±  0.06  p95   -0.01 ±  0.01  p99   -0.00 ±  0.00  max  -43.90 ± 22.22
+ 74 ms 3% heavy-gitlog-120x40    now      n  12   -6%  mean   +0.21 ±  0.40  p95   +0.01 ±  0.01  p99   +5.79 ± 20.27  max   +5.79 ± 20.27
+ 74 ms 3% nvim-insert-120x40     now      n  12  -18%  mean   -0.15 ±  0.16  p95   -0.00 ±  0.03  p99   +0.73 ±  1.47  max  -32.75 ± 21.25
+ 74 ms 3% password-120x40        now      n  12  -14%  mean   -0.85 ±  0.57  p95   -0.07 ±  0.13  p99  -33.65 ± 22.14  max  -33.65 ± 22.14
+ 74 ms 3% tui-input-120x40       now      n  12  -25%  mean   -0.14 ±  0.11  p95   +0.00 ±  0.01  p99   -0.00 ±  0.00  max  -27.38 ± 21.68
+ 74 ms 3% vim-motions-120x40     now      n  12  -22%  mean   -0.25 ±  0.43  p95   -0.03 ±  0.09  p99   -5.50 ± 11.04  max  -15.75 ± 30.47
+
+== when the echo's spare leaves, 60 Hz
+ 10 ms 3% bash-typing-120x40     within=1 n  24  -39%  mean   +0.01 ±  0.01  p95   +0.00 ±  0.00  p99   +0.01 ±  0.01  max   +2.87 ±  1.89
+ 10 ms 3% bash-typing-120x40     now (0.5) n  24  -37%  mean   -0.01 ±  0.02  p95   -0.00 ±  0.00  p99   -0.01 ±  0.01  max   -0.42 ±  1.28
+ 10 ms 3% bash-typing-120x40     step     n  24  -37%  mean   -0.01 ±  0.01  p95   -0.00 ±  0.00  p99   -0.01 ±  0.01  max   -0.30 ±  1.04
+ 10 ms 3% nvim-insert-120x40     within=1 n  24  -20%  mean   +0.05 ±  0.02  p95   +0.01 ±  0.01  p99   +0.06 ±  0.03  max   +3.26 ±  1.98
+ 10 ms 3% nvim-insert-120x40     now (0.5) n  24  -18%  mean   +0.00 ±  0.02  p95   +0.00 ±  0.01  p99   +0.00 ±  0.04  max   -0.08 ±  1.57
+ 10 ms 3% nvim-insert-120x40     step     n  24  -18%  mean   +0.00 ±  0.02  p95   +0.00 ±  0.01  p99   +0.00 ±  0.03  max   +0.18 ±  1.64
+ 10 ms 3% vim-motions-120x40     within=1 n  24  -25%  mean   +0.06 ±  0.04  p95   +0.08 ±  0.06  p99   +0.15 ±  0.12  max   +2.32 ±  1.94
+ 10 ms 3% vim-motions-120x40     now (0.5) n  24  -21%  mean   +0.00 ±  0.04  p95   +0.01 ±  0.06  p99   +0.03 ±  0.12  max   -0.16 ±  1.67
+ 10 ms 3% vim-motions-120x40     step     n  24  -21%  mean   -0.01 ±  0.04  p95   +0.00 ±  0.06  p99   +0.02 ±  0.12  max   -0.20 ±  1.67
+ 20 ms 3% bash-typing-120x40     within=1 n  24  -37%  mean   -0.01 ±  0.02  p95   +0.00 ±  0.01  p99   -0.00 ±  0.02  max   -1.54 ±  2.88
+ 20 ms 3% bash-typing-120x40     now (0.5) n  24  -37%  mean   -0.01 ±  0.02  p95   -0.01 ±  0.02  p99   -0.01 ±  0.02  max   -3.41 ±  2.34
+ 20 ms 3% bash-typing-120x40     step     n  24  -37%  mean   -0.03 ±  0.02  p95   -0.03 ±  0.02  p99   -0.03 ±  0.02  max   -5.17 ±  2.71
+ 20 ms 3% nvim-insert-120x40     within=1 n  24  -19%  mean   -0.00 ±  0.04  p95   +0.00 ±  0.02  p99   +0.00 ±  0.01  max   -1.09 ±  3.66
+ 20 ms 3% nvim-insert-120x40     now (0.5) n  24  -19%  mean   -0.01 ±  0.04  p95   +0.00 ±  0.02  p99   +0.00 ±  0.01  max   -2.62 ±  3.41
+ 20 ms 3% nvim-insert-120x40     step     n  24  -18%  mean   -0.02 ±  0.04  p95   -0.00 ±  0.01  p99   +0.00 ±  0.01  max   -2.37 ±  3.77
+ 20 ms 3% vim-motions-120x40     within=1 n  24  -22%  mean   +0.03 ±  0.06  p95   +0.07 ±  0.10  p99   +0.56 ±  1.06  max   +1.38 ±  4.17
+ 20 ms 3% vim-motions-120x40     now (0.5) n  24  -21%  mean   -0.01 ±  0.07  p95   +0.00 ±  0.11  p99   -0.01 ±  0.07  max   -2.10 ±  4.57
+ 20 ms 3% vim-motions-120x40     step     n  24  -21%  mean   -0.05 ±  0.06  p95   -0.10 ±  0.09  p99   -0.07 ±  0.06  max   -4.08 ±  4.29
+ 30 ms 3% bash-typing-120x40     within=1 n  24  -37%  mean   -0.03 ±  0.03  p95   -0.01 ±  0.03  p99   -0.00 ±  0.02  max   -8.75 ±  4.87
+ 30 ms 3% bash-typing-120x40     now (0.5) n  24  -37%  mean   -0.03 ±  0.03  p95   -0.01 ±  0.03  p99   -0.00 ±  0.02  max   -9.43 ±  5.12
+ 30 ms 3% bash-typing-120x40     step     n  24  -37%  mean   -0.06 ±  0.03  p95   -0.01 ±  0.03  p99   -0.03 ±  0.02  max  -10.51 ±  5.34
+ 30 ms 3% nvim-insert-120x40     within=1 n  24  -19%  mean   -0.03 ±  0.06  p95   +0.00 ±  0.02  p99   -0.00 ±  0.03  max   -4.55 ±  6.29
+ 30 ms 3% nvim-insert-120x40     now (0.5) n  24  -19%  mean   -0.03 ±  0.06  p95   +0.00 ±  0.02  p99   -0.00 ±  0.03  max   -4.55 ±  6.29
+ 30 ms 3% nvim-insert-120x40     step     n  24  -18%  mean   -0.03 ±  0.05  p95   +0.00 ±  0.01  p99   -0.02 ±  0.02  max   -5.01 ±  5.86
+ 30 ms 3% vim-motions-120x40     within=1 n  24  -21%  mean   -0.03 ±  0.07  p95   +0.01 ±  0.05  p99   +0.31 ±  0.66  max   -2.94 ±  5.33
+ 30 ms 3% vim-motions-120x40     now (0.5) n  24  -21%  mean   -0.03 ±  0.07  p95   +0.01 ±  0.05  p99   +0.31 ±  0.66  max   -2.94 ±  5.33
+ 30 ms 3% vim-motions-120x40     step     n  24  -21%  mean   -0.12 ±  0.06  p95   -0.06 ±  0.04  p99   -0.17 ±  0.15  max   -7.76 ±  5.14
+
+== the git log, 60 Hz
+ 10 ms 3% heavy-gitlog-120x40    now      n 120   -7%  mean   +0.01 ±  0.04  p95   -0.00 ±  0.00  p99   +0.43 ±  0.98  max   +0.43 ±  0.98
+ 10 ms 3% heavy-gitlog-200x60    now      n 120   -3%  mean   -0.06 ±  0.03  p95   -0.00 ±  0.00  p99   -1.30 ±  0.96  max   -1.30 ±  0.96
+ 74 ms 3% heavy-gitlog-120x40    now      n 120   -7%  mean   +0.07 ±  0.15  p95   +0.00 ±  0.00  p99   +3.79 ±  6.76  max   +3.79 ±  6.76
+ 74 ms 3% heavy-gitlog-200x60    now      n 120   -2%  mean   -0.08 ±  0.16  p95   +0.08 ±  0.14  p99   -2.15 ±  7.34  max   -2.15 ±  7.34

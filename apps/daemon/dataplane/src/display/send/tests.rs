@@ -4395,7 +4395,7 @@ fn pack_heterogeneous_order(compressible_prefix: bool) -> (usize, usize, Vec<(u1
     scratch.planner.sender_service_us_for_test = Some(20.0);
     let mut frames = BufferPool::new(DISPLAY_FRAME_POOL_DEPTH);
     let mut mz = crate::display::mz_peer::MzPeerState::default();
-    let mut context = MzContext::of_flush(&mut mz, 0);
+    let mut context = MzContext::of_flush(&mut mz, 0, false);
     pack_captured_rows(
         &rows,
         terminal.current_display_header(merkur_codec::FrameKind::Delta),
@@ -6309,6 +6309,7 @@ fn production_scroll_literal_benchmark() {
                             presentation_continues: false,
                             causal_input_advanced: false,
                             answerable_inputs: 0,
+                            repeats: false,
                             input_seq: 1,
                             header_signal: state.terminal.current_display_header_signal(),
                             header_changed: true,
@@ -6506,6 +6507,7 @@ fn display_partition_domain_diagnostic() {
                         presentation_continues: false,
                         causal_input_advanced: false,
                         answerable_inputs: 0,
+                        repeats: false,
                         input_seq: 1,
                         header_signal: terminal.current_display_header_signal(),
                         header_changed: true,
@@ -9328,6 +9330,7 @@ fn production_display_pipeline_benchmark() {
         presentation_continues: false,
         causal_input_advanced: false,
         answerable_inputs: 0,
+        repeats: false,
         input_seq: 1,
         header_signal: 0,
         header_changed: false,
@@ -10553,6 +10556,7 @@ fn interactive_request_for_test(
         presentation_continues: false,
         causal_input_advanced: false,
         answerable_inputs: 0,
+        repeats: false,
         input_seq: 1,
         header_signal: 0,
         header_changed: false,
@@ -11611,6 +11615,7 @@ fn prepare_allocation_case(
             presentation_continues: false,
             causal_input_advanced: false,
             answerable_inputs: 0,
+            repeats: false,
             input_seq: 1,
             header_signal: 0,
             header_changed: false,
@@ -11826,6 +11831,7 @@ fn maximum_prepare_job_comparison(arms: &[PackingExperiment]) {
                                 presentation_continues: false,
                                 causal_input_advanced: false,
                                 answerable_inputs: 0,
+                                repeats: false,
                                 input_seq: 1,
                                 header_signal: terminal.current_display_header_signal(),
                                 header_changed: false,
@@ -13206,6 +13212,7 @@ fn display_prepare_handoff_allocates_only_the_frames() {
                 presentation_continues: false,
                 causal_input_advanced: false,
                 answerable_inputs: 0,
+                repeats: false,
                 input_seq: 1,
                 header_signal,
                 header_changed: header_signal != peer.last_admitted_critical_header_signal,
@@ -13983,7 +13990,7 @@ fn inline_workspace_compare_plan(
                     &mut compressor,
                     scratch,
                     &mut frames,
-                    Some(&mut MzContext::of_flush(&mut mz, 0)),
+                    Some(&mut MzContext::of_flush(&mut mz, 0, false)),
                 );
                 let tally = test_allocations::end_thread();
                 if round >= 10 {

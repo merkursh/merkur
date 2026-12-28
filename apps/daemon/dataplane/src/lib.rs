@@ -1870,6 +1870,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                     &mut registry.parked,
                     &mut registry.input_refill,
                     &mut perf_timing,
+                    now_ms_since(start_instant),
                 ) {
                     Ok(turn) => input_ack_pending |= turn.input_ack_queued,
                     Err(()) => running = false,
@@ -2299,6 +2300,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                                 &mut registry.parked,
                                 &mut registry.input_refill,
                                 &mut perf_timing,
+                                now_ms_since(start_instant),
                             ) {
                                 Ok(turn) => input_ack_pending |= turn.input_ack_queued,
                                 Err(()) => running = false,
@@ -4102,13 +4104,14 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
         // The input ack goes out on the turn that queued it. Coalescing is the
         // newest-wins slot on the peer plus the bounded completion drain above
         // (at most `PTY_WRITE_COMPLETIONS_PER_TURN` confirmations fold into one
-        // record); nothing coalesces across turns, and nothing waits on a clock.
-        // It goes out after the display flush, because a display frame the flush
-        // admitted states the same fact and leaves nothing to send.
+        // record). It goes out after the display flush, because a display frame the
+        // flush admitted states the same fact and leaves nothing to send, and it
+        // waits one timer step for the echo to be that frame, unless a held
+        // synchronized grid keeps display from leaving.
         if input_ack_pending {
-            input_ack_pending = false;
-            flush_input_acks(
+            input_ack_pending = flush_input_acks(
                 &mut registry.peers,
+                !terminal.display_commit_pending(),
                 now_ms_since(start_instant),
                 &mut perf_timing,
             );
@@ -6143,6 +6146,7 @@ fn handle_pty_write_completions(
     parked_peers: &mut ParkedPeers,
     input_refill: &mut input::InputRefill,
     perf_timing: &mut PerfTimingTracker,
+    now_ms: f64,
 ) -> Result<PtyCompletionTurn, ()> {
     let mut next = Some(first);
     let mut handled = 0;
@@ -6194,8 +6198,7 @@ fn handle_pty_write_completions(
                             // The peer is already borrowed here, so the
                             // confirmed high-water and the pending ack are each
                             // one store — no id clone, no hash.
-                            peer.latest_input_seq = ack_seq;
-                            peer.latest_input_display_revision = terminal.display_revision();
+                            peer.note_input_written(ack_seq, terminal.display_revision(), now_ms);
                             peer.queue_input_ack(ack_seq, via_transport);
                             input_ack_queued = true;
                         }
@@ -6248,15 +6251,31 @@ fn handle_pty_write_completions(
     })
 }
 
-/// Send every peer's pending input ack. Runs at the bottom of an owner turn
-/// whose level flag is set; a peer with nothing queued costs one `Option`
-/// read. No id list, no clone, no hash lookup and no clock: the slot is on the
-/// peer and the walk is the peer map itself.
-fn flush_input_acks(peers: &mut PeerMap, now_ms: f64, perf: &mut PerfTimingTracker) {
+/// Send every peer's pending input ack, but one whose input may still be stated
+/// by its echo (`display_may_state`); whether any such is left. Runs at the
+/// bottom of an owner turn whose level flag is set; a peer with nothing queued
+/// costs one `Option` read. No id list, no clone, no hash lookup: the slot is on
+/// the peer and the walk is the peer map itself.
+fn flush_input_acks(
+    peers: &mut PeerMap,
+    display_may_state: bool,
+    now_ms: f64,
+    perf: &mut PerfTimingTracker,
+) -> bool {
+    let mut waiting = false;
     for (peer_id, peer) in peers.iter_mut() {
         let Some(pending) = peer.pending_input_ack.take() else {
             continue;
         };
+        // Input the display stated before is a resend whose first answer was lost.
+        if display_may_state
+            && seq_lt(peer.last_advertised_input_seq, pending.ack_seq)
+            && display::send::input_awaits_echo(peer, now_ms)
+        {
+            peer.pending_input_ack = Some(pending);
+            waiting = true;
+            continue;
+        }
         let asked = peer
             .input_answers
             .reliable_owed
@@ -6274,6 +6293,7 @@ fn flush_input_acks(peers: &mut PeerMap, now_ms: f64, perf: &mut PerfTimingTrack
             send_reliable_input_ack(peer, pending, now_ms);
         }
     }
+    waiting
 }
 
 fn send_input_ack(
