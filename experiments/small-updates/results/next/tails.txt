@@ -1,99 +1,80 @@
-rtt 10 mbit 0 loss 0 outage 0 jitter 0 n 96
-  unpaced          frame mean   17.6 p95   27 p99   28 max   28 | screen mean   33.9 p99   44 max   44 | later   0 sooner   0 | bytes    9064
-  base             frame mean   17.8 p95   27 p99   28 max   28 | screen mean   34.1 p99   44 max   44 | later   1 sooner   0 | bytes    3053
-  aim0             frame mean   13.6 p95   21 p99   22 max   22 | screen mean   29.9 p99   38 max   38 | later   0 sooner  23 | bytes    2903
-  aim45            frame mean   19.9 p95   30 p99   31 max   31 | screen mean   25.1 p99   37 max   37 | later  13 sooner   0 | bytes    2888
-  aim-spare        frame mean   13.6 p95   21 p99   22 max   22 | screen mean   30.3 p99   38 max   38 | later   0 sooner  23 | bytes    3021
-  aim-spare-nofec  frame mean   13.6 p95   21 p99   22 max   22 | screen mean   30.3 p99   38 max   38 | later   0 sooner  23 | bytes    3021
-  g2               frame mean   13.6 p95   21 p99   22 max   22 | screen mean   30.3 p99   38 max   38 | later   0 sooner  23 | bytes    3021
-  g3gate           frame mean   13.6 p95   21 p99   22 max   22 | screen mean   29.9 p99   38 max   38 | later   0 sooner  23 | bytes    2903
-rtt 74 mbit 0 loss 0 outage 0 jitter 0 n 96
-  unpaced          frame mean   57.9 p95  115 p99  119 max  119 | screen mean   68.3 p99  119 max  119 | later   0 sooner   0 | bytes   21691
-  base             frame mean   48.7 p95   59 p99   62 max   62 | screen mean   58.0 p99   68 max   68 | later   4 sooner  16 | bytes    3718
-  aim0             frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    4009
-  aim45            frame mean   51.8 p95   62 p99   63 max   63 | screen mean   57.0 p99   68 max   68 | later  19 sooner  16 | bytes    4051
-  aim-spare        frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    4544
-  aim-spare-nofec  frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    4539
-  g2               frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    5111
-  g3gate           frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    4009
-rtt 200 mbit 0 loss 0 outage 0 jitter 0 n 96
-  unpaced          frame mean  108.4 p95  116 p99  116 max  116 | screen mean  124.0 p99  132 max  132 | later   0 sooner   0 | bytes   27014
-  base             frame mean  116.4 p95  129 p99  131 max  131 | screen mean  127.1 p99  139 max  139 | later  46 sooner   0 | bytes    6911
-  aim0             frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    6874
-  aim45            frame mean  114.6 p95  125 p99  126 max  126 | screen mean  119.9 p99  132 max  132 | later  36 sooner   0 | bytes    6885
-  aim-spare        frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    7492
-  aim-spare-nofec  frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    7487
-  g2               frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    8052
-  g3gate           frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    6875
-rtt 74 mbit 2 loss 0 outage 0 jitter 0 n 96
-  unpaced          frame mean   90.9 p95  161 p99  165 max  165 | screen mean  105.3 p99  179 max  179 | later   0 sooner   0 | bytes   21776
-  base             frame mean   50.2 p95   60 p99   62 max   62 | screen mean   63.6 p99   79 max   79 | later   0 sooner  64 | bytes    3833
-  aim0             frame mean   50.6 p95   60 p99   62 max   62 | screen mean   66.7 p99   79 max   79 | later   0 sooner  64 | bytes    4044
-  aim45            frame mean   55.8 p95   68 p99   71 max   71 | screen mean   61.7 p99   71 max   71 | later   0 sooner  60 | bytes    4048
-  aim-spare        frame mean   50.6 p95   60 p99   62 max   62 | screen mean   66.7 p99   79 max   79 | later   0 sooner  64 | bytes    4453
-  aim-spare-nofec  frame mean   50.6 p95   60 p99   62 max   62 | screen mean   66.7 p99   79 max   79 | later   0 sooner  64 | bytes    4439
-  g2               frame mean   50.9 p95   61 p99   65 max   65 | screen mean   66.6 p99   79 max   79 | later   0 sooner  64 | bytes    5006
-  g3gate           frame mean   50.6 p95   60 p99   62 max   62 | screen mean   66.7 p99   79 max   79 | later   0 sooner  64 | bytes    4040
-rtt 74 mbit 0 loss 0 outage 0 jitter 6 n 96
-  unpaced          frame mean   50.4 p95   60 p99   62 max   62 | screen mean   63.9 p99   79 max   79 | later   0 sooner   0 | bytes   21939
-  base             frame mean   50.8 p95   77 p99   79 max   79 | screen mean   62.9 p99   93 max   93 | later   6 sooner   4 | bytes    4000
-  aim0             frame mean   50.8 p95   67 p99   70 max   70 | screen mean   65.0 p99   77 max   77 | later   9 sooner   7 | bytes    4122
-  aim45            frame mean   54.7 p95   66 p99   69 max   69 | screen mean   60.8 p99   76 max   76 | later  25 sooner   0 | bytes    4124
-  aim-spare        frame mean   50.9 p95   67 p99   70 max   70 | screen mean   65.2 p99   77 max   77 | later   9 sooner   6 | bytes    4560
-  aim-spare-nofec  frame mean   50.9 p95   67 p99   70 max   70 | screen mean   65.2 p99   77 max   77 | later   9 sooner   6 | bytes    4556
-  g2               frame mean   51.1 p95   68 p99   70 max   70 | screen mean   65.2 p99   77 max   77 | later  10 sooner   6 | bytes    5118
-  g3gate           frame mean   50.8 p95   67 p99   70 max   70 | screen mean   65.0 p99   77 max   77 | later   9 sooner   7 | bytes    4117
-rtt 74 mbit 0 loss 1 outage 0 jitter 0 n 384
-  unpaced          frame mean   58.5 p95  116 p99  120 max  126 | screen mean   68.9 p99  121 max  142 | later   0 sooner   0 | bytes   27606
-  base             frame mean   49.5 p95   60 p99  114 max  134 | screen mean   58.9 p99  121 max  139 | later  20 sooner  64 | bytes    4113
-  aim0             frame mean   46.1 p95   53 p99   54 max  122 | screen mean   62.3 p99   71 max  122 | later   5 sooner 100 | bytes    4373
-  aim45            frame mean   52.8 p95   62 p99  121 max  125 | screen mean   58.2 p99  134 max  142 | later  77 sooner  64 | bytes    4437
-  aim-spare        frame mean   45.8 p95   53 p99   58 max   71 | screen mean   62.2 p99   75 max   87 | later   6 sooner 101 | bytes    5044
-  aim-spare-nofec  frame mean   45.8 p95   53 p99   58 max   71 | screen mean   62.2 p99   75 max   87 | later   6 sooner 101 | bytes    4504
-  g2               frame mean   45.9 p95   53 p99   62 max   69 | screen mean   62.3 p99   79 max   86 | later   7 sooner  99 | bytes    5073
-  g3gate           frame mean   46.2 p95   53 p99   60 max  122 | screen mean   62.4 p99   76 max  122 | later   6 sooner  99 | bytes    4110
-rtt 74 mbit 0 loss 3 outage 0 jitter 0 n 384
-  unpaced          frame mean   59.2 p95  116 p99  120 max  126 | screen mean   69.7 p99  134 max  159 | later   0 sooner   0 | bytes   30448
-  base             frame mean   51.1 p95   61 p99  128 max  134 | screen mean   60.5 p99  134 max  159 | later  22 sooner  60 | bytes    4710
-  aim0             frame mean   47.2 p95   54 p99  118 max  126 | screen mean   63.5 p99  134 max  159 | later   5 sooner  99 | bytes    5014
-  aim45            frame mean   54.3 p95   63 p99  121 max  126 | screen mean   59.8 p99  140 max  159 | later  76 sooner  59 | bytes    5077
-  aim-spare        frame mean   45.9 p95   53 p99   57 max   71 | screen mean   62.3 p99   78 max   87 | later   7 sooner 106 | bytes    5779
-  aim-spare-nofec  frame mean   46.0 p95   53 p99   67 max   71 | screen mean   62.5 p99   84 max   87 | later   8 sooner 104 | bytes    4414
-  g2               frame mean   46.1 p95   54 p99   64 max   68 | screen mean   62.5 p99   81 max   84 | later   9 sooner 104 | bytes    4981
-  g3gate           frame mean   47.3 p95   54 p99  118 max  126 | screen mean   63.6 p99  134 max  159 | later   6 sooner  98 | bytes    4246
-rtt 74 mbit 0 loss 10 outage 0 jitter 0 n 384
-  unpaced          frame mean   60.2 p95  118 p99  126 max  198 | screen mean   70.5 p99  147 max  231 | later   0 sooner   0 | bytes   29051
-  base             frame mean   53.1 p95  117 p99  133 max  198 | screen mean   62.6 p99  147 max  231 | later  25 sooner  56 | bytes    5221
-  aim0             frame mean   49.6 p95   54 p99  133 max  198 | screen mean   65.5 p99  147 max  231 | later  11 sooner  94 | bytes    5583
-  aim45            frame mean   55.6 p95  112 p99  126 max  198 | screen mean   61.5 p99  147 max  231 | later  74 sooner  54 | bytes    5625
-  aim-spare        frame mean   46.4 p95   53 p99   64 max  152 | screen mean   63.1 p99   84 max  152 | later   8 sooner 108 | bytes    6438
-  aim-spare-nofec  frame mean   47.9 p95   61 p99  143 max  221 | screen mean   64.5 p99  143 max  237 | later  18 sooner 104 | bytes    4018
-  g2               frame mean   47.6 p95   62 p99  100 max  104 | screen mean   64.4 p99  115 max  121 | later  22 sooner 104 | bytes    4498
-  g3gate           frame mean   50.2 p95   95 p99  130 max  198 | screen mean   66.1 p99  147 max  231 | later  18 sooner  92 | bytes    4133
-rtt 74 mbit 0 loss 0 outage 10 jitter 0 n 384
-  unpaced          frame mean   58.8 p95  116 p99  120 max  183 | screen mean   69.4 p99  121 max  216 | later   0 sooner   0 | bytes   25020
-  base             frame mean   49.5 p95   60 p99  120 max  124 | screen mean   59.1 p99  120 max  154 | later  17 sooner  63 | bytes    4225
-  aim0             frame mean   46.5 p95   53 p99  120 max  124 | screen mean   62.8 p99  120 max  154 | later   5 sooner  96 | bytes    4389
-  aim45            frame mean   52.9 p95   62 p99  124 max  125 | screen mean   58.2 p99  140 max  154 | later  76 sooner  63 | bytes    4497
-  aim-spare        frame mean   46.0 p95   53 p99   54 max  120 | screen mean   62.3 p99   71 max  120 | later   4 sooner  99 | bytes    4992
-  aim-spare-nofec  frame mean   46.0 p95   53 p99   54 max  120 | screen mean   62.3 p99   71 max  120 | later   4 sooner  99 | bytes    4457
-  g2               frame mean   45.9 p95   53 p99   54 max   70 | screen mean   62.2 p99   71 max   87 | later   4 sooner 100 | bytes    5012
-  g3gate           frame mean   46.5 p95   53 p99  120 max  124 | screen mean   62.8 p99  120 max  154 | later   5 sooner  96 | bytes    4074
-rtt 74 mbit 0 loss 0 outage 30 jitter 0 n 384
-  unpaced          frame mean   60.2 p95  118 p99  129 max  183 | screen mean   71.0 p99  155 max  216 | later   0 sooner   0 | bytes   25629
-  base             frame mean   51.0 p95   61 p99  124 max  129 | screen mean   60.7 p99  146 max  155 | later  19 sooner  60 | bytes    4482
-  aim0             frame mean   48.2 p95   54 p99  124 max  129 | screen mean   64.3 p99  132 max  155 | later   7 sooner  91 | bytes    4814
-  aim45            frame mean   54.3 p95   63 p99  125 max  129 | screen mean   59.9 p99  146 max  155 | later  78 sooner  61 | bytes    4848
-  aim-spare        frame mean   47.5 p95   54 p99  132 max  140 | screen mean   63.6 p99  140 max  165 | later   8 sooner  96 | bytes    5526
-  aim-spare-nofec  frame mean   47.5 p95   54 p99  132 max  140 | screen mean   63.6 p99  140 max  165 | later   8 sooner  96 | bytes    4353
-  g2               frame mean   46.6 p95   54 p99   88 max   98 | screen mean   62.8 p99  107 max  132 | later   4 sooner 103 | bytes    4851
-  g3gate           frame mean   47.8 p95   54 p99  122 max  129 | screen mean   64.0 p99  132 max  155 | later   7 sooner  93 | bytes    4140
-rtt 74 mbit 0 loss 3 outage 10 jitter 6 n 384
-  unpaced          frame mean   52.5 p95   62 p99  128 max  209 | screen mean   66.3 p99  154 max  209 | later   0 sooner   0 | bytes   30297
-  base             frame mean   53.3 p95   63 p99  134 max  140 | screen mean   64.6 p99  154 max  161 | later  32 sooner   8 | bytes    5126
-  aim0             frame mean   53.2 p95   69 p99  128 max  139 | screen mean   67.4 p99  156 max  161 | later  59 sooner  32 | bytes    5264
-  aim45            frame mean   57.7 p95   68 p99  128 max  142 | screen mean   64.2 p99  142 max  161 | later 126 sooner   8 | bytes    5344
-  aim-spare        frame mean   51.1 p95   66 p99   72 max   89 | screen mean   65.6 p99   87 max   95 | later  52 sooner  41 | bytes    5902
-  aim-spare-nofec  frame mean   51.4 p95   67 p99   73 max   89 | screen mean   65.8 p99   89 max   95 | later  56 sooner  39 | bytes    4353
-  g2               frame mean   51.3 p95   66 p99   74 max  103 | screen mean   66.1 p99   87 max  119 | later  54 sooner  40 | bytes    4839
-  g3gate           frame mean   52.9 p95   69 p99  128 max  139 | screen mean   67.3 p99  154 max  161 | later  61 sooner  35 | bytes    4278
+Burst endings, ms until the last screen shows: mean p95 p99 max, for a display cutoff at 0, 0.4 and 0.85 of a frame.
+old = d70987d, before any spare; prior = fe584a28f; now = as shipped; all = everything at once; aim = held states leave just in time for the frame; aims1 = that and one spare for every row.
+"later" counts cases more than 1 ms later than old.
+rtt 10 mbit 0 loss 0% silence 0 jitter 0 60 Hz, 96 cases
+  old        |   34.4   43   44   44 later   0 |   34.1   43   44   44 later   0 |   25.6   36   37   37 later   0 |   3,053 B   5.2 dg
+  prior      |   34.4   43   44   44 later   0 |   32.9   43   44   44 later   0 |   23.8   35   37   37 later   0 |   3,638 B   6.4 dg
+  now        |   34.4   43   44   44 later   0 |   32.9   43   44   44 later   0 |   23.8   35   37   37 later   0 |   3,638 B   6.4 dg
+  all        |   34.3   43   44   44 later   0 |   33.9   43   44   44 later   0 |   25.1   35   37   37 later   0 |   9,064 B  14.6 dg
+  aim        |   30.3   38   38   38 later   0 |   29.9   37   38   38 later   0 |   29.9   37   38   38 later  25 |   2,903 B   5.0 dg
+  aims1      |   30.3   38   38   38 later   0 |   30.3   38   38   38 later   2 |   30.3   38   38   38 later  27 |   3,021 B   5.2 dg
+rtt 74 mbit 0 loss 0% silence 0 jitter 0 60 Hz, 96 cases
+  old        |   65.3   76   79   79 later   0 |   61.5   75   79   79 later   0 |   55.1   66   68   68 later   0 |   3,718 B   7.1 dg
+  prior      |   65.3   76   79   79 later   0 |   61.5   75   79   79 later   0 |   55.1   66   68   68 later   0 |   4,164 B   7.8 dg
+  now        |   65.3   76   79   79 later   0 |   61.5   75   79   79 later   0 |   55.1   66   68   68 later   0 |   4,164 B   7.8 dg
+  all        |   74.5  132  136  136 later  16 |   73.8  132  136  136 later  24 |   68.3  115  119  119 later  38 |  21,691 B  33.9 dg
+  aim        |   62.2   69   70   70 later   0 |   61.9   69   70   70 later  10 |   61.9   69   70   70 later  39 |   4,009 B   7.5 dg
+  aims1      |   62.2   69   70   70 later   0 |   61.9   69   70   70 later  10 |   61.9   69   70   70 later  39 |   4,538 B   8.5 dg
+rtt 200 mbit 0 loss 0% silence 0 jitter 0 60 Hz, 96 cases
+  old        |  133.0  145  148  148 later   0 |  128.2  139  141  141 later   0 |  123.3  132  134  134 later   0 |   6,911 B  12.0 dg
+  prior      |  133.0  145  148  148 later   0 |  128.2  139  141  141 later   0 |  123.3  132  134  134 later   0 |   7,597 B  12.7 dg
+  now        |  133.0  145  148  148 later   0 |  128.2  139  141  141 later   0 |  123.3  132  134  134 later   0 |   7,597 B  12.7 dg
+  all        |  125.1  133  133  133 later   0 |  124.0  132  132  132 later   0 |  124.0  132  132  132 later   7 |  27,014 B  41.3 dg
+  aim        |  125.4  133  134  134 later   0 |  125.1  133  134  134 later   0 |  125.1  133  134  134 later  11 |   6,874 B  11.9 dg
+  aims1      |  125.4  133  134  134 later   0 |  125.1  133  134  134 later   0 |  125.1  133  134  134 later  11 |   7,696 B  12.9 dg
+rtt 74 mbit 2 loss 0% silence 0 jitter 0 60 Hz, 96 cases
+  old        |   66.9   77   79   79 later   0 |   64.3   77   79   79 later   0 |   57.4   67   69   69 later   0 |   3,833 B   7.3 dg
+  prior      |   66.9   77   79   79 later   0 |   64.3   77   79   79 later   0 |   57.4   67   69   69 later   0 |   4,281 B   7.9 dg
+  now        |   66.9   77   79   79 later   0 |   64.3   77   79   79 later   0 |   57.4   67   69   69 later   0 |   4,281 B   7.9 dg
+  all        |  107.5  178  182  182 later  64 |  105.3  175  179  179 later  64 |  105.3  175  179  179 later  64 |  21,773 B  34.0 dg
+  aim        |   67.2   77   79   79 later   5 |   66.7   77   79   79 later  17 |   56.5   67   69   69 later   3 |   4,044 B   7.5 dg
+  aims1      |   67.4   78   82   82 later   6 |   66.7   77   79   79 later  17 |   56.1   67   69   69 later   1 |   4,587 B   8.6 dg
+rtt 74 mbit 0 loss 0% silence 0 jitter 6 60 Hz, 96 cases
+  old        |   67.4   93   95   95 later   0 |   65.3   78   93   93 later   0 |   57.7   77   79   79 later   0 |   4,000 B   7.6 dg
+  prior      |   66.4   77   79   79 later   0 |   65.0   77   79   79 later   0 |   56.7   68   74   74 later   0 |   4,277 B   8.0 dg
+  now        |   66.4   77   79   79 later   0 |   64.1   76   79   79 later   0 |   56.8   68   74   74 later   1 |   4,234 B   8.0 dg
+  all        |   67.1   77   79   79 later   4 |   66.0   77   79   79 later   6 |   60.5   71   74   74 later  22 |  21,938 B  34.4 dg
+  aim        |   67.4   84   87   87 later  12 |   65.0   74   77   77 later   8 |   59.8   71   74   74 later  23 |   4,121 B   7.8 dg
+  aims1      |   67.6   84   87   87 later  13 |   65.2   74   77   77 later  10 |   58.9   73   74   74 later  19 |   4,548 B   8.6 dg
+rtt 74 mbit 0 loss 1% silence 0 jitter 0 60 Hz, 384 cases
+  old        |   66.2   76  131  151 later   0 |   62.5   76  121  139 later   0 |   55.9   67  114  139 later   0 |   4,113 B   7.8 dg
+  prior      |   65.9   76   84  140 later   3 |   62.2   75   80  124 later   3 |   55.6   67   71  124 later   3 |   4,501 B   8.4 dg
+  now        |   65.9   76   84  140 later   3 |   62.2   75   80  124 later   3 |   55.6   67   71  124 later   3 |   4,501 B   8.4 dg
+  all        |   75.2  133  137  142 later  64 |   74.3  132  136  142 later  91 |   68.8  116  120  142 later 149 |  27,606 B  44.0 dg
+  aim        |   62.8   70   71  139 later   1 |   62.4   70   71  139 later  42 |   62.3   70   71  122 later 157 |   4,373 B   8.2 dg
+  aims1      |   62.5   70   75   87 later   5 |   62.2   70   75   87 later  45 |   62.2   70   75   87 later 157 |   5,037 B   9.4 dg
+rtt 74 mbit 0 loss 3% silence 0 jitter 0 60 Hz, 384 cases
+  old        |   67.9   78  150  159 later   0 |   64.1   78  135  159 later   0 |   57.7   68  134  159 later   0 |   4,710 B   8.9 dg
+  prior      |   67.5   78  141  159 later   4 |   63.8   78  135  159 later   4 |   57.2   68  128  159 later   4 |   5,023 B   9.3 dg
+  now        |   67.5   78  141  159 later   4 |   63.8   78  135  159 later   4 |   57.2   68  128  159 later   4 |   5,023 B   9.3 dg
+  all        |   76.0  134  142  159 later  60 |   75.2  133  137  159 later  87 |   69.6  117  128  159 later 139 |  30,448 B  48.8 dg
+  aim        |   64.0   70  139  159 later   1 |   63.6   70  139  159 later  41 |   63.5   70  128  159 later 149 |   5,013 B   9.3 dg
+  aims1      |   62.7   70   78   87 later   7 |   62.3   70   78   87 later  46 |   62.3   70   78   87 later 153 |   5,770 B  10.7 dg
+rtt 74 mbit 0 loss 10% silence 0 jitter 0 60 Hz, 384 cases
+  old        |   70.0  135  151  231 later   0 |   66.5  128  147  231 later   0 |   60.0  118  147  231 later   0 |   5,221 B   9.8 dg
+  prior      |   68.2   82  147  231 later   2 |   64.8   79  147  231 later   2 |   58.2   69  147  231 later   1 |   5,382 B  10.1 dg
+  now        |   68.2   82  147  231 later   2 |   64.8   79  147  231 later   2 |   58.2   69  147  231 later   1 |   5,382 B  10.1 dg
+  all        |   77.0  135  147  231 later  56 |   76.0  134  147  231 later  78 |   70.4  119  147  231 later 128 |  29,051 B  46.6 dg
+  aim        |   66.4   71  154  231 later  10 |   66.1   71  154  231 later  43 |   65.4   71  147  231 later 143 |   5,583 B  10.3 dg
+  aims1      |   63.5   71   84  168 later  13 |   63.1   71   84  168 later  47 |   63.1   71   84  152 later 149 |   6,428 B  11.9 dg
+rtt 74 mbit 0 loss 0% silence 10 jitter 0 60 Hz, 384 cases
+  old        |   66.2   76  137  154 later   0 |   62.5   76  137  154 later   0 |   56.0   67  120  154 later   0 |   4,225 B   8.0 dg
+  prior      |   66.1   76   90  154 later   2 |   62.5   75   80  154 later   4 |   55.9   67   74  154 later   0 |   4,578 B   8.5 dg
+  now        |   66.1   76   90  154 later   2 |   62.5   75   80  154 later   4 |   55.9   67   74  154 later   0 |   4,578 B   8.5 dg
+  all        |   75.6  133  138  216 later  63 |   74.9  133  138  216 later  92 |   69.4  116  121  216 later 149 |  25,019 B  39.6 dg
+  aim        |   63.2   70  137  154 later   0 |   62.9   70  137  154 later  41 |   62.8   70  120  154 later 156 |   4,389 B   8.2 dg
+  aims1      |   62.7   70   71  137 later   0 |   62.3   70   71  137 later  41 |   62.3   70   71  120 later 156 |   4,985 B   9.3 dg
+rtt 74 mbit 0 loss 0% silence 30 jitter 0 60 Hz, 384 cases
+  old        |   67.8   77  146  155 later   0 |   64.0   77  146  155 later   0 |   57.6   68  146  155 later   0 |   4,482 B   8.5 dg
+  prior      |   67.8   78  148  157 later   6 |   63.9   77  148  157 later   5 |   57.5   68  146  155 later   4 |   4,799 B   8.9 dg
+  now        |   67.8   78  148  157 later   6 |   63.9   77  148  157 later   6 |   57.5   68  146  155 later   4 |   4,799 B   8.9 dg
+  all        |   77.1  135  155  216 later  60 |   76.1  135  155  216 later  91 |   71.0  119  155  216 later 146 |  25,629 B  40.6 dg
+  aim        |   65.0   70  146  155 later   0 |   64.6   70  146  155 later  42 |   64.2   70  129  155 later 157 |   4,814 B   8.9 dg
+  aims1      |   64.2   70  155  165 later   4 |   63.9   70  155  165 later  46 |   63.6   70  140  165 later 159 |   5,517 B  10.2 dg
+rtt 74 mbit 0 loss 3% silence 10 jitter 6 60 Hz, 384 cases
+  old        |   70.1   80  157  161 later   0 |   66.9   79  154  161 later   0 |   59.7   72  140  161 later   0 |   5,125 B   9.7 dg
+  prior      |   69.6   79  156  161 later   3 |   66.4   78  140  161 later   4 |   59.2   72  140  161 later   4 |   5,330 B  10.0 dg
+  now        |   69.9   80  156  161 later   8 |   66.4   78  140  161 later   9 |   59.8   72  140  161 later  15 |   5,267 B   9.8 dg
+  all        |   69.3   79  157  226 later   8 |   68.5   79  157  209 later  40 |   63.1   72  154  209 later  86 |  30,295 B  48.6 dg
+  aim        |   70.0   86  156  161 later  43 |   67.6   75  156  161 later  55 |   61.8   72  139  161 later  91 |   5,263 B   9.8 dg
+  aims1      |   68.0   83   92  106 later  35 |   65.6   74   87   95 later  50 |   60.4   72   87   95 later  88 |   5,889 B  10.9 dg

@@ -1,57 +1,77 @@
 diff --git a/apps/daemon/dataplane/src/connection.rs b/apps/daemon/dataplane/src/connection.rs
-index c21a6d82..b4c9c732 100644
+index 7ef6960..1b591d7 100644
 --- a/apps/daemon/dataplane/src/connection.rs
 +++ b/apps/daemon/dataplane/src/connection.rs
-@@ -1025,6 +1025,10 @@ impl FecEvidence {
+@@ -1052,6 +1052,13 @@ impl FecEvidence {
      }
  
      pub(crate) fn decide_k1(&mut self) -> K1ProtectionDecision {
 +        #[cfg(test)]
-+        if crate::display::aim::exp().nofec || crate::display::aim::exp().hybrid {
++        if crate::display::aim::exp().nofec
++            || crate::display::aim::exp().hybrid
++            || crate::display::aim::exp().instead && crate::display::aim::PAST.get()
++            || crate::display::aim::exp().nok1 {
 +            return K1ProtectionDecision::Single;
 +        }
          if !self.replicate_k1 {
              return K1ProtectionDecision::Single;
          }
-@@ -1614,6 +1618,9 @@ pub struct PerPeerDisplayCache {
+@@ -1641,6 +1648,13 @@ pub struct PerPeerDisplayCache {
      /// Earliest time this row's CURRENT content may go on the wire again.
      /// Set on every send from the path's RTT; see `row_resend_interval_ms`.
      pub sent_row_resend_after_ms: Vec<f64>,
 +    /// Spares each row's content has had, and when the next would leave.
 +    #[cfg(test)]
-+    pub(crate) spares: (Vec<u8>, Option<(f64, f64)>),
++    pub(crate) rides: Vec<u8>,
++    #[cfg(test)]
++    pub(crate) past_opening: bool,
++    #[cfg(test)]
++    pub(crate) spares: (Vec<(u8, u8)>, Option<(f64, f64)>, u8),
      pub sent_datagrams: BTreeMap<u32, SentDatagram>,
      /// Never above the earliest `sent_at_ms` in `sent_datagrams`: inserts
      /// lower it, removals leave it, and each pruning pass sets it exactly. A
-@@ -1692,6 +1699,8 @@ impl PerPeerDisplayCache {
+@@ -1719,6 +1733,12 @@ impl PerPeerDisplayCache {
              sent_row_reliable: Vec::new(),
              sent_row_latest_reliable: Vec::new(),
              sent_row_resend_after_ms: Vec::new(),
 +            #[cfg(test)]
-+            spares: (Vec::new(), None),
++            rides: Vec::new(),
++            #[cfg(test)]
++            past_opening: false,
++            #[cfg(test)]
++            spares: (Vec::new(), None, 0),
              sent_datagrams: BTreeMap::new(),
              oldest_sent_datagram_at_ms: f64::INFINITY,
              datagram_outcomes: DisplayDatagramOutcomes::default(),
-@@ -2553,6 +2562,18 @@ impl PerPeerDisplayCache {
+@@ -2579,6 +2599,27 @@ impl PerPeerDisplayCache {
              if let Some(slot) = self.sent_row_resend_after_ms.get_mut(r) {
-                 *slot = resend_after_ms;
+                 *slot = now_ms + resend.after_ms(starts_attempt_lineage);
              }
++            #[cfg(test)]
++            {
++                self.rides.resize(usize::from(self.rows), 0);
++                self.rides[r] = if starts_attempt_lineage { 0 } else { self.rides[r].saturating_add(1) };
++            }
 +            #[cfg(test)]
 +            if let Some((at_ms, period_ms)) = self.spares.1
 +                && !reliable
 +            {
-+                self.spares.0.resize(usize::from(self.rows), 0);
-+                self.spares.0[r] = if starts_attempt_lineage { 0 } else { self.spares.0[r].saturating_add(1) };
-+                if self.spares.0[r] < crate::display::aim::exp().spares {
++                self.spares.0.resize(usize::from(self.rows), (0, 0));
++                let (count, allowed) = self.spares.0[r];
++                let (count, allowed) =
++                    if starts_attempt_lineage { (0, self.spares.2) } else { (count.saturating_add(1), allowed) };
++                self.spares.0[r] = (count, allowed);
++                if count < allowed {
 +                    // One, two, four frames apart: a silence outlasts few of them.
-+                    let wait_ms = f64::from((1u32 << self.spares.0[r]) - 1) * period_ms;
-+                    self.sent_row_resend_after_ms[r] = resend_after_ms.min(at_ms + wait_ms);
++                    let frames = if crate::display::aim::exp().every { 0 } else { (1u32 << count) - 1 };
++                    self.sent_row_resend_after_ms[r] =
++                        (now_ms + resend.interval_ms).min(at_ms + f64::from(frames) * period_ms);
 +                }
 +            }
          }
      }
  
-@@ -3226,6 +3247,8 @@ pub struct PeerDisplayState {
+@@ -3255,6 +3296,8 @@ pub struct PeerDisplayState {
      /// frame lost, [`Self::header_signal_held`] reads zero and the next flush
      /// admits the header again, with the `input_seq` advertisement it carries.
      pub(crate) header_only_unconfirmed: Option<HeaderOnlySend>,
@@ -60,7 +80,7 @@ index c21a6d82..b4c9c732 100644
      /// A coherent non-END original was admitted and still needs a coherent
      /// END, even if subsequent terminal damage collapses to an unchanged grid.
      /// Pure obligation, no clock: it used to be a deadline that also carried a
-@@ -3794,6 +3817,8 @@ impl PeerDisplayState {
+@@ -3824,6 +3867,8 @@ impl PeerDisplayState {
              last_admitted_critical_header_signal: 0,
              cursor_wraps_next: false,
              header_only_unconfirmed: None,
@@ -69,12 +89,21 @@ index c21a6d82..b4c9c732 100644
              presentation_end_owed: false,
              display_admission_retry: DisplayAdmissionRetry::default(),
              display_credit: crate::display::credit::DisplayCredit::new(1),
-diff --git a/apps/daemon/dataplane/src/display/aim.rs b/apps/daemon/dataplane/src/display/aim.rs
+@@ -4618,7 +4663,7 @@ impl PeerDisplayState {
+     pub(crate) fn note_input_written(&mut self, ack_seq: u32, display_revision: u64, now_ms: f64) {
+         if self.latest_input_seq == self.last_advertised_input_seq {
+             self.input_statement_due_ms =
+-                now_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
++                now_ms + crate::display::policy::DisplayPolicy::input_statement_wait_ms();
+         }
+         self.latest_input_seq = ack_seq;
+         self.latest_input_display_revision = display_revision;
+diff --git b/apps/daemon/dataplane/src/display/aim.rs b/apps/daemon/dataplane/src/display/aim.rs
 new file mode 100644
-index 00000000..5e87dbf6
+index 0000000..3e3000f
 --- /dev/null
 +++ b/apps/daemon/dataplane/src/display/aim.rs
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,184 @@
 +//! Experiment: send in time for the browser's next frame, and protect a state by sending it
 +//! again in time for a later one. Test builds only; `EXP` picks the arm.
 +
@@ -96,6 +125,48 @@ index 00000000..5e87dbf6
 +    pub(crate) nofec: bool,
 +    /// Parity for a state of several datagrams, spares for one of a single datagram.
 +    pub(crate) hybrid: bool,
++    /// Spares only for a state that replaced others, at most one for each it replaced.
++    pub(crate) fold: bool,
++    /// No back-to-back copy of a lone datagram; parity stays.
++    pub(crate) nok1: bool,
++    /// A state that is due leaves ahead of its grant, as far as the window reaches.
++    pub(crate) lend: bool,
++    /// The same, but only until a grant answers the run.
++    pub(crate) lend_fill: bool,
++    /// The same, but only a period after the state was due.
++    pub(crate) lend_late: bool,
++    /// Never double the wait between spares.
++    pub(crate) every: bool,
++    /// How often a row not yet acknowledged goes again with a new state, never alone.
++    pub(crate) ride: u8,
++    /// No spare for what parity protects.
++    pub(crate) single: bool,
++    /// The branch as it was before spares and the longer opening.
++    pub(crate) old: bool,
++    /// A spare only for what has neither parity nor a copy.
++    pub(crate) bare: bool,
++    /// Past the opening the spare takes the back-to-back copy's place.
++    pub(crate) instead: bool,
++    /// The least states a run may send at once.
++    pub(crate) floor: u32,
++    /// What a key set off within a presentation period of it leaves as produced.
++    pub(crate) keyed: bool,
++    /// How long "input arrived" waits for the echo.
++    pub(crate) hold: Option<f64>,
++    /// The state that answers input earns no spare.
++    pub(crate) noecho: bool,
++    /// An echo's spare leaves within this share of the re-send interval, not half.
++    pub(crate) within: Option<f64>,
++    /// So does what a run starts with.
++    pub(crate) first: bool,
++    /// The re-send deadline is a timer step past the confirmation at least.
++    pub(crate) notie: bool,
++    /// States a run may send at once beyond the rule's.
++    pub(crate) open: u32,
++    /// Rides and spares only past a run's opening.
++    pub(crate) past: bool,
++    /// Riding rows only once the path has lost something.
++    pub(crate) ride_gated: bool,
 +    /// A second instant this long before the frame's own.
 +    pub(crate) pair_ms: f64,
 +}
@@ -114,6 +185,27 @@ index 00000000..5e87dbf6
 +                "spares" => exp.spares = value as u8,
 +                "gated" => exp.gated = true,
 +                "hybrid" => exp.hybrid = true,
++                "fold" => exp.fold = true,
++                "nok1" => exp.nok1 = true,
++                "lend2" => (exp.lend, exp.lend_fill) = (true, true),
++                "lend3" => (exp.lend, exp.lend_late) = (true, true),
++                "lend" => exp.lend = true,
++                "ride" => exp.ride = value as u8,
++                "rideg" => (exp.ride, exp.ride_gated) = (value as u8, true),
++                "past" => exp.past = true,
++                "single" => exp.single = true,
++                "open" => exp.open = value as u32,
++                "bare" => exp.bare = true,
++                "instead" => exp.instead = true,
++                "floor" => exp.floor = value as u32,
++                "keyed" => exp.keyed = true,
++                "hold" => exp.hold = Some(value),
++                "first" => (exp.first, exp.keyed) = (true, true),
++                "within" => exp.within = Some(value),
++                "noecho" => exp.noecho = true,
++                "notie" => exp.notie = true,
++                "old" => exp.old = true,
++                "every" => exp.every = true,
 +                "nofec" => exp.nofec = true,
 +                "pair" => exp.pair_ms = value,
 +                other => panic!("no arm {other}"),
@@ -194,11 +286,60 @@ index 00000000..5e87dbf6
 +    out.extend_from_slice(&frame[start..]);
 +    file.lock().expect("the file").write_all(&out).expect("written");
 +}
++
++thread_local! { pub(crate) static PAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 diff --git a/apps/daemon/dataplane/src/display/credit.rs b/apps/daemon/dataplane/src/display/credit.rs
-index 7e34ce8d..cb6f8ef9 100644
+index a9c141b..d423414 100644
 --- a/apps/daemon/dataplane/src/display/credit.rs
 +++ b/apps/daemon/dataplane/src/display/credit.rs
-@@ -193,6 +193,10 @@ impl GrantLedger {
+@@ -129,7 +129,11 @@ struct OutputRun {
+ )]
+ #[inline]
+ pub(crate) fn opening_states(network_rtt_ms: f64, period_ms: f64) -> u32 {
++    #[cfg(not(test))]
+     const ONE_REDRAW: f64 = 4.0;
++    #[cfg(test)]
++    #[expect(non_snake_case, reason = "the arm's stand-in")]
++    let ONE_REDRAW: f64 = if super::aim::exp().old || super::aim::exp().keyed || super::aim::exp().floor > 0 { 2.0 } else { 4.0 };
+     ((network_rtt_ms / period_ms).ceil() + 1.0)
+         .clamp(ONE_REDRAW, f64::from(DISPLAY_DEMAND_MAX_WINDOW)) as u32
+ }
+@@ -175,9 +179,23 @@ struct GrantLedger {
+     open_clipped: bool,
+     /// First datagram sequence of the newest admitted state.
+     state_first_seq: u32,
++    #[cfg(test)]
++    window: u32,
++    /// A grant came since the browser saw the run.
++    #[cfg(test)]
++    answered: bool,
+ }
+ 
+ impl GrantLedger {
++    /// States may run ahead of the grants, by the window the browser has open for the path.
++    fn lends(&self) -> bool {
++        #[cfg(test)]
++        if super::aim::exp().lend {
++            return !(super::aim::exp().lend_fill && self.answered) && (self.consumed.wrapping_sub(self.granted) as i32) < self.window as i32;
++        }
++        false
++    }
++
+     fn new(generation: u32) -> Self {
+         Self {
+             generation,
+@@ -186,6 +204,10 @@ impl GrantLedger {
+             prompt_pending: false,
+             open_clipped: false,
+             state_first_seq: 0,
++            #[cfg(test)]
++            window: 0,
++            #[cfg(test)]
++            answered: true,
+         }
+     }
+ 
+@@ -199,7 +221,12 @@ impl GrantLedger {
      /// that just arrived, at once.
      #[inline]
      fn spends(&self, due: bool) -> bool {
@@ -207,37 +348,106 @@ index 7e34ce8d..cb6f8ef9 100644
 +            return self.banked() && due;
 +        }
          self.banked() && (due || self.granted.wrapping_sub(self.consumed) == 1)
++            || due && self.lends()
      }
  }
-@@ -222,6 +226,8 @@ pub(crate) struct DisplayCredit {
+ 
+@@ -222,12 +249,21 @@ pub(crate) struct DisplayCredit {
+     current: DemandStamp,
+     /// The newest input written to the PTY when output was last applied.
+     input_seq: u32,
++    #[cfg(test)]
++    keyed_ms: f64,
+     /// Whether the newest paid state left after its run's free window.
+     #[cfg(test)]
+     pub(crate) newest_state_paced: bool,
      /// Grants stand in for unbounded demand, so no state waits for a period.
      #[cfg(test)]
      unpaced: bool,
 +    #[cfg(test)]
 +    pub(crate) aim: super::aim::Aim,
++    /// Daemon turns with output since the newest state, and how many states that one replaced.
++    #[cfg(test)]
++    pub(crate) turns: u32,
++    #[cfg(test)]
++    pub(crate) replaced: u32,
  }
  
  impl DisplayCredit {
-@@ -246,6 +252,8 @@ impl DisplayCredit {
+@@ -250,9 +286,17 @@ impl DisplayCredit {
+             current: DemandStamp::default(),
+             input_seq: 0,
+             #[cfg(test)]
++            keyed_ms: f64::NEG_INFINITY,
++            #[cfg(test)]
              newest_state_paced: false,
              #[cfg(test)]
              unpaced: false,
 +            #[cfg(test)]
 +            aim: super::aim::Aim::default(),
++            #[cfg(test)]
++            turns: 0,
++            #[cfg(test)]
++            replaced: 0,
          }
      }
  
-@@ -320,12 +328,18 @@ impl DisplayCredit {
+@@ -295,8 +339,18 @@ impl DisplayCredit {
+         if now_ms - self.run.last_output_ms >= period_ms && self.run.paced_seq.is_none() {
+             self.run.started_at_ms = now_ms;
+             self.run.restart();
++            #[cfg(test)]
++            {
++                self.ledger.answered = false;
++            }
+         }
++        #[cfg(test)]
++        let opening = (opening + super::aim::exp().open).max(super::aim::exp().floor);
+         self.run.opening = opening;
++        #[cfg(test)]
++        {
++            self.ledger.window = opening;
++        }
+         if serial_is_newer(input_seq, self.input_seq) {
+             // A session starts at zero, and a resumed one restarts there while its
+             // keys keep their numbers: the first is one key, not all before it.
+@@ -306,9 +360,17 @@ impl DisplayCredit {
+                 i64::from(input_seq.wrapping_sub(self.input_seq))
+             };
+             self.run.sent = self.run.sent.min(0) - (keys - 1);
++            #[cfg(test)]
++            {
++                self.keyed_ms = now_ms;
++            }
+         }
+         self.input_seq = input_seq;
+         self.run.last_output_ms = now_ms;
++        #[cfg(test)]
++        {
++            self.turns += 1;
++        }
+         self.run.owed |=
+             self.run.window_is_open(now_ms, period_ms) && now_ms < self.state_due_ms(period_ms);
+     }
+@@ -327,15 +389,49 @@ impl DisplayCredit {
      #[inline]
      pub(crate) fn state_due_ms(&self, period_ms: f64) -> f64 {
          #[cfg(test)]
 -        if self.unpaced {
-+        if self.unpaced || super::aim::exp().unpaced {
++        if self.unpaced
++            || super::aim::exp().unpaced
++            || super::aim::exp().keyed && self.run.last_output_ms - self.keyed_ms < period_ms
++            || super::aim::exp().first && self.run.last_output_ms - self.run.started_at_ms < period_ms
++        {
              return f64::NEG_INFINITY;
          }
          if self.run.sent < i64::from(self.run.opening) {
              return f64::NEG_INFINITY;
          }
++        #[cfg(test)]
++        if super::aim::exp().lend_late && !self.ledger.banked() && self.run.seen && !self.run.owed {
++            return self.run.state_at_ms + 2.0 * period_ms;
++        }
 +        #[cfg(test)]
 +        if let Some(at_ms) = self.aim.next(self.run.state_at_ms, period_ms)
 +            && self.run.state_at_ms.is_finite()
@@ -247,8 +457,103 @@ index 7e34ce8d..cb6f8ef9 100644
          self.run.state_at_ms + period_ms
      }
  
++    /// The run has had its opening: its states wait for their period.
++    #[inline]
++    pub(crate) fn past_opening(&self) -> bool {
++        self.run.sent >= i64::from(self.run.opening)
++    }
++
++    #[cfg(test)]
++    pub(crate) fn describe(&self) -> String {
++        format!("{:?} {:?}", self.ledger, self.run)
++    }
++
++    /// When rows this peer holds back can leave with no grant yet to come, if
++    /// they can: the period of its newest state ends and the run is free or has
++    /// grants left to spend.
++    #[inline]
++    pub(crate) fn held_state_due_ms(&self, now_ms: f64, period_ms: f64) -> Option<f64> {
++        (self.run_is_free(now_ms, period_ms) || self.ledger.banked() || self.ledger.lends())
++            .then(|| self.state_due_ms(period_ms))
++    }
++
+     /// What leaves now may be the only datagram to carry a state that came after
+     /// its run's opening and so had to wait for its period: a burst's last one has
+     /// nothing behind it. Sent unprotected, it goes once more a period later unless
+@@ -345,6 +441,12 @@ impl DisplayCredit {
+     /// sent a state every period.
+     #[inline]
+     pub(crate) fn owes_a_spare(&self, answers: bool) -> bool {
++        #[cfg(test)]
++        let answers = answers && !super::aim::exp().noecho;
++        #[cfg(test)]
++        if super::aim::exp().old || super::aim::exp().unpaced {
++            return false;
++        }
+         (answers || self.run.sent > i64::from(self.run.opening)) && !self.run.spared
+     }
+ 
+@@ -354,15 +456,6 @@ impl DisplayCredit {
+         self.run.spared = true;
+     }
+ 
+-    /// When rows this peer holds back can leave with no grant yet to come, if
+-    /// they can: the period of its newest state ends and the run is free or has
+-    /// grants left to spend.
+-    #[inline]
+-    pub(crate) fn held_state_due_ms(&self, now_ms: f64, period_ms: f64) -> Option<f64> {
+-        (self.run_is_free(now_ms, period_ms) || self.ledger.banked())
+-            .then(|| self.state_due_ms(period_ms))
+-    }
+-
+     /// Datagrams starting at `first_seq` are about to carry this peer's next
+     /// state; the first of a run is the one its acknowledgement is awaited on.
+     #[inline]
+@@ -473,12 +566,16 @@ impl DisplayCredit {
+         self.sync(generation);
+         let ledger = &mut self.ledger;
+         if !serial_is_newer(grant, ledger.granted)
+-            || grant.wrapping_sub(ledger.consumed) > DISPLAY_DEMAND_MAX_WINDOW
++            || (grant.wrapping_sub(ledger.consumed) as i32) > DISPLAY_DEMAND_MAX_WINDOW as i32
+         {
+             return false;
+         }
+         let waited = waiting && !ledger.banked() && !ledger.open_clipped;
+         ledger.granted = grant;
++        #[cfg(test)]
++        {
++            ledger.answered |= self.run.seen;
++        }
+         ledger.prompt_pending = ledger.spends(due) && (waited || ledger.prompt_pending);
+         true
+     }
+@@ -502,11 +599,11 @@ impl DisplayCredit {
+             self.run.paced_seq = Some(first_seq);
+         }
+         let ledger = &mut self.ledger;
+-        debug_assert!(ledger.banked());
++        debug_assert!(ledger.banked() || ledger.lends());
+         ledger.consumed = ledger.consumed.wrapping_add(1);
+         ledger.state_first_seq = first_seq;
+         ledger.open_clipped = false;
+-        let limited = ledger.consumed == ledger.granted;
++        let limited = !ledger.banked();
+         DemandStamp {
+             serial: ledger.consumed,
+             limited,
+@@ -544,6 +641,10 @@ impl DisplayCredit {
+     /// until then: its first datagram will be `first_seq`.
+     pub(crate) fn note_state(&mut self, now_ms: f64, first_seq: u32) {
+         self.run.state_at_ms = now_ms;
++        #[cfg(test)]
++        {
++            self.replaced = std::mem::take(&mut self.turns).saturating_sub(1);
++        }
+         self.run.owed = false;
+         self.run.spared = false;
+         self.run.sent += 1;
 diff --git a/apps/daemon/dataplane/src/display/credit_loop.rs b/apps/daemon/dataplane/src/display/credit_loop.rs
-index a5020bc0..126da2a9 100644
+index 8121718..44acc33 100644
 --- a/apps/daemon/dataplane/src/display/credit_loop.rs
 +++ b/apps/daemon/dataplane/src/display/credit_loop.rs
 @@ -98,6 +98,8 @@ pub(super) struct LoopBrowser {
@@ -283,16 +588,31 @@ index a5020bc0..126da2a9 100644
          self.arrivals_seen = observation.arrivals.len();
          self.applied_seen = observation.applied.len();
          if !self.grants {
-@@ -1473,6 +1484,8 @@ fn log_lines(first: u64, lines: u64) -> Vec<u8> {
+@@ -931,7 +942,10 @@ impl Presenting {
+     /// The commit on screen at the vsync that ends the frame begun at
+     /// `frame_ms`.
+     fn displayed(commits: &[SimCommit], frame_ms: f64, period_ms: f64) -> Option<&SimCommit> {
+-        let deadline = frame_ms + COMPOSITOR_DEADLINE * period_ms;
++        Self::displayed_at(commits, frame_ms + COMPOSITOR_DEADLINE * period_ms)
++    }
++
++    fn displayed_at(commits: &[SimCommit], deadline: f64) -> Option<&SimCommit> {
+         commits.iter().rev().find(|commit| commit.at_ms <= deadline)
+     }
+ 
+@@ -1519,7 +1533,10 @@ fn log_lines(first: u64, lines: u64) -> Vec<u8> {
+ /// was on the viewer's grid and on screen.
  struct Tail {
      arrived_ms: f64,
-     on_screen_ms: f64,
+-    on_screen_ms: f64,
++    /// For a cutoff at the frame's start, and at 0.4 and 0.85 of it.
++    on_screen_ms: [f64; 3],
 +    /// The first animation frame that finds the last screen applied.
 +    frame_ms: f64,
      bytes: usize,
      datagrams: usize,
  }
-@@ -1487,6 +1500,8 @@ struct TailCase {
+@@ -1534,6 +1551,8 @@ struct TailCase {
      /// A flood ran first, so the browser's window is full and banked; else one screen did.
      warm: bool,
      loss_pct: u32,
@@ -301,7 +621,7 @@ index a5020bc0..126da2a9 100644
      /// Where in the display's frame the burst begins, 0 to 1.
      phase: f64,
  }
-@@ -1500,6 +1515,7 @@ async fn burst_tail(case: TailCase) -> Tail {
+@@ -1547,6 +1566,7 @@ async fn burst_tail(case: TailCase) -> Tail {
          case.loss_pct,
          0x9e37_79b9_7f4a_7c15 ^ (case.phase * 8_000.0) as u64,
      );
@@ -309,13 +629,32 @@ index a5020bc0..126da2a9 100644
      if let Some(mbit_s) = case.mbit_s {
          s.sim.set_downlink_mbit_s(mbit_s);
      }
-@@ -1561,8 +1577,14 @@ async fn burst_tail(case: TailCase) -> Tail {
-         .map_or(f64::INFINITY, |frame_ms| {
-             frame_ms + period_ms - last_write_ms
-         });
+@@ -1597,19 +1617,24 @@ async fn burst_tail(case: TailCase) -> Tail {
+     }
+     let commits = s.commits();
+     let period_ms = s.period_ms;
+-    let on_screen_ms = s
++    let on_screen_ms = [0.0, 0.4, 0.85].map(|cutoff| {
++        s.frames
++            .iter()
++            .find(|&&frame_ms| {
++                frame_ms + period_ms > last_write_ms
++                    && Presenting::displayed_at(&commits, frame_ms + cutoff * period_ms)
++                        .is_some_and(|commit| commit.screen == last_screen)
++            })
++            .map_or(-1.0, |frame_ms| frame_ms + period_ms - last_write_ms)
++    });
 +    let frame_ms = s
-+        .frames
-+        .iter()
+         .frames
+         .iter()
+-        .find(|&&frame_ms| {
+-            frame_ms + period_ms > last_write_ms
+-                && Presenting::displayed(&commits, frame_ms, period_ms)
+-                    .is_some_and(|commit| commit.screen == last_screen)
+-        })
+-        .map_or(f64::INFINITY, |frame_ms| {
+-            frame_ms + period_ms - last_write_ms
+-        });
 +        .find(|&&frame_ms| frame_ms >= last_write_ms + arrived_ms)
 +        .map_or(f64::INFINITY, |frame_ms| frame_ms - last_write_ms);
      let sent = &s.sim.wire()[wire_before..];
@@ -324,7 +663,7 @@ index a5020bc0..126da2a9 100644
          arrived_ms,
          on_screen_ms,
          bytes: sent.iter().map(|frame| frame.len).sum(),
-@@ -1578,18 +1600,31 @@ fn small_updates_burst_tail() {
+@@ -1625,18 +1650,31 @@ fn small_updates_burst_tail() {
      use std::fmt::Write as _;
      let mut cases = Vec::new();
      let paths = [
@@ -367,7 +706,7 @@ index a5020bc0..126da2a9 100644
                      if burst_ms < turn_ms {
                          continue;
                      }
-@@ -1605,6 +1640,8 @@ fn small_updates_burst_tail() {
+@@ -1652,6 +1690,8 @@ fn small_updates_burst_tail() {
                              burst_ms,
                              warm,
                              loss_pct,
@@ -376,12 +715,12 @@ index a5020bc0..126da2a9 100644
                              phase: (f64::from(phase) + 0.31) / f64::from(phases),
                          });
                      }
-@@ -1621,15 +1658,18 @@ fn small_updates_burst_tail() {
+@@ -1668,17 +1708,22 @@ fn small_updates_burst_tail() {
          );
          writeln!(
              report,
 -            r#"{{"hz":{},"rtt":{},"mbit":{},"turn":{},"burst":{},"loss":{},"warm":{},"phase":{:.3},"arrived":{:.2},"screen":{:.2},"bytes":{},"datagrams":{}}}"#,
-+            r#"{{"hz":{},"rtt":{},"mbit":{},"turn":{},"burst":{},"loss":{},"outage":{},"jitter":{},"warm":{},"phase":{:.3},"frame":{:.2},"arrived":{:.2},"screen":{:.2},"bytes":{},"datagrams":{}}}"#,
++            r#"{{"hz":{},"rtt":{},"mbit":{},"turn":{},"burst":{},"loss":{},"outage":{},"jitter":{},"warm":{},"phase":{:.3},"frame":{:.2},"arrived":{:.2},"screen0":{:.2},"screen40":{:.2},"screen85":{:.2},"bytes":{},"datagrams":{}}}"#,
              case.hz,
              case.rtt_ms,
              case.mbit_s.unwrap_or(0.0),
@@ -394,10 +733,15 @@ index a5020bc0..126da2a9 100644
              case.phase,
 +            tail.frame_ms,
              tail.arrived_ms,
-             if tail.on_screen_ms.is_finite() { tail.on_screen_ms } else { -1.0 },
+-            if tail.on_screen_ms.is_finite() { tail.on_screen_ms } else { -1.0 },
++            tail.on_screen_ms[0],
++            tail.on_screen_ms[1],
++            tail.on_screen_ms[2],
              tail.bytes,
+             tail.datagrams
+         )
 diff --git a/apps/daemon/dataplane/src/display/mod.rs b/apps/daemon/dataplane/src/display/mod.rs
-index 8de72f0c..a79596d4 100644
+index 8de72f0..a79596d 100644
 --- a/apps/daemon/dataplane/src/display/mod.rs
 +++ b/apps/daemon/dataplane/src/display/mod.rs
 @@ -4,6 +4,8 @@
@@ -410,7 +754,7 @@ index 8de72f0c..a79596d4 100644
  #[cfg(test)]
  mod credit_loop;
 diff --git a/apps/daemon/dataplane/src/display/planner.rs b/apps/daemon/dataplane/src/display/planner.rs
-index f05a5fb8..8b058ff3 100644
+index f05a5fb..8b058ff 100644
 --- a/apps/daemon/dataplane/src/display/planner.rs
 +++ b/apps/daemon/dataplane/src/display/planner.rs
 @@ -670,7 +670,11 @@ pub(crate) const fn display_reliable_record_wire_len(wire_len: usize) -> usize {
@@ -426,11 +770,44 @@ index f05a5fb8..8b058ff3 100644
      if group_len < 2 || shard_size == 0 {
          return 0;
      }
+diff --git a/apps/daemon/dataplane/src/display/policy.rs b/apps/daemon/dataplane/src/display/policy.rs
+index 5fafa04..aa6cb01 100644
+--- a/apps/daemon/dataplane/src/display/policy.rs
++++ b/apps/daemon/dataplane/src/display/policy.rs
+@@ -100,6 +100,17 @@ impl DisplayPolicy {
+     /// Whole-millisecond timer resolution of the owner loop: no deadline can be
+     /// kept more finely than this.
+     pub const OWNER_TIMER_RESOLUTION_MS: f64 = 1.0;
++
++    /// How long input waits for its echo to state it: the shortest wait the owner
++    /// loop's timer can keep.
++    #[inline]
++    pub fn input_statement_wait_ms() -> f64 {
++        #[cfg(test)]
++        if let Some(wait_ms) = super::aim::exp().hold {
++            return wait_ms;
++        }
++        Self::OWNER_TIMER_RESOLUTION_MS
++    }
+     /// The one known re-send interval the deterministic fixtures stamp on a
+     /// sent row so a virtual clock can be advanced past it. Production derives
+     /// the interval from measurements; nothing outside tests reads this.
+@@ -145,6 +156,10 @@ impl DisplayPolicy {
+         path_jitter_ewma_ms: f64,
+     ) -> f64 {
+         let margin = |jitter_ms: f64| (2.0 * jitter_ms).max(Self::OWNER_TIMER_RESOLUTION_MS);
++        #[cfg(test)]
++        let margin = |jitter_ms: f64| {
++            if super::aim::exp().notie { 2.0 * jitter_ms } else { margin(jitter_ms) }
++        };
+         let confirm = confirm_ewma_ms + margin(confirm_jitter_ewma_ms);
+         let round_trip = path_rtt_ewma_ms + margin(path_jitter_ewma_ms);
+         confirm
 diff --git a/apps/daemon/dataplane/src/display/send.rs b/apps/daemon/dataplane/src/display/send.rs
-index 497606fa..9e66d2a1 100644
+index ae6d093..e70bcbd 100644
 --- a/apps/daemon/dataplane/src/display/send.rs
 +++ b/apps/daemon/dataplane/src/display/send.rs
-@@ -1631,6 +1631,8 @@ fn emit_fitted_batches(
+@@ -1633,6 +1633,8 @@ fn emit_fitted_batches(
          }
      }
      if wire_bytes <= wire_cap || rows.len() == 1 {
@@ -439,7 +816,59 @@ index 497606fa..9e66d2a1 100644
          #[cfg(test)]
          if outcome.used
              && let Some(trainer) = super::compressor::MZ_TRAINER
-@@ -7562,9 +7564,21 @@ fn record_sent_datagram_with_protection(
+@@ -3072,7 +3074,22 @@ pub(crate) fn classify_flush_rows(
+     // across flushes: a steady session allocates nothing here.
+     selected_rows.reserve(row_count);
+ 
++    #[cfg(test)]
++    let rides = super::aim::exp().ride > 0
++        && (!super::aim::exp().past || cache.past_opening)
++        && (!super::aim::exp().ride_gated
++            || cache.fec_evidence.get(PeerTransport::WebTransport).replication_enabled())
++        && (0..row_count).any(|row| current_row_hashes[row] != sent_hashes[row]);
+     for row in 0..row_count {
++        #[cfg(test)]
++        let now_ms = if rides
++            && latest_seqs[row] != 0
++            && cache.rides.get(row).is_some_and(|sent| *sent < super::aim::exp().ride)
++        {
++            f64::INFINITY
++        } else {
++            now_ms
++        };
+         let hash = current_row_hashes[row];
+         let acked_hash = acked_hashes[row];
+ 
+@@ -5471,6 +5488,11 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
+     // Relay-specific datagram sizing follows the selected primary carrier, not
+     // the mere existence of a standby Edge handle.
+     let relayed = display_primary_is_edge(peer, now_ms);
++    #[cfg(test)]
++    {
++        peer.display_cache.past_opening = peer.display_credit.past_opening();
++        super::aim::PAST.set(peer.display_cache.past_opening);
++    }
+     classify_flush_rows(
+         &peer.display_cache,
+         current_row_hashes,
+@@ -5533,6 +5555,16 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
+         peer.presentation_end_owed,
+     );
+     let causal_cursor_row = causal_input_advanced.then_some(head.cursor_row).flatten();
++    #[cfg(test)]
++    if std::env::var_os("ADMIT").is_some() {
++        println!(
++            "{now_ms:.1} {admission:?} rows {} free {free} due {:.1} end {} {}",
++            selected_rows.len(),
++            peer.display_credit.state_due_ms(period_ms),
++            peer.presentation_end_owed,
++            peer.display_credit.describe(),
++        );
++    }
+     match admission {
+         DisplayAdmission::State | DisplayAdmission::Free | DisplayAdmission::Exempt => {}
+         DisplayAdmission::Continuation { state_first_seq } => {
+@@ -7583,9 +7615,23 @@ fn record_sent_datagram_with_protection(
          peer.last_admitted_critical_header_signal = datagram.header_signal;
          // A row-bearing frame's rows carry the header again when they are
          // repaired; a header-only frame has only its own deadline.
@@ -448,22 +877,33 @@ index 497606fa..9e66d2a1 100644
 +            let (signal, count) = peer.last_spared_header;
 +            let count = if signal == datagram.header_signal { count.saturating_add(1) } else { 0 };
 +            peer.last_spared_header = (datagram.header_signal, count);
++            let exp = super::aim::exp();
 +            spare_due_ms(peer, now_ms)
-+                .filter(|_| count < super::aim::exp().spares)
++                .filter(|_| !exp.past || peer.display_cache.past_opening)
++                .filter(|_| !exp.fold || peer.display_credit.aim.lossy && exp.gated)
++                .filter(|_| count < exp.spares)
 +                .map(|(at_ms, period_ms)| at_ms + f64::from((1u32 << count) - 1) * period_ms)
 +        };
 +        #[cfg(not(test))]
 +        let spare_due_ms = None;
          peer.header_only_unconfirmed = datagram.rows.is_empty().then(|| HeaderOnlySend {
              seq: datagram.seq,
--            resend_after_ms: now_ms + peer_row_resend_interval_ms(peer, now_ms),
-+            resend_after_ms: spare_due_ms
-+                .unwrap_or(now_ms + peer_row_resend_interval_ms(peer, now_ms)),
+-            resend_after_ms: now_ms + resend.after_ms(first_send),
++            resend_after_ms: spare_due_ms.unwrap_or(now_ms + resend.after_ms(first_send)),
          });
      }
-     record_display_datagram_snapshot(peer, datagram, now_ms, sent_via, protection);
-@@ -7589,6 +7603,19 @@ fn record_repair_exposed_original(
-     );
+     record_display_datagram_snapshot(peer, datagram, now_ms, sent_via, protection, resend);
+@@ -7631,7 +7677,7 @@ fn display_resend(
+     let interval_ms = peer_row_resend_interval_ms(peer, now_ms);
+     let period_ms = peer.adaptive.presentation_period_ms;
+     let spare_ms = if answers {
+-        period_ms.min(interval_ms / 2.0)
++        period_ms.min(interval_ms * super::aim::exp().within.unwrap_or(0.5))
+     } else {
+         period_ms
+     };
+@@ -7643,6 +7689,19 @@ fn display_resend(
+     }
  }
  
 +/// When what is sent now would go again, in the arms that send spares.
@@ -471,7 +911,7 @@ index 497606fa..9e66d2a1 100644
 +fn spare_due_ms(peer: &PeerDisplayState, now_ms: f64) -> Option<(f64, f64)> {
 +    let exp = super::aim::exp();
 +    let period_ms = peer.adaptive.presentation_period_ms;
-+    (exp.spares > 0 && (peer.display_credit.aim.lossy || !exp.gated)).then(|| {
++    (exp.spares > 0 && (peer.display_credit.aim.lossy || !exp.gated || exp.fold)).then(|| {
 +        peer.display_credit
 +            .aim
 +            .next(now_ms, period_ms)
@@ -482,23 +922,33 @@ index 497606fa..9e66d2a1 100644
  fn record_display_datagram_snapshot(
      peer: &mut PeerDisplayState,
      datagram: &mut PreparedDisplayDatagram,
-@@ -7597,6 +7624,14 @@ fn record_display_datagram_snapshot(
+@@ -7651,6 +7710,24 @@ fn record_display_datagram_snapshot(
      protection: DisplayDatagramProtection,
+     resend: RowResend,
  ) {
-     let resend_interval_ms = peer_row_resend_interval_ms(peer, now_ms);
 +    #[cfg(test)]
 +    {
 +        peer.display_credit.aim.lossy =
 +            peer.display_cache.fec_evidence.get(PeerTransport::WebTransport).replication_enabled();
++        let exp = super::aim::exp();
++        let lossy = peer.display_credit.aim.lossy && exp.gated;
++        peer.display_cache.spares.2 = if exp.past && !peer.display_cache.past_opening {
++            0
++        } else if exp.fold && !lossy {
++            exp.spares.min(peer.display_credit.replaced.min(255) as u8)
++        } else {
++            exp.spares
++        };
 +        peer.display_cache.spares.1 = spare_due_ms(peer, now_ms).filter(|_| {
-+            !super::aim::exp().hybrid || protection != DisplayDatagramProtection::Fec
-+        });
++            !(super::aim::exp().hybrid || super::aim::exp().single) || protection != DisplayDatagramProtection::Fec
++        })
++        .filter(|_| !super::aim::exp().bare || protection == DisplayDatagramProtection::Unprotected);
 +    }
      let header_only = datagram.rows.is_empty();
      if datagram.history_copies {
          peer.display_cache
 diff --git a/apps/daemon/dataplane/src/display/sim.rs b/apps/daemon/dataplane/src/display/sim.rs
-index aec194f1..fc0fa4a7 100644
+index a1e9005..787d425 100644
 --- a/apps/daemon/dataplane/src/display/sim.rs
 +++ b/apps/daemon/dataplane/src/display/sim.rs
 @@ -272,6 +272,10 @@ pub(crate) struct DisplaySim {
@@ -574,7 +1024,7 @@ index aec194f1..fc0fa4a7 100644
      }
  
      /// Peers the last flush served a datagram delta, in id order.
-@@ -1883,7 +1935,7 @@ impl DisplaySim {
+@@ -1884,7 +1936,7 @@ impl DisplaySim {
      /// scheduler, and move the deadline earlier — never later.
      fn arm_flush_earlier_only(&mut self) {
          if let Some(delay) = self.next_flush_delay_ms() {
@@ -583,7 +1033,7 @@ index aec194f1..fc0fa4a7 100644
              if self
                  .flush_due_at_ms
                  .is_none_or(|due_ms| flush_at_ms < due_ms)
-@@ -1907,7 +1959,7 @@ impl DisplaySim {
+@@ -1908,7 +1960,7 @@ impl DisplaySim {
          } else {
              self.next_flush_delay_ms()
          };
@@ -592,7 +1042,7 @@ index aec194f1..fc0fa4a7 100644
      }
  
      /// `main.rs`'s timer-fire arm: expire resume gates, flush if anything is
-@@ -2029,6 +2081,7 @@ impl DisplaySim {
+@@ -2030,6 +2082,7 @@ impl DisplaySim {
  
      /// Run one flush at the current virtual time and record what it emitted.
      pub(crate) async fn flush(&mut self) -> SimFlush {
@@ -600,7 +1050,7 @@ index aec194f1..fc0fa4a7 100644
          // Sequence numbers before the flush, so the peers it served can be
          // named afterwards. `next_datagram_seq` only advances when a peer is
          // actually offered work, which is exactly the question a deferral test
-@@ -2213,10 +2266,18 @@ impl DisplaySim {
+@@ -2217,10 +2270,18 @@ impl DisplaySim {
                  self.now_ms.max(self.downlink_free_at_ms) + bytes.len() as f64 / rate
              });
              self.downlink_free_at_ms = sent_at_ms;
@@ -621,10 +1071,38 @@ index aec194f1..fc0fa4a7 100644
                  peer_id,
                  metadata,
 diff --git a/apps/daemon/dataplane/src/display/small_updates.rs b/apps/daemon/dataplane/src/display/small_updates.rs
-index b3579ea9..dea30664 100644
+index d12fe5d..94a64e9 100644
 --- a/apps/daemon/dataplane/src/display/small_updates.rs
 +++ b/apps/daemon/dataplane/src/display/small_updates.rs
-@@ -498,6 +498,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
+@@ -168,6 +168,9 @@ fn batched(output: Vec<(f64, Vec<u8>)>) -> Vec<(f64, Vec<u8>)> {
+ 
+ /// Which PTY writes the viewer shows, judged by content: a write is shown once every row, and
+ /// the cursor, holds what the daemon held at that write or any later one.
++/// How far into a frame an arrival is still drawn for it, as a share of the period.
++const CUTOFFS: [f64; 3] = [0.0, 0.4, 0.85];
++
+ struct Shown {
+     /// Per row (the cursor is the last), every content it has had: `(since write, hash)`.
+     history: Vec<Vec<(usize, u64)>>,
+@@ -325,7 +328,7 @@ impl InputAcks {
+         let Some((at_ms, owed)) = self.owed else {
+             return;
+         };
+-        let due_ms = at_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
++        let due_ms = at_ms + crate::display::policy::DisplayPolicy::input_statement_wait_ms();
+         // The owner's timer keeps whole milliseconds, so its turn may come up to one late.
+         if now_ms > due_ms.ceil() + 1.0 || now_ms > due_ms && owed.stated_by_display(advertised) {
+             self.owed = None;
+@@ -400,6 +403,8 @@ pub(super) struct Outcome {
+     pub(super) seen: Vec<(u16, u8)>,
+     pub(super) cost: Cost,
+     pub(super) latencies: Vec<f64>,
++    /// The same until the screen shows it, for each of `CUTOFFS`.
++    pub(super) screens: [Vec<f64>; 3],
+     damages: Vec<Damage>,
+     pub(super) frames_applied: usize,
+     pub(super) dropped: usize,
+@@ -501,6 +506,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
      sim.set_downlink_delay_ms(link.one_way_ms);
      viewers.viewer(&peer).set_ack_delay_ms(link.one_way_ms);
      sim.set_loss(link.loss_pct, link.seed);
@@ -633,26 +1111,107 @@ index b3579ea9..dea30664 100644
      SEALED.set((0.0, 0.0));
      SEALED_BEFORE.set(0.0);
      BURSTS.set([(0, 0.0); ADMITTED]);
-@@ -541,6 +543,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
-         LoopBrowser::new(&peer, period_ms, link.one_way_ms, true)
-     });
-     let mut next_frame_ms = period_ms.unwrap_or(f64::INFINITY);
-+    let mut frame_at_ms = next_frame_ms;
-     if let Some(period_ms) = period_ms {
+@@ -548,6 +555,11 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
          // Time has to stop at every frame the browser shows.
          let frames = ((last_ms + 2.0 * TICK_MS) / period_ms) as usize;
-@@ -761,7 +764,13 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
+         wakes.extend((1..=frames).map(|frame| frame as f64 * period_ms));
++        if std::env::var_os("SMALL_SHOWN").is_some() {
++            for cutoff in &CUTOFFS[1..] {
++                wakes.extend((1..=frames).map(|frame| (frame as f64 + cutoff) * period_ms));
++            }
++        }
+         wakes.sort_by(f64::total_cmp);
+     }
+     let mut damages: Vec<Damage> = Vec::new();
+@@ -579,6 +591,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
+     let mut state = Vec::new();
+     daemon_state(&mut sim, &mut state);
+     let mut shown = Shown::new(&state);
++    let mut judges = CUTOFFS.map(|_| (1usize, Shown::new(&state)));
+     let (mut next_beat_ms, mut next_ping_ms, mut next_browser_ping_ms) =
+         (TICK_MS, DAEMON_PING_MS, BROWSER_PING_MS);
+     let (mut last_reliable_ack_ms, mut acks_seen, mut ack_bytes_seen) = (f64::NEG_INFINITY, 0, 0);
+@@ -616,6 +629,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
+                 state.clear();
+                 daemon_state(&mut sim, &mut state);
+                 shown.wrote(now_ms, &state);
++                judges.iter_mut().for_each(|(_, judge)| judge.wrote(now_ms, &state));
+             }
+             Some(SimWake::Input) => {
+                 let state = sim.peers.get_mut(peer.as_str()).expect("the replay's peer");
+@@ -764,7 +778,19 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
                  cost.up_messages += 1;
              }
          }
 -        if matches!(woke, Some(SimWake::Delivery | SimWake::Pty)) {
 +        if std::env::var_os("SMALL_SHOWN").is_some() {
-+            if now_ms >= frame_at_ms {
-+                frame_at_ms = next_frame_ms;
-+                viewers.viewer(&peer).visible_state(session.rows, &mut state);
-+                shown.viewed(now_ms, &state);
++            for (cutoff, (looked, judge)) in CUTOFFS.iter().zip(&mut judges) {
++                let period_ms = period_ms.expect("a refresh rate");
++                // On screen a period after the frame that took it began.
++                while now_ms + 1e-6 >= (*looked as f64 + cutoff) * period_ms {
++                    viewers.viewer(&peer).visible_state(session.rows, &mut state);
++                    judge.viewed((*looked as f64 + 1.0) * period_ms, &state);
++                    *looked += 1;
++                }
 +            }
++            viewers.viewer(&peer).visible_state(session.rows, &mut state);
++            shown.viewed(now_ms, &state);
 +        } else if matches!(woke, Some(SimWake::Delivery | SimWake::Pty)) {
              viewers
                  .viewer(&peer)
                  .visible_state(session.rows, &mut state);
+@@ -823,6 +849,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
+         writes: shown.written_at.len() - 1,
+         unshown: shown.written_at.len() - shown.next,
+         latencies: shown.latencies,
++        screens: judges.map(|(_, judge)| judge.latencies),
+         damages,
+         captured: std::mem::take(&mut viewer.captured),
+     };
+@@ -971,11 +998,15 @@ async fn small_updates_replay() {
+     let delays = numbers("SMALL_RTT", "74");
+     let losses = numbers("SMALL_LOSS", "0");
+     let seeds = numbers("SMALL_SEEDS", "1");
++    // A silence and a held datagram fall by the seed too.
++    let steady = ["SMALL_OUTAGE", "SMALL_JITTER"]
++        .iter()
++        .all(|name| std::env::var_os(name).is_none());
+     let mut report = String::new();
+     for session in sessions() {
+         for &rtt in &delays {
+             for &loss in &losses {
+-                for &seed in if loss == 0 { &seeds[..1] } else { &seeds[..] } {
++                for &seed in if loss == 0 && steady { &seeds[..1] } else { &seeds[..] } {
+                     let link = Link {
+                         one_way_ms: rtt as f64 / 2.0,
+                         refresh_hz: std::env::var("SMALL_HZ").ok().map(|hz| hz.parse().unwrap()),
+@@ -985,7 +1016,8 @@ async fn small_updates_replay() {
+                     };
+                     let mut outcome = replay(&session, &link).await;
+                     outcome.latencies.sort_by(f64::total_cmp);
+-                    let (cost, late) = (&outcome.cost, &outcome.latencies);
++                    let (cost, late) = (&outcome.cost, outcome.latencies.clone());
++                    let late = &late;
+                     write!(
+                         report,
+                         r#"{{"arm":"{arm}","name":"{}","rtt":{rtt},"loss":{loss},"seed":{seed},"down":{},"#,
+@@ -1031,6 +1063,19 @@ async fn small_updates_replay() {
+                     {
+                         write!(report, r#""{name}":{count},"{name}_bytes":{bytes:.0},"#).unwrap();
+                     }
++                    for (cutoff, late) in CUTOFFS.iter().zip(&mut outcome.screens) {
++                        late.sort_by(f64::total_cmp);
++                        write!(
++                            report,
++                            r#""screen{:.0}":[{:.3},{:.2},{:.2},{:.2}],"#,
++                            cutoff * 100.0,
++                            late.iter().sum::<f64>() / late.len().max(1) as f64,
++                            percentile(late, 0.95),
++                            percentile(late, 0.99),
++                            percentile(late, 1.0)
++                        )
++                        .unwrap();
++                    }
+                     writeln!(
+                         report,
+                         r#""keys":{},"writes":{},"frames":{},"dropped":{},"refused":{},"resyncs":{},"diverged":{},"unshown":{},"p50":{:.2},"p95":{:.2},"p99":{:.2},"max":{:.2},"mean":{:.3}}}"#,

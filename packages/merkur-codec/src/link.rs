@@ -894,8 +894,9 @@ fn raw_bytes(io: &mut Read<'_>, to: &mut [u8]) {
 }
 
 /// The least a compact frame takes that shows something: rows, or a cursor that moved, so that a
-/// cursor key's frame is as long as a letter's next to it. A frame that shows nothing is shorter
-/// and is told by it, as it is in the whole form.
+/// cursor key's frame is as long as a letter's next to it. Moved since the reference, there and
+/// back too, so that a frame sent again unacknowledged is as long again. A frame that shows nothing
+/// is shorter and is told by it, as it is in the whole form.
 pub const LEAST_BYTES: usize = 7;
 
 /// Code `ranges` in front of a stream whose state is `state`, onto `out`.
@@ -1110,9 +1111,13 @@ impl LinkSender {
             )?;
         }
         self.header_symbols = io.header;
-        let last = counter.checked_sub(1).and_then(|last| self.sent.get(last));
-        let still =
-            last.is_some_and(|last| (last.header.cursor_row, last.header.cursor_col) == cursor);
+        let still = reference.is_some()
+            && (1..=u64::from(distance)).all(|back| {
+                counter
+                    .checked_sub(back)
+                    .and_then(|earlier| self.sent.get(earlier))
+                    .is_some_and(|head| (head.header.cursor_row, head.header.cursor_col) == cursor)
+            });
         let least = if unit.kind == KIND_NONE && still {
             0
         } else {

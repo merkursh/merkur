@@ -784,8 +784,8 @@ presented is retracted except by contradiction, by the prediction lifetime, or b
 revocation. The worker clears provisional geometry at those same boundaries. Admission visibility
 is latched, so a later confidence change cannot erase already admitted feedback. There is only one
 terminal painter: text, cursor and local overlays are part of the same WebGPU pass. Coverage in particular is not contradiction: the authenticated input watermark
-advances at PTY *write* completion and a stale advertisement is by itself a reason for the daemon
-to flush, so a header-only frame carrying no cell authority for an edit routinely overtakes the
+advances at PTY *write* completion and a stale advertisement is, one timer step later, by itself a
+reason for the daemon to flush, so a header-only frame carrying no cell authority for an edit routinely overtakes the
 slave's echo. Output arrivals do not retract an admitted speculative line or impose a quiet-time
 cooldown; the next admission uses trust and safety. An input the model does not project — Enter,
 Tab, a paste, a key it refused — seals the line rather than flushing it (`ShadowLine::sealed`):

@@ -243,6 +243,7 @@ async fn pty_completion_drain_is_bounded_per_owner_loop_turn() {
         &mut parked_peers,
         &mut input::InputRefill::default(),
         &mut PerfTimingTracker::default(),
+        0.0,
     )
     .unwrap();
 
@@ -308,6 +309,7 @@ async fn a_turn_that_consumes_exactly_its_budget_still_reports_its_ack() {
         &mut parked_peers,
         &mut input::InputRefill::default(),
         &mut PerfTimingTracker::default(),
+        0.0,
     )
     .unwrap();
 

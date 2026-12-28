@@ -276,14 +276,16 @@ header-only END. Probes, parity and repair replays never open this state. Actual
 zero-progress admission uses a separate bounded retry, and fresh critical input may
 attempt immediately without allowing the same failed input to spin.
 
-## The daemon waits on one clock, the presentation period
+## The daemon holds output on one clock, the presentation period
 
 The owner loop applies every PTY read the reader thread had already queued, then
 flushes in the same turn; a "now" decision runs at the bottom of that turn, never
 through a zero-delay timer rearm. The only waits on the flush path are refusal evidence
-(snapshot backoff, zero-progress admission retry), a re-send deadline, which is never
-shorter than the path's measured round trip, and the end of the newest state's presentation
-period.
+(snapshot backoff, zero-progress admission retry), a re-send deadline, which is always at least
+one step of the owner's timer longer than the path's measured round trip except for a state's one
+spare (below), the one step an input waits for its echo to state it, and the end of the newest
+state's presentation period. (On a path without jitter the re-send deadline used to fall on the
+millisecond the ACK was due, and typing's echoes often went twice.)
 
 That last one is a clock, and the only one that holds output back. It applies to a free output
 run past its opening and to banked grants other than the last (below), where no event can
@@ -303,8 +305,15 @@ the terminal is idle, with the cursor and the browser's input barrier left behin
 
 A display frame states the newest input admitted, so it is that input's ACK. The owner turn
 flushes the display first and then sends an input ACK only to a peer whose pending one no frame
-admitted in that turn states: one with nothing to draw to, or a display held by pacing, a
-carrier or a repair. Input that asked for a reliable answer gets its ACK on the reliable lane
+admitted states: one with nothing to draw to, or a display held by pacing, a carrier or a repair.
+Neither that ACK nor a header-only frame states an input sooner than one step of the owner's timer
+(1 ms) after the program was given it, because most programs answer within that and the echo then
+states it: one datagram for a key, not two. The step is counted from the oldest input not yet
+stated, however many follow. The frame says how long the input was held, so round trips read as
+before; an input ACK does not, so the resend timer's sample may include the step. An input stated
+before is a resend and is answered at once, as is one whose peer has no display ready, or whose
+grid or carrier is held. A key that draws nothing has its prediction barrier released up to a step
+later. Input that asked for a reliable answer gets its ACK on the reliable lane
 either way ([transport](transport.md)). Direct sends admit through the session the peer owns,
 synchronously: no registry lookup, lock or await stands between the owner turn and the
 connection's queue.
@@ -399,7 +408,12 @@ present, and the user's own interrupt and its echo queued behind them.)
   across frames; closing the window after one period at a long round trip left the run
   waiting a whole loop for its first grants.)
 - A free run's opening leaves as produced: `ceil(network RTT / presentation period) + 1`
-  states, at least 2 and at most 255, the browser's own grant window as if its bank were full.
+  states, at least 4 and at most 255: the browser's own grant window as if its bank were full,
+  and never less than 4. That is a budget: a redraw is what a program writes less than a period
+  apart, and in the recordings nearly every one takes at most four owner turns. It belongs to the
+  programs, not the path, so it is the same for every round trip and refresh rate; a longer redraw
+  waits at most one period. (With at least 2, an editor's redraw for one key could show a frame
+  late on a round trip shorter than two frames.)
   After it a state leaves no sooner than one period after the newest. (Sent as produced, a
   flood put about one state per owner turn on the wire for a whole round trip, for a browser
   that shows one per frame.) Output applied after new input reached the PTY starts the opening
@@ -408,6 +422,20 @@ present, and the user's own interrupt and its echo queued behind them.)
   A burst that fits the opening and output slower than the display
   are never held. A longer burst's last screen can leave up to one period after its output
   stopped, so it can be shown one frame later than unpaced delivery would.
+- A state sent after its run's opening, in a datagram with neither parity nor a copy, has one
+  spare, and so has the first state to state an input by rows or a moved cursor, wherever in its
+  run (its echo): what is still unacknowledged goes again one presentation period later, in the
+  next state if one leaves by then. A repair, the spare included, earns no spare, because it
+  carries the screen as it is then: a peer waiting for a grant would otherwise be sent a state
+  every period. (Pacing leaves few states, so a lost one, above all a burst's last, had no
+  successor to cover it and waited a round trip. An echo's spare is the datagram its input would
+  otherwise have been stated in, and a cursor key's frame has one too, or a watcher could count it
+  apart from a letter's.) An input's spare leaves no later than halfway to the re-send deadline.
+  (On a 10 ms round trip that deadline comes before the period ends, so the echo had no spare, and
+  at 3% loss typing's latest echoes came 2 to 3 ms later than with the separate datagram.) Other
+  states of the opening have none: they leave as unpaced delivery sends them, and a lone lost
+  update that answers no input waits its measured re-send deadline. Healing that sooner takes a
+  second datagram for every update.
 - Output that arrives in the free window while the next state is not yet due is owed one
   state, which leaves at the end of the period without a grant even if the window has closed
   by then. (Left to a grant, the last screen of a burst waited a loop.)
@@ -619,7 +647,8 @@ A length must not tell what was typed:
   for its period while a key comes in holds none of the key's output and answers nothing, and
   neither does one thrown away or refused before a carrier took it. Not covered is what the same key
   draws after that wide flush, as when it was lost, or when other output was applied between the key
-  and its echo.
+  and its echo. A flush that repeats a row not yet confirmed, an echo's spare above all, counts as one
+  too (prevents a repeat after a wide flush from being coded by what the session has shown).
 - **The choice of form asks nothing of the text.** Such a frame goes raw when it writes one cell, or
   up to three of one row the cursor is not on or just below (`DRAWN_CELLS`), and as MZ whenever it
   writes more, even where raw would be shorter (prevents one character deciding the form, and the form

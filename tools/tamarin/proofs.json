@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "1284959bbe59b0fc32026f7e5ec68ce3c4a071686bc8aa771fcb42c0c4d47bc5",
-        "basis": "Only when a display state is admitted changed: the refund of a cancelled preparation, a timing argument to the grant bookkeeping in the ACK handler, and a scheduling comment; no message, key, nonce, associated data, replay or acknowledgement rule of the modelled protocol changes"
+        "sha256": "8eeac70c8d83331263d131ca7431f5b0562130fb5bc2f96ade151d4531a5625a",
+        "basis": "Only when an input is stated or acknowledged, when a row or header may go again, and how far a cursor frame is padded changed; each datagram is still sealed as a new record under its own counter"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "020550c100ee9544fd3d5d15ca74806fa900e509ad8f9933208d6350f9e16079",
-        "basis": "Only when a display state is admitted changed: the refund of a cancelled preparation, a timing argument to the grant bookkeeping in the ACK handler, and a scheduling comment; no message, key, nonce, associated data, replay or acknowledgement rule of the modelled protocol changes"
+        "sha256": "16f2603bb4b10eb45a1543242e5243456990846c77a896380dd05e9c90c3eead",
+        "basis": "Only when an input is stated or acknowledged, when a row or header may go again, and how far a cursor frame is padded changed; each datagram is still sealed as a new record under its own counter"
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "9f952aa68b0c29649c2252b8dd9c9cd706ab1c018ecd70cdc2b4693c1ddfd401",
-        "basis": "The codec of a display frame's rows changed, and how the coded length is levelled. Rows are part of the abstract body of a record. The keys, lanes, counters, associated data, replay set, the reference a short datagram names and the statement it rests on are as they were."
+        "sha256": "0d0b5c66c4ffb253660fa8e24d765553847b0c69bfc673d11218f20d612fe004",
+        "basis": "Which display rows are coded without reading the text, when a row goes again, how rows are coded and how the length is levelled changed. Rows are part of the abstract body of a record; each datagram is still sealed as a new record under its own counter, with the keys, lanes, associated data, replay set and reference rules as they were."
       }
     },
     "merkur_box_link.spthy": {

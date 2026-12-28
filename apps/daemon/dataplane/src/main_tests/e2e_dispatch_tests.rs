@@ -1740,6 +1740,7 @@ async fn input_ack_returns_over_the_edge_without_a_direct_transport() {
             &mut parked_peers,
             &mut input::InputRefill::default(),
             &mut PerfTimingTracker::default(),
+            0.0,
         )
         .expect("PTY write succeeds")
         .input_ack_queued;
@@ -1751,7 +1752,7 @@ async fn input_ack_returns_over_the_edge_without_a_direct_transport() {
 
     // The flush is external to the handler: however many completion turns
     // the writer thread produced above, the slot holds one record.
-    flush_input_acks(&mut peers, 1_000.0, &mut PerfTimingTracker::default());
+    flush_input_acks(&mut peers, true, 1_000.0, &mut PerfTimingTracker::default());
     assert_eq!(
         peers[peer_id].pending_input_ack, None,
         "a flush is one take"
@@ -2001,6 +2002,7 @@ async fn dispatch_pty_frame(
             &mut parked_peers,
             &mut input::InputRefill::default(),
             &mut PerfTimingTracker::default(),
+            0.0,
         )
         .expect("PTY write succeeds")
         .input_ack_queued;
@@ -2324,6 +2326,7 @@ async fn an_empty_record_ahead_of_a_queued_key_is_answered_by_that_key() {
             &mut parked_peers,
             &mut input::InputRefill::default(),
             &mut PerfTimingTracker::default(),
+            0.0,
         )
         .expect("PTY writes succeed")
     };
@@ -2397,6 +2400,7 @@ async fn completions_in_one_turn_coalesce_to_one_ack() {
         &mut parked_peers,
         &mut input::InputRefill::default(),
         &mut PerfTimingTracker::default(),
+        0.0,
     )
     .expect("PTY writes succeed");
     assert_eq!(
@@ -2416,7 +2420,7 @@ async fn completions_in_one_turn_coalesce_to_one_ack() {
         "three confirmations in one turn leave one record, the newest"
     );
 
-    flush_input_acks(&mut peers, 1_000.0, &mut PerfTimingTracker::default());
+    flush_input_acks(&mut peers, true, 1_000.0, &mut PerfTimingTracker::default());
     assert_eq!(
         drain_acks(&mut edge_rx, &mut browser),
         vec![encode_input_ack(3).to_vec()],
@@ -2425,8 +2429,63 @@ async fn completions_in_one_turn_coalesce_to_one_ack() {
     assert_eq!(peers[peer_id].pending_input_ack, None);
 }
 
-/// Coalescing across turns is deleted: each owner turn that confirms
-/// input sends that turn's ack on that turn, never deferred to a clock.
+/// Input written waits one timer step for its echo to state it, however many
+/// follow, and no longer; a resend of input the display stated waits for nothing.
+#[tokio::test]
+async fn an_input_ack_waits_one_timer_step_for_the_echo() {
+    let peer_id = "browser-echo";
+    let (mut peers, mut browser, mut edge_rx) = captured_edge_peer(peer_id);
+    let mut perf = PerfTimingTracker::default();
+    let step = display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
+    let peer = peers.get_mut(peer_id).unwrap();
+    peer.note_input_written(1, 0, 1_000.0);
+    peer.queue_input_ack(1, PeerTransport::Edge);
+    peer.note_input_written(2, 0, 1_000.0 + step / 2.0);
+    peer.queue_input_ack(2, PeerTransport::Edge);
+
+    assert!(flush_input_acks(
+        &mut peers,
+        true,
+        1_000.0 + step / 2.0,
+        &mut perf
+    ));
+    assert!(drain_acks(&mut edge_rx, &mut browser).is_empty());
+    assert!(!flush_input_acks(
+        &mut peers,
+        true,
+        1_000.0 + step,
+        &mut perf
+    ));
+    assert_eq!(
+        drain_acks(&mut edge_rx, &mut browser),
+        [encode_input_ack(2).to_vec()]
+    );
+
+    // A held synchronized grid lets no frame state it.
+    let peer = peers.get_mut(peer_id).unwrap();
+    peer.last_advertised_input_seq = 2;
+    peer.note_input_written(3, 0, 2_000.0);
+    peer.queue_input_ack(3, PeerTransport::Edge);
+    assert!(!flush_input_acks(&mut peers, false, 2_000.0, &mut perf));
+    assert_eq!(
+        drain_acks(&mut edge_rx, &mut browser),
+        [encode_input_ack(3).to_vec()]
+    );
+
+    // The browser asks again for input 2 while input 4 waits for its echo.
+    let peer = peers.get_mut(peer_id).unwrap();
+    peer.last_advertised_input_seq = 3;
+    peer.note_input_written(4, 0, 3_000.0);
+    peer.queue_input_ack(2, PeerTransport::Edge);
+    assert!(!flush_input_acks(&mut peers, true, 3_000.0, &mut perf));
+    assert_eq!(
+        drain_acks(&mut edge_rx, &mut browser),
+        [encode_input_ack(2).to_vec()]
+    );
+}
+
+/// Acks are not coalesced beyond the echo's wait: each turn that ends it sends
+/// that turn's ack.
 #[tokio::test]
 async fn completions_across_turns_ack_each_turn() {
     let peer_id = "browser-turns";
@@ -2450,7 +2509,7 @@ async fn completions_across_turns_ack_each_turn() {
         .await;
         assert!(input_ack_pending, "turn {seq} confirmed input");
         // The owner turn ends here: whatever this turn queued is flushed.
-        flush_input_acks(&mut peers, 1_000.0, &mut PerfTimingTracker::default());
+        flush_input_acks(&mut peers, true, 1_000.0, &mut PerfTimingTracker::default());
         acked.extend(drain_acks(&mut edge_rx, &mut browser));
     }
     assert_eq!(

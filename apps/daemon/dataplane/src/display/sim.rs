@@ -1093,8 +1093,7 @@ impl DisplaySim {
         let now_ms = self.now_ms;
         let peer = self.peers.get_mut(peer_id).expect("peer exists");
         peer.note_input_heard(seq, true, now_ms);
-        peer.latest_input_seq = seq;
-        peer.latest_input_display_revision = self.terminal.display_revision();
+        peer.note_input_written(seq, self.terminal.display_revision(), now_ms);
         self.arm_flush_earlier_only();
     }
 
@@ -1135,8 +1134,7 @@ impl DisplaySim {
         let now_ms = self.now_ms;
         let peer = self.peers.get_mut(peer_id).expect("peer exists");
         peer.note_input_heard(seq, true, now_ms);
-        peer.latest_input_seq = seq;
-        peer.latest_input_display_revision = self.terminal.display_revision();
+        peer.note_input_written(seq, self.terminal.display_revision(), now_ms);
         self.arm_flush_earlier_only();
     }
 
@@ -1656,8 +1654,11 @@ impl DisplaySim {
     /// marks the terminal dirty exactly as production does, then arms the
     /// flush timer earlier-only as the PTY-read arm does.
     pub(crate) fn write_pty(&mut self, bytes: &[u8]) {
-        self.terminal.apply_bytes(bytes);
-        crate::display::send::note_display_output(&mut self.peers, self.now_ms);
+        // An empty write only wakes the loop: it is not output, and starts or ends no run.
+        if !bytes.is_empty() {
+            self.terminal.apply_bytes(bytes);
+            crate::display::send::note_display_output(&mut self.peers, self.now_ms);
+        }
         self.arm_flush_earlier_only();
     }
 
@@ -2169,6 +2170,9 @@ impl DisplaySim {
             .is_some_and(|write| write.release_at_ms <= until_ms)
         {
             let write = self.pending_pty_writes.remove(0);
+            if write.bytes.is_empty() {
+                continue;
+            }
             self.terminal.apply_bytes(&write.bytes);
             crate::display::send::note_display_output(&mut self.peers, write.release_at_ms);
             applied = true;
