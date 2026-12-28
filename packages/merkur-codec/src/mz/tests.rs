@@ -634,3 +634,114 @@ fn an_erasure_is_coded_alike_whatever_it_erased() {
         assert_eq!(payloads.len(), 1, "before {rest:?}");
     }
 }
+
+/// Who types, and what the browser has read: every frame is acknowledged before the next.
+struct Typist {
+    screen: Screen,
+    sender: MzSender,
+    encoder: MzEncoder,
+    receiver: MzReceiver,
+    seq: u32,
+}
+
+impl Typist {
+    fn new(cols: u16, rows: u16) -> Self {
+        let mut sender = MzSender::default();
+        sender.begin_generation(1);
+        Self {
+            screen: Screen::new(cols, rows),
+            sender,
+            encoder: MzEncoder::default(),
+            receiver: MzReceiver::default(),
+            seq: 1,
+        }
+    }
+
+    fn put(&mut self, row: u16, col: u16, text: &[u8]) {
+        let at = usize::from(row) * usize::from(self.screen.shown.cols) + usize::from(col);
+        for (at, &letter) in (at..).zip(text) {
+            self.screen.cells[at] = CellRepr::BLANK;
+            self.screen.cells[at].codepoint = letter.into();
+        }
+    }
+
+    /// Show `rows`, and say how long the payload is.
+    fn show(
+        &mut self,
+        rows: impl IntoIterator<Item = u16>,
+        cursor: (u16, u16),
+        typed: bool,
+    ) -> usize {
+        (self.screen.shown.cursor_row, self.screen.shown.cursor_col) = cursor;
+        let shown = Shown {
+            typed,
+            ..self.screen.shown
+        };
+        let (mut bytes, mut count) = (Vec::new(), 0);
+        for row in rows {
+            self.screen.entry(row, 0, &mut bytes);
+            count += 1;
+        }
+        let mut payload = Vec::new();
+        let told = self
+            .encoder
+            .encode(&mut self.sender, false, shown, count, &bytes, &mut payload);
+        let mut read = Vec::new();
+        self.receiver
+            .decode(1, self.seq, shown, &payload, count, &mut read)
+            .expect("the payload reads");
+        assert!(read == bytes);
+        send(&mut self.sender, self.seq, shown, count, &bytes, false);
+        self.sender.acknowledge(self.seq, told);
+        self.sender.settle();
+        self.seq += 1;
+        payload.len()
+    }
+}
+
+#[test]
+fn a_key_does_not_show_in_what_is_told_with_it_or_after_it() {
+    const TEXT: &[u8] =
+        b"let near = rows.iter().map(|row| row.end).max(); // the quick brown fox jumps over";
+    let line = |typist: &mut Typist, row: u16, from: usize| {
+        let text: Vec<u8> = (0..80).map(|at| TEXT[(at + from) % TEXT.len()]).collect();
+        typist.put(row, 0, &text);
+    };
+    // What the lines around hold: the same words, others, or nothing.
+    for around in 0..3 {
+        let mut lengths = std::collections::BTreeSet::new();
+        for key in *b" amquvEZ19[~" {
+            let begin = || {
+                let mut typist = Typist::new(80, 24);
+                for row in 0..24 {
+                    if around < 2 || row < 4 {
+                        line(&mut typist, row, usize::from(row) * 7 * around);
+                    }
+                }
+                typist.show(0..24, (5, 0), false);
+                typist
+            };
+            // In the last column, then the next key on the row below, which goes on with text.
+            let mut typist = begin();
+            typist.put(5, 79, &[key]);
+            lengths.insert((0, typist.show([5], (5, 79), true)));
+            typist.put(6, 0, b"m");
+            lengths.insert((1, typist.show([5, 6], (6, 1), true)));
+            // With the row below it changed too, and once more.
+            let mut typist = begin();
+            typist.put(5, 9, &[key]);
+            line(&mut typist, 6, 3);
+            lengths.insert((2, typist.show([5, 6], (5, 10), true)));
+            typist.put(5, 10, b"m");
+            line(&mut typist, 6, 11);
+            lengths.insert((3, typist.show([5, 6], (5, 11), true)));
+            // Then return, and the screen scrolls away from under it.
+            for step in 4..7 {
+                typist.screen.scroll();
+                line(&mut typist, 23, step);
+                lengths.insert((step, typist.show(0..24, (6, 0), true)));
+            }
+        }
+        assert_eq!(lengths.len(), 7, "{around}: {lengths:?}");
+    }
+}

@@ -46,7 +46,8 @@ health. The one-line versions:
   generations and resizes; a snapshot is datagram 0 of its generation. A retrained model
   regenerates the browser calibration fixtures and test grids (`packages/display-fixture`). In a
   frame that may echo a key (`MzPeerState::may_echo`) the cells up to the cursor, and the row
-  above, are coded flat: no context may price or count them, and "as it was" is never said of a cell
+  above, are coded flat and kept with a mark: no context may price or count them, no cell of another
+  such frame may be predicted from them (`Sight::Hidden`), and "as it was" is never said of a cell
   the cursor has been back to (`MzSender::since`). Its form follows from its cells' number and place:
   never let its length choose.
 - A display header is told against the header of a datagram the browser acknowledged as received

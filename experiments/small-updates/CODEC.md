@@ -2,7 +2,7 @@
 
 **Screen for screen it takes 0.13 to 0.50 times Mosh's bytes on all 30 recordings, parity left out, and at most 0.59 times with parity (the old coder: up to 0.79 and 1.03). The compressed payload falls by 30% on the measuring set and 42% held out (geometric means), every byte down by 23% and 29%. No screen of any recording takes the browser more than 4.0 ms, decoding and learning together, and an animation that changes every colour of a 200x60 screen 60 times a second is shown as completely as before. It is not free: text takes 3 to 7 times the old coder's time. On a path faster than 2 to 4 Mbit/s that time is more than the bytes save: about 0.5 ms per btop update and 1.2 ms per full text screen, both ends together. A program that sets out to defeat the bounds can make it take 35 ms per screen, where the old coder took 2.**
 
-All of this is a replay in a simulator, a benchmark of the codec alone, and the app's terminal worker in Chromium fed what the simulator's daemon sent; none of it is a live session. "Before" is the coder this one replaces, at `d70987d1`. "All mixed" is this coder at `ed8fd9e5`, when every colour was told by mixed decisions. 60 Hz, 74 ms, no loss and 1 ms turns unless it says otherwise.
+All of this is a replay in a simulator, a benchmark of the codec alone, and the app's terminal worker in Chromium fed what the simulator's daemon sent; none of it is a live session. "Before" is the coder this one replaces, at `d70987d1`. "All mixed" is this coder at `ed8fd9e5`, when every colour was told by mixed decisions. The bytes are those of the coder that keeps what may have been typed apart ("What a length tells"); the times are of `f8ea03ca`, just before that, and what it changed is said under them. 60 Hz, 74 ms, no loss and 1 ms turns unless it says otherwise.
 
 ## The ceiling, before building
 
@@ -58,13 +58,13 @@ The same screens, 300 ms apart, so neither side skips one (`harness/apart.py`), 
 | heavy-btop-200x60 | 466 | 290 | 149 | 0.62 | 0.32 | 0.39 |
 | heavy-flood-120x40 | 1,320 | 937 | 655 | 0.71 | 0.50 | 0.56 |
 | heavy-flood-200x60 | 1,872 | 1,483 | 938 | 0.79 | 0.50 | 0.59 |
-| heavy-gitlog-120x40 | 370 | 229 | 115 | 0.62 | 0.31 | 0.31 |
-| heavy-gitlog-200x60 | 458 | 353 | 146 | 0.77 | 0.32 | 0.32 |
+| heavy-gitlog-120x40 | 370 | 229 | 114 | 0.62 | 0.31 | 0.31 |
+| heavy-gitlog-200x60 | 458 | 353 | 143 | 0.77 | 0.31 | 0.31 |
 | heavy-gradient-120x40 | 9,566 | 4,911 | 1,291 | 0.51 | 0.13 | 0.20 |
 | heavy-gradient-200x60 | 16,294 | 11,247 | 2,898 | 0.69 | 0.18 | 0.21 |
 | idle-prompt-120x40 | 111 | 50 | 44 | 0.45 | 0.40 | 0.40 |
 | idle-prompt-200x60 | 111 | 50 | 44 | 0.45 | 0.40 | 0.40 |
-| nvim-insert-120x40 | 137 | 70 | 57 | 0.51 | 0.41 | 0.41 |
+| nvim-insert-120x40 | 137 | 70 | 56 | 0.51 | 0.41 | 0.41 |
 | nvim-insert-200x60 | 125 | 60 | 54 | 0.48 | 0.43 | 0.43 |
 | password-120x40 | 81 | 27 | 27 | 0.34 | 0.33 | 0.33 |
 | password-200x60 | 80 | 26 | 26 | 0.33 | 0.32 | 0.32 |
@@ -83,40 +83,42 @@ Every byte down at the recording's own pace. Here Mosh sends fewer screens of a 
 
 | recording | Mosh, all | before, all | after, all | after/before | before, display payload | after | after/Mosh |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| bash-typing-120x40 | 55,511 | 18,962 | 18,794 | 0.99 | 3,548 | 3,281 | 0.34 |
-| bash-typing-200x60 | 55,063 | 18,153 | 18,466 | 1.02 | 2,936 | 3,137 | 0.34 |
-| cyrillic-120x40 | 42,452 | 13,284 | 13,627 | 1.03 | 1,831 | 2,083 | 0.32 |
-| cyrillic-200x60 | 42,166 | 13,337 | 13,725 | 1.03 | 1,767 | 2,063 | 0.33 |
-| fast-typist-120x40 | 62,193 | 23,000 | 22,266 | 0.97 | 4,106 | 3,218 | 0.36 |
+| bash-typing-120x40 | 55,511 | 18,962 | 18,789 | 0.99 | 3,548 | 3,276 | 0.34 |
+| bash-typing-200x60 | 55,063 | 18,153 | 18,497 | 1.02 | 2,936 | 3,168 | 0.34 |
+| cyrillic-120x40 | 42,452 | 13,284 | 13,628 | 1.03 | 1,831 | 2,084 | 0.32 |
+| cyrillic-200x60 | 42,166 | 13,337 | 13,726 | 1.03 | 1,767 | 2,064 | 0.33 |
+| fast-typist-120x40 | 62,193 | 23,000 | 22,264 | 0.97 | 4,106 | 3,216 | 0.36 |
 | fast-typist-200x60 | 60,790 | 21,649 | 21,034 | 0.97 | 3,846 | 3,082 | 0.35 |
-| heavy-bat-120x40 | 3,673 | 6,942 | 3,515 | 0.51 | 6,197 | 2,838 | 0.96 |
-| heavy-bat-200x60 | 5,239 | 17,153 | 4,089 | 0.24 | 11,875 | 3,354 | 0.78 |
+| heavy-bat-120x40 | 3,673 | 6,942 | 3,514 | 0.51 | 6,197 | 2,837 | 0.96 |
+| heavy-bat-200x60 | 5,239 | 17,153 | 4,091 | 0.24 | 11,875 | 3,356 | 0.78 |
 | heavy-btop-120x40 | 9,218 | 8,649 | 5,124 | 0.59 | 4,870 | 2,159 | 0.56 |
 | heavy-btop-200x60 | 9,791 | 9,251 | 6,071 | 0.66 | 5,180 | 2,200 | 0.62 |
-| heavy-flood-120x40 | 5,882 | 17,945 | 14,519 | 0.81 | 16,844 | 12,838 | 2.47 |
-| heavy-flood-200x60 | 8,404 | 44,765 | 27,993 | 0.63 | 27,688 | 19,274 | 3.33 |
-| heavy-gitlog-120x40 | 21,163 | 15,238 | 10,273 | 0.67 | 11,088 | 6,278 | 0.49 |
-| heavy-gitlog-200x60 | 25,052 | 22,120 | 12,909 | 0.58 | 17,619 | 8,525 | 0.52 |
+| heavy-flood-120x40 | 5,882 | 17,945 | 14,522 | 0.81 | 16,844 | 12,841 | 2.47 |
+| heavy-flood-200x60 | 8,404 | 44,765 | 28,003 | 0.63 | 27,688 | 19,282 | 3.33 |
+| heavy-gitlog-120x40 | 21,163 | 15,238 | 10,305 | 0.68 | 11,088 | 6,310 | 0.49 |
+| heavy-gitlog-200x60 | 25,052 | 22,120 | 12,765 | 0.58 | 17,619 | 8,381 | 0.51 |
 | heavy-gradient-120x40 | 554,232 | 186,491 | 60,944 | 0.33 | 145,352 | 37,278 | 0.11 |
 | heavy-gradient-200x60 | 1,336,690 | 452,447 | 111,320 | 0.25 | 343,332 | 87,320 | 0.08 |
 | idle-prompt-120x40 | 2,026 | 3,110 | 3,146 | 1.01 | 82 | 119 | 1.55 |
 | idle-prompt-200x60 | 2,050 | 3,064 | 3,100 | 1.01 | 82 | 119 | 1.51 |
-| nvim-insert-120x40 | 48,421 | 18,499 | 16,882 | 0.91 | 4,819 | 3,516 | 0.35 |
-| nvim-insert-200x60 | 47,129 | 19,227 | 16,933 | 0.88 | 4,603 | 3,324 | 0.36 |
-| password-120x40 | 9,408 | 3,614 | 3,717 | 1.03 | 311 | 400 | 0.40 |
-| password-200x60 | 9,423 | 3,556 | 3,667 | 1.03 | 302 | 399 | 0.39 |
+| nvim-insert-120x40 | 48,421 | 18,499 | 16,915 | 0.91 | 4,819 | 3,548 | 0.35 |
+| nvim-insert-200x60 | 47,129 | 19,227 | 16,957 | 0.88 | 4,603 | 3,344 | 0.36 |
+| password-120x40 | 9,408 | 3,614 | 3,716 | 1.03 | 311 | 399 | 0.39 |
+| password-200x60 | 9,423 | 3,556 | 3,666 | 1.03 | 302 | 398 | 0.39 |
 | spinner-120x40 | 36,862 | 10,633 | 10,644 | 1.00 | 2,394 | 2,287 | 0.29 |
 | spinner-200x60 | 36,922 | 10,633 | 10,645 | 1.00 | 2,394 | 2,288 | 0.29 |
 | status-clock-120x40 | 12,484 | 5,408 | 5,198 | 0.96 | 1,092 | 853 | 0.42 |
 | status-clock-200x60 | 12,534 | 5,602 | 5,343 | 0.95 | 1,209 | 926 | 0.43 |
-| tui-input-120x40 | 38,759 | 15,240 | 13,824 | 0.91 | 2,524 | 1,459 | 0.36 |
-| tui-input-200x60 | 38,459 | 15,181 | 13,730 | 0.90 | 2,540 | 1,437 | 0.36 |
+| tui-input-120x40 | 38,759 | 15,240 | 13,818 | 0.91 | 2,524 | 1,453 | 0.36 |
+| tui-input-200x60 | 38,459 | 15,181 | 13,731 | 0.90 | 2,540 | 1,438 | 0.36 |
 | vim-motions-120x40 | 19,962 | 8,674 | 7,461 | 0.86 | 2,202 | 1,360 | 0.37 |
 | vim-motions-200x60 | 20,838 | 9,379 | 8,251 | 0.88 | 2,736 | 1,652 | 0.40 |
 
 Other paths, payload and every byte down against before, geometric means: 20 ms 0.73 and 0.79, 200 ms 0.70 and 0.79, 3% loss 0.68 and 0.77 (one seed). Held out at 74 ms: 0.58 and 0.71. Early in a session, every recording cut to its first seconds, 74 ms: 2 seconds 0.75 and 0.75 measuring, 0.76 and 0.80 held out; 5 seconds 0.75 and 0.77, 0.72 and 0.79. There the payload is larger than before in 8 of 30 and 3 of 20 recordings at 2 seconds. Upstream bytes are the same within 0.4% (geometric means).
 
-Against `ed8fd9e5` on the measuring set, at 74 ms: payload +0.5% and every byte +1.0% (geometric means). The flood falls by 4 and 13% and btop at 200x60 by 9%; `bat` and the git log rise by 2 to 3%. The gradient's payload rises by 19% at 120x40 and 12% at 200x60. At 120x40 all its bytes rise from 37,368 to 60,944, most of it parity: 3,664 to 20,383 bytes, because frames that fitted one datagram now take two, and those are protected.
+Against `f8ea03ca`, which let cells told flat predict others: payload and every byte the same within 0.1% on the measuring set at every path (geometric means), payload 0.2% smaller held out. The largest rises are 1.0% of payload (bash at 200x60 and nvim at 120x40, 31 and 33 bytes); the git log at 200x60 falls by 1.7%.
+
+`f8ea03ca` against `ed8fd9e5` on the measuring set, at 74 ms: payload +0.5% and every byte +1.0% (geometric means). The flood falls by 4 and 13% and btop at 200x60 by 9%; `bat` and the git log rise by 2 to 3%. The gradient's payload rises by 19% at 120x40 and 12% at 200x60. At 120x40 all its bytes rise from 37,368 to 60,944, most of it parity: 3,664 to 20,383 bytes, because frames that fitted one datagram now take two, and those are protected.
 
 No run diverged, refused a frame, asked for a resync or left an update unshown, in 120 runs on the measuring set, 22 held out and 100 early ones. Mean and percentile delays are the same within 1 ms. The simulator does not count codec time in them.
 
@@ -135,6 +137,8 @@ Codec alone, one core at 2.6 GHz, WASM in Node 22 with SIMD, best of 5 to 7 roun
 The worst typed rows are those that first name a style or follow a large screen that is learnt then.
 
 A screen can take several datagrams. All of one, decoded and learnt in WASM, median / worst in milliseconds, the slowest recordings: flood 200x60 2.4 / 4.0, gradient 200x60 1.2 / 2.8, flood 120x40 1.6 / 2.1, git log 200x60 0.6 / 1.9, gradient 120x40 0.6 / 1.5, btop 200x60 0.2 / 1.5. A quarter of a 60 Hz frame is 4.2. The daemon's encoding and learning in WASM takes as long within 5%, and natively about a quarter less.
+
+Keeping what may have been typed apart, against `f8ea03ca` on the same machine in turns, 200x60, decode in WASM: a typed row has the same median (6.4 us, 6.8 before) but the typing recordings take up to 7% more in all, the flood, btop, `bat`, the gradient and the editors within 2%, scrolling logs +9% and learning them +19%, the spinner +9% and +33% (each a few microseconds a frame). The slowest screen of any recording is the same flood, 2.73 ms against 2.76; the machine took about a third less time for everything that day than in the figures above.
 
 **When it pays.** Mean extra time of both ends (native encode and learn, WASM decode) against the bytes saved:
 
@@ -176,12 +180,12 @@ Every one of 12,000 cells random, every frame, 200x60, one row per datagram, WAS
 
 The last is made to stay just under the bound: a predictable cell pays back three that were not, so the coder keeps mixing. It is the worst found, not a proven maximum. At 2 of 9 the decode is 8.8 ms, at 2 of 12 4.3. The bytes shrink as the time grows, so such a program costs its own screen its frame rate, at 29 frames a second, and the daemon one core.
 
-Damaged payloads: 151,000 of them, bits flipped, cut or random, gave no panic; the slowest took 6.4 ms to refuse.
+Keeping typed cells apart adds 2 to 10% to these times. Damaged payloads: 872,000 of them, bits flipped, cut or random, and with typed rows and scrolls among them, gave no panic.
 
 ## Size and memory
 
 - What training left: 77,219 -> 55,198 bytes of tables.
-- The browser's terminal module, from the release build: 686,944 -> 788,923 bytes, gzipped 301,666 -> 350,216. (`ed8fd9e5`: 763,086 and 338,494.)
+- The browser's terminal module, from the release build: 686,944 -> 795,750 bytes, gzipped 301,666 -> 353,245. (`ed8fd9e5`: 763,086 and 338,494; `f8ea03ca`: 788,923 and 350,216.)
 - Memory of both ends of one session together, the most allocated at once: typing 1.0 -> 3.4 MB, btop 0.9 -> 3.5, gradient 1.9 -> 6.9, the random screens 0.9 to 1.0 -> 4.7 to 5.3. The random screens take no more than others because what is kept is bounded: at the browser 1 MiB of model, 2 MiB of steps to take back and 8 MiB of rows not yet judged.
 
 ## What a length tells
@@ -193,21 +197,31 @@ These hold, without loss unless said, and compare every datagram's length and in
 - `a_key_beside_a_drawn_cursor_does_not_tell_itself`: as long to the byte for every printable key, in a program that draws its own cursor, when each key comes after the one before was acknowledged.
 - `an_erasure_is_coded_alike_whatever_it_erased`, in the codec: the payload that erases a key is the same bytes for every letter. `an_erasure_does_not_tell_what_it_erased` compares the datagrams of whole lines.
 
-What still shows: in a program that draws its own cursor, a key that comes before the last one was acknowledged, or whose echo goes out with another changed row. Those rows are coded by what the session has shown. For the first, the lengths of the keys fell in 5 to 8 classes, up to 3 bytes apart (5 to 9 classes, up to 4 apart, with the old coder). Two keys that reach the screen as one state, the first moving the cursor back, are not covered either. Nor are these two, in any program, because cells told flat enter the kept row and later predict cells that are not told flat. A security review compared the payloads of all 95 printable keys:
+What still shows: in a program that draws its own cursor, a key that comes before the last one was acknowledged, or whose echo goes out with another changed row. Those rows are coded by what the session has shown. For the first, the lengths of the keys fell in 5 to 8 classes, up to 3 bytes apart (5 to 9 classes, up to 4 apart, with the old coder). Two keys that reach the screen as one state, the first moving the cursor back, are not covered either.
 
-- The echo after a key in the last column, when text after the cursor on the new row resembles the row above: its length varied with the key before in 5 of 25 mixes of history and text (12 of 25 at `ed8fd9e5`). In one, the character that had stood there gave 13 bytes and the others 14 to 17.
-- An echo sent with the row below it changed too: lengths varied in 13 of 125 steps, as at `ed8fd9e5`, by 1 to 2 bytes, mostly a space against letters.
+A security review found that cells told flat predicted later cells that were not. The payloads of all 95 printable keys were then compared, over histories and texts of several kinds. In the situations it had recorded, the echo after a key in the last column and an echo sent with the row below it changed, 18 cases varied at `f8ea03ca`. Now none does. `a_key_does_not_show_in_what_is_told_with_it_or_after_it` holds a shorter form of that. A wider audit:
 
-The old coder was not put through these. An echo alone on its row did not vary in any mix, erased and typed again included. By reading only: in a possible echo of more than 2,048 items nothing predicted, the colour of an erased cell, not its character, can still be used.
+| what the frame after the key shows | cases that varied at `f8ea03ca` | now |
+|---|--:|--:|
+| the echo alone | 0 | 0 |
+| the echo of the next key, on a new row | 0 | 0 |
+| the echo, and the row below changed | 4 | 0 |
+| the screen scrolled by one row | 32 | 0 |
+| the screen scrolled by three rows | 27 | 0 |
+| an editor's line inserted above | 28 | 4 |
+| the same, and a status row changed | 39 | 5 |
+
+The nine that are left are one situation: a line inserted above typed text that has only blank rows around it, so nothing says which row the text came from. The length varies by 1 to 3 bytes there.
 
 A frame that is no echo is coded by everything the session has shown, more closely than before, so its length says more about whether its text was seen before.
 
 ## What got worse
 
+- Keeping typed cells apart: 9% more decode time and 19% more learning on scrolling logs, 6,827 bytes more module (3,029 gzipped), and up to 1% more payload in single recordings.
 - Processor time on text, and memory, above. Scrolling code takes the browser's worker 3.4 to 4.4 ms a frame instead of 1.4 to 1.7.
 - The worst a program can do: 35 ms a screen at the browser instead of 8.
-- Short sessions of plain typing send up to 3.1% more in all: password at 74 ms +2.9 and +3.1%, Cyrillic +2.6 and +2.9%, bash at 200x60 +1.7%, the idle prompt +1.2%, at most 388 bytes. The payload grew by 40 to 300 bytes there and the headers by up to 112; how much of it is the flat coding of possible echoes was not taken apart.
-- Held out, lynx at 200x60 sends 3,697 bytes instead of 3,208, and micro at 120x40 13% more payload but fewer bytes in all.
+- Short sessions of plain typing send up to 3.1% more in all: password at 74 ms +2.9 and +3.1%, Cyrillic +2.6 and +2.9%, bash at 200x60 +1.9%, the idle prompt +1.2%, at most 389 bytes. The payload grew by 40 to 300 bytes there and the headers by up to 112; how much of it is the flat coding of possible echoes was not taken apart.
+- Held out, lynx at 200x60 sends 3,663 bytes instead of 3,208, and micro at 120x40 12% more payload but fewer bytes in all.
 - The gradient at 120x40 costs 0.20 of Mosh with parity where `ed8fd9e5` took 0.16.
 - The header model was retrained too. It saves 0.7% held out and costs up to 2% on the measured typing recordings. The measuring set was not used to choose.
 
@@ -217,4 +231,4 @@ No live session, graphics card, phone or other browser engine has run this. `tes
 
 ## Repeating it
 
-Tables: `mz_train_model` on `training/` and six recordings of btop and htop that are not here, so the exact model cannot be made again from this repository alone. The header's: `small_updates_train_link` on the same. Runs are in `results/codec/`.
+Tables: `mz_train_model` on `training/` and six recordings of btop and htop that are not here, so the exact model cannot be made again from this repository alone. They were trained at `f8ea03ca` and not again for the change after it. The header's: `small_updates_train_link` on the same. Runs are in `results/codec/`.

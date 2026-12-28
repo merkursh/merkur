@@ -182,7 +182,8 @@ export const DISPLAY_COMPRESSED_PAYLOAD_OFFSET = DISPLAY_ROWS_OFFSET;
 /// Version 41 replaces the MZ coder: both ends teach one model with the same acknowledged
 /// datagrams, and a compressed frame no longer says how long its rows are.
 /// Version 42 tells cells that each bring a colour from small tables, in a fixed number of steps.
-export const DISPLAY_PROTOCOL_VERSION = 42;
+/// Version 43 keeps what may have been typed from predicting anything else in a possible echo.
+export const DISPLAY_PROTOCOL_VERSION = 43;
 export const DISPLAY_FEC_HEADER_BYTES = 16;
 /**
  * Bytes of the length stripe at the head of every recovery shard: the frames
