@@ -1,0 +1,99 @@
+rtt 10 mbit 0 loss 0 outage 0 jitter 0 n 96
+  unpaced          frame mean   17.6 p95   27 p99   28 max   28 | screen mean   33.9 p99   44 max   44 | later   0 sooner   0 | bytes    9064
+  base             frame mean   17.8 p95   27 p99   28 max   28 | screen mean   34.1 p99   44 max   44 | later   1 sooner   0 | bytes    3053
+  aim0             frame mean   13.6 p95   21 p99   22 max   22 | screen mean   29.9 p99   38 max   38 | later   0 sooner  23 | bytes    2903
+  aim45            frame mean   19.9 p95   30 p99   31 max   31 | screen mean   25.1 p99   37 max   37 | later  13 sooner   0 | bytes    2888
+  aim-spare        frame mean   13.6 p95   21 p99   22 max   22 | screen mean   30.3 p99   38 max   38 | later   0 sooner  23 | bytes    3021
+  aim-spare-nofec  frame mean   13.6 p95   21 p99   22 max   22 | screen mean   30.3 p99   38 max   38 | later   0 sooner  23 | bytes    3021
+  g2               frame mean   13.6 p95   21 p99   22 max   22 | screen mean   30.3 p99   38 max   38 | later   0 sooner  23 | bytes    3021
+  g3gate           frame mean   13.6 p95   21 p99   22 max   22 | screen mean   29.9 p99   38 max   38 | later   0 sooner  23 | bytes    2903
+rtt 74 mbit 0 loss 0 outage 0 jitter 0 n 96
+  unpaced          frame mean   57.9 p95  115 p99  119 max  119 | screen mean   68.3 p99  119 max  119 | later   0 sooner   0 | bytes   21691
+  base             frame mean   48.7 p95   59 p99   62 max   62 | screen mean   58.0 p99   68 max   68 | later   4 sooner  16 | bytes    3718
+  aim0             frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    4009
+  aim45            frame mean   51.8 p95   62 p99   63 max   63 | screen mean   57.0 p99   68 max   68 | later  19 sooner  16 | bytes    4051
+  aim-spare        frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    4544
+  aim-spare-nofec  frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    4539
+  g2               frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    5111
+  g3gate           frame mean   45.5 p95   53 p99   54 max   54 | screen mean   61.9 p99   70 max   70 | later   0 sooner  24 | bytes    4009
+rtt 200 mbit 0 loss 0 outage 0 jitter 0 n 96
+  unpaced          frame mean  108.4 p95  116 p99  116 max  116 | screen mean  124.0 p99  132 max  132 | later   0 sooner   0 | bytes   27014
+  base             frame mean  116.4 p95  129 p99  131 max  131 | screen mean  127.1 p99  139 max  139 | later  46 sooner   0 | bytes    6911
+  aim0             frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    6874
+  aim45            frame mean  114.6 p95  125 p99  126 max  126 | screen mean  119.9 p99  132 max  132 | later  36 sooner   0 | bytes    6885
+  aim-spare        frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    7492
+  aim-spare-nofec  frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    7487
+  g2               frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    8052
+  g3gate           frame mean  108.7 p95  116 p99  117 max  117 | screen mean  125.1 p99  134 max  134 | later   2 sooner   0 | bytes    6875
+rtt 74 mbit 2 loss 0 outage 0 jitter 0 n 96
+  unpaced          frame mean   90.9 p95  161 p99  165 max  165 | screen mean  105.3 p99  179 max  179 | later   0 sooner   0 | bytes   21776
+  base             frame mean   50.2 p95   60 p99   62 max   62 | screen mean   63.6 p99   79 max   79 | later   0 sooner  64 | bytes    3833
+  aim0             frame mean   50.6 p95   60 p99   62 max   62 | screen mean   66.7 p99   79 max   79 | later   0 sooner  64 | bytes    4044
+  aim45            frame mean   55.8 p95   68 p99   71 max   71 | screen mean   61.7 p99   71 max   71 | later   0 sooner  60 | bytes    4048
+  aim-spare        frame mean   50.6 p95   60 p99   62 max   62 | screen mean   66.7 p99   79 max   79 | later   0 sooner  64 | bytes    4453
+  aim-spare-nofec  frame mean   50.6 p95   60 p99   62 max   62 | screen mean   66.7 p99   79 max   79 | later   0 sooner  64 | bytes    4439
+  g2               frame mean   50.9 p95   61 p99   65 max   65 | screen mean   66.6 p99   79 max   79 | later   0 sooner  64 | bytes    5006
+  g3gate           frame mean   50.6 p95   60 p99   62 max   62 | screen mean   66.7 p99   79 max   79 | later   0 sooner  64 | bytes    4040
+rtt 74 mbit 0 loss 0 outage 0 jitter 6 n 96
+  unpaced          frame mean   50.4 p95   60 p99   62 max   62 | screen mean   63.9 p99   79 max   79 | later   0 sooner   0 | bytes   21939
+  base             frame mean   50.8 p95   77 p99   79 max   79 | screen mean   62.9 p99   93 max   93 | later   6 sooner   4 | bytes    4000
+  aim0             frame mean   50.8 p95   67 p99   70 max   70 | screen mean   65.0 p99   77 max   77 | later   9 sooner   7 | bytes    4122
+  aim45            frame mean   54.7 p95   66 p99   69 max   69 | screen mean   60.8 p99   76 max   76 | later  25 sooner   0 | bytes    4124
+  aim-spare        frame mean   50.9 p95   67 p99   70 max   70 | screen mean   65.2 p99   77 max   77 | later   9 sooner   6 | bytes    4560
+  aim-spare-nofec  frame mean   50.9 p95   67 p99   70 max   70 | screen mean   65.2 p99   77 max   77 | later   9 sooner   6 | bytes    4556
+  g2               frame mean   51.1 p95   68 p99   70 max   70 | screen mean   65.2 p99   77 max   77 | later  10 sooner   6 | bytes    5118
+  g3gate           frame mean   50.8 p95   67 p99   70 max   70 | screen mean   65.0 p99   77 max   77 | later   9 sooner   7 | bytes    4117
+rtt 74 mbit 0 loss 1 outage 0 jitter 0 n 384
+  unpaced          frame mean   58.5 p95  116 p99  120 max  126 | screen mean   68.9 p99  121 max  142 | later   0 sooner   0 | bytes   27606
+  base             frame mean   49.5 p95   60 p99  114 max  134 | screen mean   58.9 p99  121 max  139 | later  20 sooner  64 | bytes    4113
+  aim0             frame mean   46.1 p95   53 p99   54 max  122 | screen mean   62.3 p99   71 max  122 | later   5 sooner 100 | bytes    4373
+  aim45            frame mean   52.8 p95   62 p99  121 max  125 | screen mean   58.2 p99  134 max  142 | later  77 sooner  64 | bytes    4437
+  aim-spare        frame mean   45.8 p95   53 p99   58 max   71 | screen mean   62.2 p99   75 max   87 | later   6 sooner 101 | bytes    5044
+  aim-spare-nofec  frame mean   45.8 p95   53 p99   58 max   71 | screen mean   62.2 p99   75 max   87 | later   6 sooner 101 | bytes    4504
+  g2               frame mean   45.9 p95   53 p99   62 max   69 | screen mean   62.3 p99   79 max   86 | later   7 sooner  99 | bytes    5073
+  g3gate           frame mean   46.2 p95   53 p99   60 max  122 | screen mean   62.4 p99   76 max  122 | later   6 sooner  99 | bytes    4110
+rtt 74 mbit 0 loss 3 outage 0 jitter 0 n 384
+  unpaced          frame mean   59.2 p95  116 p99  120 max  126 | screen mean   69.7 p99  134 max  159 | later   0 sooner   0 | bytes   30448
+  base             frame mean   51.1 p95   61 p99  128 max  134 | screen mean   60.5 p99  134 max  159 | later  22 sooner  60 | bytes    4710
+  aim0             frame mean   47.2 p95   54 p99  118 max  126 | screen mean   63.5 p99  134 max  159 | later   5 sooner  99 | bytes    5014
+  aim45            frame mean   54.3 p95   63 p99  121 max  126 | screen mean   59.8 p99  140 max  159 | later  76 sooner  59 | bytes    5077
+  aim-spare        frame mean   45.9 p95   53 p99   57 max   71 | screen mean   62.3 p99   78 max   87 | later   7 sooner 106 | bytes    5779
+  aim-spare-nofec  frame mean   46.0 p95   53 p99   67 max   71 | screen mean   62.5 p99   84 max   87 | later   8 sooner 104 | bytes    4414
+  g2               frame mean   46.1 p95   54 p99   64 max   68 | screen mean   62.5 p99   81 max   84 | later   9 sooner 104 | bytes    4981
+  g3gate           frame mean   47.3 p95   54 p99  118 max  126 | screen mean   63.6 p99  134 max  159 | later   6 sooner  98 | bytes    4246
+rtt 74 mbit 0 loss 10 outage 0 jitter 0 n 384
+  unpaced          frame mean   60.2 p95  118 p99  126 max  198 | screen mean   70.5 p99  147 max  231 | later   0 sooner   0 | bytes   29051
+  base             frame mean   53.1 p95  117 p99  133 max  198 | screen mean   62.6 p99  147 max  231 | later  25 sooner  56 | bytes    5221
+  aim0             frame mean   49.6 p95   54 p99  133 max  198 | screen mean   65.5 p99  147 max  231 | later  11 sooner  94 | bytes    5583
+  aim45            frame mean   55.6 p95  112 p99  126 max  198 | screen mean   61.5 p99  147 max  231 | later  74 sooner  54 | bytes    5625
+  aim-spare        frame mean   46.4 p95   53 p99   64 max  152 | screen mean   63.1 p99   84 max  152 | later   8 sooner 108 | bytes    6438
+  aim-spare-nofec  frame mean   47.9 p95   61 p99  143 max  221 | screen mean   64.5 p99  143 max  237 | later  18 sooner 104 | bytes    4018
+  g2               frame mean   47.6 p95   62 p99  100 max  104 | screen mean   64.4 p99  115 max  121 | later  22 sooner 104 | bytes    4498
+  g3gate           frame mean   50.2 p95   95 p99  130 max  198 | screen mean   66.1 p99  147 max  231 | later  18 sooner  92 | bytes    4133
+rtt 74 mbit 0 loss 0 outage 10 jitter 0 n 384
+  unpaced          frame mean   58.8 p95  116 p99  120 max  183 | screen mean   69.4 p99  121 max  216 | later   0 sooner   0 | bytes   25020
+  base             frame mean   49.5 p95   60 p99  120 max  124 | screen mean   59.1 p99  120 max  154 | later  17 sooner  63 | bytes    4225
+  aim0             frame mean   46.5 p95   53 p99  120 max  124 | screen mean   62.8 p99  120 max  154 | later   5 sooner  96 | bytes    4389
+  aim45            frame mean   52.9 p95   62 p99  124 max  125 | screen mean   58.2 p99  140 max  154 | later  76 sooner  63 | bytes    4497
+  aim-spare        frame mean   46.0 p95   53 p99   54 max  120 | screen mean   62.3 p99   71 max  120 | later   4 sooner  99 | bytes    4992
+  aim-spare-nofec  frame mean   46.0 p95   53 p99   54 max  120 | screen mean   62.3 p99   71 max  120 | later   4 sooner  99 | bytes    4457
+  g2               frame mean   45.9 p95   53 p99   54 max   70 | screen mean   62.2 p99   71 max   87 | later   4 sooner 100 | bytes    5012
+  g3gate           frame mean   46.5 p95   53 p99  120 max  124 | screen mean   62.8 p99  120 max  154 | later   5 sooner  96 | bytes    4074
+rtt 74 mbit 0 loss 0 outage 30 jitter 0 n 384
+  unpaced          frame mean   60.2 p95  118 p99  129 max  183 | screen mean   71.0 p99  155 max  216 | later   0 sooner   0 | bytes   25629
+  base             frame mean   51.0 p95   61 p99  124 max  129 | screen mean   60.7 p99  146 max  155 | later  19 sooner  60 | bytes    4482
+  aim0             frame mean   48.2 p95   54 p99  124 max  129 | screen mean   64.3 p99  132 max  155 | later   7 sooner  91 | bytes    4814
+  aim45            frame mean   54.3 p95   63 p99  125 max  129 | screen mean   59.9 p99  146 max  155 | later  78 sooner  61 | bytes    4848
+  aim-spare        frame mean   47.5 p95   54 p99  132 max  140 | screen mean   63.6 p99  140 max  165 | later   8 sooner  96 | bytes    5526
+  aim-spare-nofec  frame mean   47.5 p95   54 p99  132 max  140 | screen mean   63.6 p99  140 max  165 | later   8 sooner  96 | bytes    4353
+  g2               frame mean   46.6 p95   54 p99   88 max   98 | screen mean   62.8 p99  107 max  132 | later   4 sooner 103 | bytes    4851
+  g3gate           frame mean   47.8 p95   54 p99  122 max  129 | screen mean   64.0 p99  132 max  155 | later   7 sooner  93 | bytes    4140
+rtt 74 mbit 0 loss 3 outage 10 jitter 6 n 384
+  unpaced          frame mean   52.5 p95   62 p99  128 max  209 | screen mean   66.3 p99  154 max  209 | later   0 sooner   0 | bytes   30297
+  base             frame mean   53.3 p95   63 p99  134 max  140 | screen mean   64.6 p99  154 max  161 | later  32 sooner   8 | bytes    5126
+  aim0             frame mean   53.2 p95   69 p99  128 max  139 | screen mean   67.4 p99  156 max  161 | later  59 sooner  32 | bytes    5264
+  aim45            frame mean   57.7 p95   68 p99  128 max  142 | screen mean   64.2 p99  142 max  161 | later 126 sooner   8 | bytes    5344
+  aim-spare        frame mean   51.1 p95   66 p99   72 max   89 | screen mean   65.6 p99   87 max   95 | later  52 sooner  41 | bytes    5902
+  aim-spare-nofec  frame mean   51.4 p95   67 p99   73 max   89 | screen mean   65.8 p99   89 max   95 | later  56 sooner  39 | bytes    4353
+  g2               frame mean   51.3 p95   66 p99   74 max  103 | screen mean   66.1 p99   87 max  119 | later  54 sooner  40 | bytes    4839
+  g3gate           frame mean   52.9 p95   69 p99  128 max  139 | screen mean   67.3 p99  154 max  161 | later  61 sooner  35 | bytes    4278
