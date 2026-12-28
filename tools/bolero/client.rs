@@ -86,7 +86,7 @@ impl LivenessLink for Link {
         self.open
     }
 
-    fn send_ping(&mut self, token: u64) -> bool {
+    fn send_ping(&mut self, _now_ms: u64, token: u64, _reliable: bool) -> bool {
         if !self.accepts {
             return false;
         }
