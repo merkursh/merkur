@@ -14,7 +14,14 @@ test('native reliable writer credit leaves authenticated datagram input and ACKs
   const fixture = await createClientSessionFixture();
   const held: SessionFixtureAction[] = [];
   try {
+    // The path loses the first key's datagram; from then on input takes the stream too.
     expect(fixture.input(1, Uint8Array.of(0, 97))).toBe(true);
+    const lost = fixture.pollIo();
+    if (lost === null) throw new Error('the first key left no datagram');
+    expect(lost.kind).toBe(7);
+    fixture.session.input_datagram_sent(fixture.now(), lost.conn, lost.topSequence);
+    expect(fixture.pollIo()).toBeNull();
+    await fixture.step(undefined, fixture.now());
     for (;;) {
       const action = fixture.pollIo();
       if (action === null) break;
@@ -27,8 +34,8 @@ test('native reliable writer credit leaves authenticated datagram input and ACKs
         await fixture.transmit(action);
       }
     }
-    // The key's display frame answers it, so no ping goes with it.
-    expect(held.map((action) => action.channel)).toEqual([1]);
+    // The key's second copy, and the ping that asks about an answer overdue.
+    expect(held.map((action) => action.channel)).toEqual([1, 2]);
     for (let sequence = 2; sequence <= 128; sequence++) {
       expect(fixture.input(sequence, Uint8Array.of(0, 97))).toBe(true);
       await fixture.settle();
@@ -38,10 +45,7 @@ test('native reliable writer credit leaves authenticated datagram input and ACKs
     expect(fixture.applied.length).toBe(128);
     expect(fixture.session.has_reliable_capacity(1)).toBe(false);
     // Each held native write completes once; only the current owed control/suffix follows.
-    for (const action of held) {
-      await fixture.transmit(action);
-      fixture.session.reliable_blocked(fixture.now(), action.conn, action.channel, false);
-    }
+    for (const action of held) await fixture.transmit(action);
     await fixture.settle();
     expect(fixture.applied.length).toBe(128);
     expect(fixture.session.has_reliable_capacity(1)).toBe(true);

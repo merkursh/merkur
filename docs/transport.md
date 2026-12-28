@@ -1364,7 +1364,8 @@ after the keys stop. It waits 1.5 × the input-ACK round trip (at least 40 ms) a
 there. Each run also goes on the reliable stream at once, in full from the first record that stream
 has not carried, from the session's first sign of loss: a display ACK that names a hole or a
 recovery, input that went unanswered, or a carrier that ended with input held. Before that the
-stream carries only what no datagram holds, a paste for one. (A key's own copy doubled what
+stream carries only what no datagram holds, a paste for one, and an answer that lets the datagram
+reach a record nothing has carried yet sends it at once. (A key's own copy doubled what
 typing sends and helps only when a lone key is lost; the first such key waits the timer.) Until
 input has timed a round trip the timer uses the pings', so a session's first key is not sent
 again before its answer could come. The round trip is sampled by Karn's algorithm: a sample is voided once its input is sent

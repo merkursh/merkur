@@ -39,7 +39,8 @@ describe('input send path benchmark', () => {
     expect(records).toHaveLength(3);
     for (const record of records) {
       expect(record.datagramsIssued).toBe(64);
-      expect(record.reliableRecords).toBe(64);
+      // Nothing was lost, so no key takes a second copy on the stream.
+      expect(record.reliableRecords).toBe(0);
       expect(record.scope).toContain(
         'authenticated delivery/ACK oracle outside allocation capture',
       );

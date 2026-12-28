@@ -54,6 +54,8 @@ pub(super) struct Outbox {
     mapping: InputMapping,
     /// Entries `[0, reliable_sent)` already rode the reliable stream.
     pub(super) reliable_sent: usize,
+    /// Entries `[0, carried)` have left at least once, by datagram or stream.
+    pub(super) carried: usize,
 }
 
 impl Outbox {
@@ -72,6 +74,7 @@ impl Outbox {
                 ..InputMapping::default()
             },
             reliable_sent: 0,
+            carried: 0,
         }
     }
 
@@ -98,6 +101,7 @@ impl Outbox {
         self.fence = None;
         self.bytes = 0;
         self.reliable_sent = 0;
+        self.carried = 0;
     }
 
     /// The session's newest geometry intent. An epoch's first intent precedes
@@ -210,6 +214,7 @@ impl Outbox {
             self.last_released_local = entry.local;
         }
         self.reliable_sent = self.reliable_sent.saturating_sub(released);
+        self.carried = self.carried.saturating_sub(released);
         self.retire_fence(i64::from(seq));
     }
 
@@ -231,6 +236,7 @@ impl Outbox {
             self.last_released_local = entry.local;
         }
         self.reliable_sent = self.reliable_sent.saturating_sub(released);
+        self.carried = 0;
         self.retire_fence(expected - 1);
         self.last_acked = next_expected - 1;
 

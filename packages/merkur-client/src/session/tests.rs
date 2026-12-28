@@ -2577,6 +2577,51 @@ fn reliable_backlog_is_split_into_valid_runs() {
     );
 }
 
+/// More keys are held than a datagram or one stream run names, and the answer to the first of
+/// them comes while that run is still being written.
+#[test]
+fn a_key_no_packet_carried_leaves_with_the_answer_that_makes_room_for_it() {
+    let (mut h, mut daemon) = ready();
+    drain(&mut h.session);
+    for seq in 1..=256 {
+        h.session
+            .send_input(NOW + 30, seq, build::press('a'), false);
+    }
+    let mut taken = 0;
+    while let Some(action) = h.session.poll_available_io_action() {
+        if let Action::SendReliable { conn, channel, .. } = action {
+            h.session
+                .set_reliable_blocked(NOW + 30, conn, channel, true);
+        }
+        for (_, base, records) in received_input(&mut daemon, &[action]) {
+            taken = taken.max(base as usize + records.len() - 1);
+        }
+    }
+    assert_eq!(taken, 255, "one run holds no more");
+    let ack = encode_proto_frame(MSG_TYPE_INPUT_ACK, &255u32.to_be_bytes());
+    let mut packet = vec![CHANNEL_CTRL];
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
+    packet.extend(daemon.seal_datagram(lane, &ack).unwrap());
+    h.session.handle(
+        NOW + 31,
+        Event::Datagram {
+            conn: h.interactive,
+            payload: &packet,
+        },
+        &mut h.entropy,
+    );
+    let sent: Vec<_> = std::iter::from_fn(|| h.session.poll_available_io_action()).collect();
+    assert_eq!(
+        received_input(&mut daemon, &sent),
+        vec![(true, 256, vec![build::press('a')])]
+    );
+    // It is out, so neither another answer nor the finished write sends it again.
+    h.session
+        .set_reliable_blocked(NOW + 32, h.interactive, CHANNEL_PTY, false);
+    let sent: Vec<_> = std::iter::from_fn(|| h.session.poll_available_io_action()).collect();
+    assert_eq!(received_input(&mut daemon, &sent), vec![]);
+}
+
 fn graphics_content_reply(
     daemon: &mut NoiseTransport,
     png: &[u8],
