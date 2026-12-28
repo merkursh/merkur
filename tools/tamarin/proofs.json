@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "cb8f3728d9dd3935b6b3a8ef40f4045198ba8567fc9fbd78f474fa4061a72ca4",
-        "basis": "The heartbeat's body, cadence and lanes changed. No theory models the heartbeat's content: its frames are sealed and counted by the record layer as before, and no key, nonce, counter or authentication rule moved."
+        "sha256": "e5e5f654338fce7e7846a68eda486ff2f454705371be968fc4cece3146623e78",
+        "basis": "The change moves only the time of a dial on pins the client already took from the renewal's answer. No message, key, signature, transcript or acceptance rule changes, and the theories model no time."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "28bda0922fd65eab1fda6ea7a222479dc7b9fa8d2d1fb85b32d17e5b877ed7ad",
-        "basis": "The heartbeat's body, cadence and lanes changed. No theory models the heartbeat's content: its frames are sealed and counted by the record layer as before, and no key, nonce, counter or authentication rule moved."
+        "sha256": "b2087d3b8d300231f66b28d094de6e23c457262034a14f1ace89ef56b76d117c",
+        "basis": "The change moves only the time of a dial on pins the client already took from the renewal's answer. No message, key, signature, transcript or acceptance rule changes, and the theories model no time."
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "2f5de706d61662efc96b5db6c1bbd97c60cb3e0c0e362e35b110a2745c342f3f",
-        "basis": "The heartbeat's body, cadence and lanes changed. No theory models the heartbeat's content: its frames are sealed and counted by the record layer as before, and no key, nonce, counter or authentication rule moved."
+        "sha256": "5f8fc502c16441179dd6840cde02b919a15620054786fa51b703b83ec2e0106b",
+        "basis": "The change moves only the time of a dial on pins the client already took from the renewal's answer. No message, key, signature, transcript or acceptance rule changes, and the theories model no time."
       }
     },
     "merkur_box_link.spthy": {

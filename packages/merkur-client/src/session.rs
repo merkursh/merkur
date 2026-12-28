@@ -4098,6 +4098,11 @@ impl Session {
                 .and_then(|capability| capability.edge_cert_hashes.clone()),
             self.issued.as_mut(),
         ) {
+            // The backoff spaces repeats of one dial. A dial that fails on pins the
+            // edge no longer serves is not repeated by one on the pins it does.
+            if issued.edge_cert_hashes != hashes && self.retry_at_ms.is_some() {
+                self.retry_at_ms = Some(now_ms);
+            }
             issued.edge_cert_hashes = hashes;
             self.edge_hint = Some(EdgeHint::of(issued));
         }

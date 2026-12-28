@@ -887,8 +887,9 @@ next one. The server hands the pair out with every issuance, every renewal answe
 (`edgeCertHashes`, for the edge the renewal names) and every daemon `registered` and `lease`
 message. A browser candidate dial that the edge does not take starts a renewal: the browser
 cannot tell a certificate it no longer pins from an unreachable edge, so it asks the server,
-which holds the registration, and the next candidate pins its answer. A daemon receives the
-newest pair within one 20 s lease.
+which holds the registration, and the next candidate pins its answer. An answer that changes the
+pins ends the retry's backoff, which spaces repeats of one dial. A daemon receives the newest pair
+within one 20 s lease.
 
 ### Daemon incarnations
 
