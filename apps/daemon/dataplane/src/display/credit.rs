@@ -22,8 +22,11 @@
 //! * an output run until the browser has seen it: output that starts after at
 //!   least one presentation period of silence, with no paced state of an
 //!   earlier run still unacknowledged, is free for at least one presented frame
-//!   and until the browser acknowledges one of its datagrams. Before that
-//!   acknowledgement no grant can reflect the run. Its opening, as many states
+//!   and until the browser acknowledges a datagram its grants can follow: one
+//!   sent with a grant banked, or one that says there is none. The run's first
+//!   state does not say so, because most runs are that one state, and a grant
+//!   posted for each would cost more than the state; the next one does. Before
+//!   that acknowledgement no grant can reflect the run. Its opening, as many states
 //!   as the browser's own grant window for the path holds, leaves as produced;
 //!   from there it sends one state a presentation period, because the browser
 //!   shows no more. A key starts the opening again, so an echo in several reads
@@ -93,7 +96,11 @@ pub(crate) enum DisplayAdmission {
 struct OutputRun {
     started_at_ms: f64,
     last_output_ms: f64,
-    /// First datagram sequence this peer was sent in the run.
+    /// A state followed the run's first, so the run may come to need grants. The first alone
+    /// says nothing of having none: most output is one state, and would pay for a grant each.
+    followed: bool,
+    /// First datagram sequence this peer was sent in the run that let the browser's grants
+    /// follow it: one with a grant banked, or one that said there is none.
     first_seq: Option<u32>,
     /// The browser has acknowledged a datagram at or past `first_seq`, so its
     /// grants can reflect the run.
@@ -137,6 +144,7 @@ pub(crate) fn opening_states(network_rtt_ms: f64, period_ms: f64) -> u32 {
 impl OutputRun {
     /// The run has shown the browser nothing yet.
     fn restart(&mut self) {
+        self.followed = false;
         self.first_seq = None;
         self.seen = false;
         self.sent = 0;
@@ -149,6 +157,12 @@ impl OutputRun {
     #[inline]
     fn window_is_open(&self, now_ms: f64, period_ms: f64) -> bool {
         now_ms - self.started_at_ms < period_ms || !self.seen
+    }
+
+    /// Whether a frame says that nothing is banked, which has the browser post a grant.
+    #[inline]
+    fn asks(&self) -> bool {
+        self.seen || self.followed || self.first_seq.is_some()
     }
 }
 
@@ -237,6 +251,7 @@ impl DisplayCredit {
             run: OutputRun {
                 started_at_ms: f64::NEG_INFINITY,
                 last_output_ms: f64::NEG_INFINITY,
+                followed: false,
                 first_seq: None,
                 seen: true,
                 paced_seq: None,
@@ -364,10 +379,11 @@ impl DisplayCredit {
     }
 
     /// Datagrams starting at `first_seq` are about to carry this peer's next
-    /// state; the first of a run is the one its acknowledgement is awaited on.
+    /// state; the run's window ends with the acknowledgement of the first that
+    /// lets the browser's grants follow it.
     #[inline]
     pub(crate) fn note_state_seq(&mut self, first_seq: u32) {
-        if self.run.first_seq.is_none() {
+        if self.run.first_seq.is_none() && (self.ledger.banked() || self.run.asks()) {
             self.run.first_seq = Some(first_seq);
         }
     }
@@ -506,7 +522,7 @@ impl DisplayCredit {
         ledger.consumed = ledger.consumed.wrapping_add(1);
         ledger.state_first_seq = first_seq;
         ledger.open_clipped = false;
-        let limited = ledger.consumed == ledger.granted;
+        let limited = !ledger.banked() && self.run.asks();
         DemandStamp {
             serial: ledger.consumed,
             limited,
@@ -518,7 +534,7 @@ impl DisplayCredit {
     /// The stamp for work that consumes no grant, in a run that is `paced`.
     pub(crate) fn exempt_stamp(&mut self, generation: u32, paced: bool) -> DemandStamp {
         self.sync(generation);
-        let limited = !self.ledger.banked();
+        let limited = !self.ledger.banked() && self.run.asks();
         DemandStamp {
             serial: self.ledger.consumed,
             limited,
@@ -543,9 +559,10 @@ impl DisplayCredit {
     /// A state, paid for or free, was captured at `now_ms`, with every row changed
     /// until then: its first datagram will be `first_seq`.
     pub(crate) fn note_state(&mut self, now_ms: f64, first_seq: u32) {
-        self.run.state_at_ms = now_ms;
         self.run.owed = false;
         self.run.spared = false;
+        self.run.followed |= self.run.state_at_ms > f64::NEG_INFINITY;
+        self.run.state_at_ms = now_ms;
         self.run.sent += 1;
         self.ledger.state_first_seq = first_seq;
     }
@@ -724,6 +741,43 @@ mod tests {
         );
         assert_eq!(credit.exempt_stamp(1, false).serial, 0);
         assert!(credit.available(1));
+    }
+
+    /// Most runs are one state. It asks the browser for no grant, so nothing of the run ends its
+    /// window; the next one asks, and the window ends with that one's acknowledgement.
+    #[test]
+    fn a_runs_first_state_asks_for_no_grant_and_the_next_one_does() {
+        let mut credit = DisplayCredit::new(1);
+        let send = |credit: &mut DisplayCredit, now_ms: f64, seq: u32| {
+            credit.note_output(now_ms, PERIOD_MS, OPENING, 0);
+            let admission = credit.admission(1, false, true, true, false);
+            credit.note_state(now_ms, seq);
+            let stamp = if admission == DisplayAdmission::State {
+                credit.admit_state(1, seq, false)
+            } else {
+                credit.exempt_stamp(1, false)
+            };
+            credit.note_state_seq(seq);
+            stamp.limited
+        };
+        assert!(!send(&mut credit, 1_000.0, 1));
+        // Not a repair of it either.
+        assert!(!credit.exempt_stamp(1, false).limited);
+        credit.note_acknowledged(1, 1);
+        assert!(credit.run_is_free(1_100.0, PERIOD_MS));
+        // Output that showed nothing kept the run going past its first frame.
+        for tick in 1..10 {
+            credit.note_output(1_000.0 + f64::from(tick) * 10.0, PERIOD_MS, OPENING, 0);
+        }
+        assert!(send(&mut credit, 1_100.0, 2));
+        assert!(credit.exempt_stamp(1, false).limited);
+        assert!(credit.run_is_free(1_200.0, PERIOD_MS));
+        credit.note_acknowledged(1, 2);
+        assert!(!credit.run_is_free(1_200.0, PERIOD_MS));
+        // Apart, each is a run.
+        for tick in 0..5 {
+            assert!(!send(&mut credit, 2_000.0 + f64::from(tick) * 80.0, 3 + tick));
+        }
     }
 
     #[test]

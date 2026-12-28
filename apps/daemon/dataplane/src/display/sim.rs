@@ -627,6 +627,13 @@ impl DisplaySim {
         }
     }
 
+    /// The path has lost something before.
+    pub(crate) fn set_has_lost(&mut self) {
+        for peer in self.peers.values_mut() {
+            peer.has_lost = true;
+        }
+    }
+
     /// Carry display datagrams at `mbit_s` from now on.
     pub(crate) fn set_downlink_mbit_s(&mut self, mbit_s: f64) {
         self.downlink_rate = Some(mbit_s * 125.0);

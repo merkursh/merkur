@@ -519,7 +519,8 @@ async fn without_grants_sustained_output_stops_after_its_free_window() {
     let demand = viewers.viewer(&peer).demand().clone();
     assert_eq!(demand.arrivals.len(), 1, "one implicit grant, one paid state");
     assert_eq!(demand.arrivals[0].serial, 1);
-    assert!(demand.arrivals[0].limited, "the implicit grant leaves nothing banked");
+    assert!(!demand.arrivals[0].limited, "a run's first state asks for nothing");
+    assert!(demand.limited, "the ones that follow say nothing is banked");
     assert_eq!(sim.peer_credit(&peer), (1, 1));
     assert_eq!(
         sim.wire().len(),

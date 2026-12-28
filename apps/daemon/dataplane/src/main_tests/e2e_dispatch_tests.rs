@@ -2429,31 +2429,31 @@ async fn completions_in_one_turn_coalesce_to_one_ack() {
     assert_eq!(peers[peer_id].pending_input_ack, None);
 }
 
-/// Input written waits one timer step for its echo to state it, however many
+/// Input written waits `ECHO_WAIT_MS` for its echo to state it, however many
 /// follow, and no longer; a resend of input the display stated waits for nothing.
 #[tokio::test]
-async fn an_input_ack_waits_one_timer_step_for_the_echo() {
+async fn an_input_ack_waits_for_the_echo() {
     let peer_id = "browser-echo";
     let (mut peers, mut browser, mut edge_rx) = captured_edge_peer(peer_id);
     let mut perf = PerfTimingTracker::default();
-    let step = display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
+    let wait = display::policy::DisplayPolicy::ECHO_WAIT_MS;
     let peer = peers.get_mut(peer_id).unwrap();
     peer.note_input_written(1, 0, 1_000.0);
     peer.queue_input_ack(1, PeerTransport::Edge);
-    peer.note_input_written(2, 0, 1_000.0 + step / 2.0);
+    peer.note_input_written(2, 0, 1_000.0 + wait / 2.0);
     peer.queue_input_ack(2, PeerTransport::Edge);
 
     assert!(flush_input_acks(
         &mut peers,
         true,
-        1_000.0 + step / 2.0,
+        1_000.0 + wait / 2.0,
         &mut perf
     ));
     assert!(drain_acks(&mut edge_rx, &mut browser).is_empty());
     assert!(!flush_input_acks(
         &mut peers,
         true,
-        1_000.0 + step,
+        1_000.0 + wait,
         &mut perf
     ));
     assert_eq!(

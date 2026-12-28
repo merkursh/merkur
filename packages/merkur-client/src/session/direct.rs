@@ -1099,7 +1099,7 @@ impl Session {
             self.direct.checked.clear();
         }
         self.direct.probe = DirectProbe::default();
-        self.outbox.reliable_sent = 0;
+        self.stream_retired();
         self.paths.retire(PathKind::Direct);
         self.refresh_primary();
         if silent {

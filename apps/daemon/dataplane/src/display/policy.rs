@@ -100,6 +100,11 @@ impl DisplayPolicy {
     /// Whole-millisecond timer resolution of the owner loop: no deadline can be
     /// kept more finely than this.
     pub const OWNER_TIMER_RESOLUTION_MS: f64 = 1.0;
+    /// How long input a program was given goes unstated for its echo to state it, so that a key
+    /// costs one datagram and one ACK. Shells echo in half a millisecond and vim and nvim in
+    /// one to two. A frame can say up to 14 that it held an input. The browser asks again after 40 ms
+    /// or one and a half round trips, which leaves at least 13 past the round trip.
+    pub const ECHO_WAIT_MS: f64 = 5.0;
     /// The one known re-send interval the deterministic fixtures stamp on a
     /// sent row so a virtual clock can be advanced past it. Production derives
     /// the interval from measurements; nothing outside tests reads this.

@@ -3281,6 +3281,9 @@ pub struct PeerDisplayState {
 
     pub last_input_at_ms: f64,
     pub(crate) input_answers: InputAnswers,
+    /// Something of this session went missing on the path, either way: an ACK that names a hole, or
+    /// input sent again. An echo's spare starts then.
+    pub(crate) has_lost: bool,
     /// The input ack this peer is owed unless a display frame states its input,
     /// newest-wins. Queued by a PTY write completion or a marked
     /// retransmission and taken by the flush at the bottom of a turn, once the
@@ -3837,6 +3840,7 @@ impl PeerDisplayState {
             input_answers: Default::default(),
             pending_input_ack: None,
             reliable_inputs: crate::input::ReliableInputs::new(),
+            has_lost: false,
             adaptive: AdaptiveTransportState::default(),
             telemetry_cursor: crate::telemetry::PeerTelemetryCursor::default(),
             has_receiver_ack: false,
@@ -4609,14 +4613,13 @@ impl PeerDisplayState {
     /// The program was given input through `ack_seq` while the grid stood at
     /// `display_revision`. A display frame that states it releases the browser's
     /// prediction barrier and acknowledges the input. The echo is such a frame,
-    /// and most programs answer within a millisecond, so nothing states the input
-    /// on its own before the owner's timer could next fire: one step for the
-    /// oldest input not yet stated, however many follow it. A frame says how long
-    /// it held the input, so its round trip is timed as before.
+    /// so nothing states the input on its own for `ECHO_WAIT_MS` after the oldest
+    /// not yet stated, however many follow it. A frame says how long it held the
+    /// input, so its round trip is timed as before.
     pub(crate) fn note_input_written(&mut self, ack_seq: u32, display_revision: u64, now_ms: f64) {
         if self.latest_input_seq == self.last_advertised_input_seq {
             self.input_statement_due_ms =
-                now_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
+                now_ms + crate::display::policy::DisplayPolicy::ECHO_WAIT_MS;
         }
         self.latest_input_seq = ack_seq;
         self.latest_input_display_revision = display_revision;

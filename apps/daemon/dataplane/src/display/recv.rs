@@ -167,6 +167,17 @@ impl DisplayAck {
         }
     }
 
+    /// Whether a sequence is missing between two this acknowledgement reports applied, or came
+    /// back out of parity.
+    fn names_a_loss(&self) -> bool {
+        let applied = self
+            .received_mask
+            .iter()
+            .rev()
+            .fold(0u128, |mask, &word| mask << 32 | u128::from(word));
+        applied & applied.wrapping_add(1) != 0 || self.recovered_mask != [0; DISPLAY_ACK_MASK_WORDS]
+    }
+
     fn was_recovered(&self, seq: u32) -> bool {
         let offset = self.largest_seq.wrapping_sub(seq);
         if offset >= DISPLAY_ACK_MASK_WINDOW {
@@ -458,6 +469,7 @@ pub(crate) fn handle_display_ack(
     }
 
     peer.has_receiver_ack = true;
+    peer.has_lost |= ack.names_a_loss();
     peer.display_cache.baseline_applied = true;
 
     // The ACK is evidence the via_transport path is alive. Liveness is

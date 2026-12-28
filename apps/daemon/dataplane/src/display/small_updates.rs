@@ -325,7 +325,7 @@ impl InputAcks {
         let Some((at_ms, owed)) = self.owed else {
             return;
         };
-        let due_ms = at_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
+        let due_ms = at_ms + crate::display::policy::DisplayPolicy::ECHO_WAIT_MS;
         // The owner's timer keeps whole milliseconds, so its turn may come up to one late.
         if now_ms > due_ms.ceil() + 1.0 || now_ms > due_ms && owed.stated_by_display(advertised) {
             self.owed = None;

@@ -692,6 +692,10 @@ pub struct Session {
     config: Config,
     perf_epoch: Option<u32>,
     input_retry: input_retry::Retry,
+    /// Something this session's daemon or browser sent went missing. From then on input that no
+    /// datagram but its own carries goes on the reliable stream at once too: until then the copy
+    /// protects against what the path has not done.
+    has_lost: bool,
     /// The carrier that took the newest input datagram.
     input_conn: Option<ConnId>,
     quality: quality::Quality,
@@ -902,6 +906,7 @@ impl Session {
             config,
             perf_epoch: None,
             input_retry: input_retry::Retry::default(),
+            has_lost: false,
             input_conn: None,
             quality: quality::Quality::default(),
             delegation: delegation.into(),
@@ -1116,7 +1121,7 @@ impl Session {
     }
 
     fn flush_reliable_owed(&mut self, now_ms: u64, channel: u8) {
-        if channel == CHANNEL_PTY && self.outbox.reliable_sent < self.outbox.len() {
+        if channel == CHANNEL_PTY && self.stream_owes_input() {
             self.flush_input(now_ms, true);
         }
         if channel == CHANNEL_CTRL && self.has_reliable_capacity(CHANNEL_CTRL) {
@@ -1764,6 +1769,7 @@ impl Session {
     /// whether the daemon is there.
     fn on_input_unanswered(&mut self, now_ms: u64) {
         let before = self.actions.len();
+        self.has_lost = true;
         self.flush_input(now_ms, true);
         self.copy_input_to_other_path(before);
         let (heartbeat, mut link) = self.liveness();
@@ -1941,6 +1947,8 @@ impl Session {
         if !self.is_ready() {
             return;
         }
+        self.has_lost |=
+            display_ack::names_a_loss(ack) || ack.recovered.iter().any(|&word| word != 0);
         self.send_display_ack_datagram(ack);
         let body = ack.encode();
         if !self.has_reliable_capacity(CHANNEL_CTRL) {
@@ -3036,6 +3044,7 @@ impl Session {
                     // Unacknowledged input is rebased onto the new
                     // session's wire sequence, never dropped.
                     self.input_retry.restart();
+                    self.has_lost = false;
                     self.outbox.rebase(done.next_expected_input_seq);
                     self.outbox.reliable_sent = 0;
                     // New keys: nothing asked under the last can be answered.
@@ -3709,7 +3718,7 @@ impl Session {
         if paused {
             self.actions.push_back(Action::Status(Status::RelayPaused));
         }
-        self.outbox.reliable_sent = 0;
+        self.stream_retired();
         // The daemon's input numbering carries over a rebind; the viewer's
         // model does not, and nothing asked under the old keys is answered.
         self.input_retry.restart();
@@ -4404,7 +4413,7 @@ impl Session {
             self.refresh_primary();
             // What the interactive stream carried is gone with it: unacknowledged
             // input goes out again on the next one.
-            self.outbox.reliable_sent = 0;
+            self.stream_retired();
         }
         // Whatever graphics exchange it carried is asked again.
         self.graphics_interrupt();
@@ -4484,7 +4493,7 @@ impl Session {
             lane.end_attachment();
             lane.redial_at_ms = None;
         }
-        self.outbox.reliable_sent = 0;
+        self.stream_retired();
         self.graphics_interrupt();
         // Nothing answers a display resume through a paused relay.
         self.resume_watchdog_ms = None;
@@ -4664,32 +4673,21 @@ impl Session {
         if !self.is_ready() || self.outbox.is_empty() {
             return;
         }
+        self.input_retry.seed(self.heartbeat.srtt_ms());
         // The geometry intent the input after it waits for rides every run.
         let geometry = self.outbox.run_geometry();
         let geometry_bytes = geometry.as_ref().map_or(0, |geometry| geometry.wire_len());
         let probe = self.heartbeat.one_answer_only(self.input_retry.delay());
-        // The cumulative datagram: everything unacknowledged that fits.
-        let mut budget = INPUT_RUN_DATAGRAM_BUDGET_BYTES - geometry_bytes;
-        let count = self
-            .outbox
-            .records()
-            .take(INPUT_RUN_MAX_ENTRIES)
-            .take_while(|record| {
-                let cost = 2 + record.len();
-                let fits = cost <= budget;
-                budget = budget.saturating_sub(cost);
-                fits
-            })
-            .count();
+        let count = self.datagram_records(geometry_bytes);
         if count > 0 {
             let top_seq = self.outbox.wire(count - 1);
             self.send_input_run(0, count, (retransmit, probe), geometry, |session, frame| {
                 session.send_input_datagram(frame, geometry_bytes, top_seq);
             });
         }
-        // The reliable backstop, from its own cursor.
+        // The reliable copy, from its own cursor.
         let from = self.outbox.reliable_sent;
-        let reliable = from < self.outbox.len() && self.has_reliable_capacity(CHANNEL_PTY);
+        let reliable = self.stream_owes_input() && self.has_reliable_capacity(CHANNEL_PTY);
         if reliable {
             let count = (self.outbox.len() - from).min(u8::MAX as usize);
             self.send_input_run(
@@ -4708,6 +4706,38 @@ impl Session {
         if count > 0 || reliable {
             heartbeat.arm_on_emit(now_ms, &link);
         }
+    }
+
+    /// How many held records the cumulative datagram carries: everything unacknowledged that fits.
+    fn datagram_records(&self, geometry_bytes: usize) -> usize {
+        let mut budget = INPUT_RUN_DATAGRAM_BUDGET_BYTES - geometry_bytes;
+        self.outbox
+            .records()
+            .take(INPUT_RUN_MAX_ENTRIES)
+            .take_while(|record| {
+                let cost = 2 + record.len();
+                let fits = cost <= budget;
+                budget = budget.saturating_sub(cost);
+                fits
+            })
+            .count()
+    }
+
+    /// The carrier that held the reliable stream is gone, with whatever input was under way on it.
+    fn stream_retired(&mut self) {
+        self.outbox.reliable_sent = 0;
+        self.has_lost |= !self.outbox.is_empty();
+    }
+
+    /// Whether held input is still to go on the reliable stream: all of it once the path has lost
+    /// something, and before that what no datagram carries.
+    fn stream_owes_input(&self) -> bool {
+        let held = self.outbox.len();
+        self.outbox.reliable_sent < held
+            && (self.has_lost || {
+                let geometry = self.outbox.run_geometry();
+                self.datagram_records(geometry.map_or(0, |geometry| geometry.wire_len())) < held
+            })
     }
 
     /// The input datagram sent after the first `before` actions goes out on the other live path

@@ -6548,6 +6548,7 @@ fn handle_reliable_input(
     }
     let top_seq = cursor.top_seq();
     peer.note_input_heard(top_seq, false, now_ms_since(start));
+    peer.has_lost |= cursor.retransmit;
     let perf_owner = perf.owns(&msg.peer_node_id, &peer.signal_session_id);
     let origin = input::InputOrigin {
         via: msg.via_transport,
@@ -6719,6 +6720,7 @@ fn handle_pty_channel(
                 peer.note_geometry_fence(fence);
             }
             peer.note_input_heard(run.top_seq(), true, now_ms_since(start_instant));
+            peer.has_lost |= run.retransmit;
             let perf_owner = perf_timing.owns(&msg.peer_node_id, &peer.signal_session_id);
             // Sampled only when a browser is profiling: `PerfTimingTracker`
             // discards the stamp otherwise, so the clock read would be waste.
