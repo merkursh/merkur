@@ -9,7 +9,6 @@
 import { writeFileSync } from 'node:fs';
 import { writeU32BE } from '../packages/shared/src/binary';
 import {
-  DISPLAY_COMPRESSED_LENGTH_OFFSET,
   DISPLAY_COMPRESSED_PAYLOAD_OFFSET,
   DISPLAY_DATAGRAM_HEADER_BODY_LENGTH_OFFSET,
   DISPLAY_HEADER_FLAG_COMPRESSED_MZ,
@@ -70,9 +69,8 @@ function trainingStream(displayFixture: string): Uint8Array {
 
 /** The same frame with its row region MZ-coded, as the daemon sends it. */
 function compressed(displayFixture: string, frame: Uint8Array): Uint8Array {
-  const rows = frame.subarray(DISPLAY_ROWS_OFFSET);
   const result = Bun.spawnSync([displayFixture], {
-    stdin: rows,
+    stdin: frame,
     stdout: 'pipe',
     stderr: 'inherit',
   });
@@ -86,7 +84,6 @@ function compressed(displayFixture: string, frame: Uint8Array): Uint8Array {
     DISPLAY_DATAGRAM_HEADER_BODY_LENGTH_OFFSET,
     wire.byteLength - DISPLAY_STREAM_HEADER_BYTES,
   );
-  writeU32BE(wire, DISPLAY_COMPRESSED_LENGTH_OFFSET, rows.byteLength);
   wire.set(payload, DISPLAY_COMPRESSED_PAYLOAD_OFFSET);
   return wire;
 }

@@ -517,24 +517,20 @@ output vector, so there is no compressed-payload staging copy. Warm reuse, byte-
 rejected-candidate clearing are covered by `display::compressor::tests`, whose allocation tally
 counts Rust allocator requests. `pty::buffer_pool_tests` also requires the full requested
 capacity before a reused frame is filled. An attempt's time is its sender service time, which the
-planner prices against the carrier. The MZ encoder runs the model forward once, recording each
-symbol's range, then codes the ranges into rANS in reverse; both ends copy a context's working
-tables from the frame's prior on first use and keep them in buffers reused across frames, so a
-warm frame allocates nothing on either end. Each of the 22 fields has 1,024 context
-positions; the static prior, each coder's working tables and each session epoch own one
-90,112-byte index. Context keys and symbol traces use that same internal field stride;
-frequencies, adaptation rates and the coded stream do not depend on its storage layout.
-Copy expansion validates its source span and appends item metadata at its final byte and
-cell offsets without an intermediate metadata buffer. Intra-frame copies keep source
-indices across destination growth; historical copies borrow their immutable source items.
+planner prices against the carrier. A batch goes as MZ whenever that is smaller, and one that may be an echo
+whenever it writes more than a cell. The encoder walks
+the model forward once, recording each decision's probability, then codes them in reverse; the
+decoder walks it once. Both change one 1 MiB arena of words in place and take every change back from a journal
+when the frame is done, so a warm frame allocates nothing on either end and copies no table. Each
+datagram the browser acknowledges costs both ends one more walk, that learns: the daemon takes it before it
+codes the next frame, the browser before it reads the first frame that names it.
 `display::sim::mz_census` replays recorded PTY sessions (`MZPTY1` files in
 `MERKUR_DISPLAY_RECORDINGS`) through `DisplaySim` and the real `term-wasm` viewer, with MZ on and
 off (raw frames): bytes on every lane, frames refused for an unresolved reference, grid
 convergence, and both ends' codec CPU. `MERKUR_MZ_LOSS` sets loss, and `MERKUR_MZ_ONLY` and
 `MERKUR_MZ_EXCEPT` select recordings. `mz_train_model` replays the recordings `SMALL_DIR` names
-to a 60 Hz browser and moves the shipped model toward the frames sent: each of its tables counts
-as 64 symbols, every context it has a set for keeps one, new contexts join when they save more
-than they take, and one recording trains with at most 30,000 symbols, so the few that print the
+to a 60 Hz browser and trains the shipped model from nothing on the frames sent. One recording
+trains with at most 600,000 bytes of rows, so the few that print the
 most do not decide the model. Train on `experiments/small-updates/training/`, choose by
 `heldout/`, and never train on either `heldout/` or `recordings/`. A new model then needs the
 browser calibration fixtures and test grids regenerated with
@@ -1207,8 +1203,8 @@ The visible set, the captures a refresh is replacing and the released spare cell
 retain at most twice the viewport row count, during a refresh too; only exclusive arrays, with no
 strong or weak outside owners, can be filled again, and a spare still owned elsewhere leaves the
 pool at its first check.
-Each `RowCells` owner wraps boxed cells, a lazy span-plan index and a synchronized lazy
-canonical MZ source form. The first span-plan request computes the encoding and content census
+Each `RowCells` owner wraps boxed cells and a lazy span-plan index. The first span-plan request
+computes the encoding and content census
 directly and sets an atomic flag. The second request builds run-cost prefixes, a cell-to-run
 map and visible/styled cell prefixes in one traversal of the immutable row. Later spans use
 prefix differences and the two truncated edge runs, including their run-length varints and
@@ -1218,21 +1214,11 @@ index's two buffers for rebuilding without allocation. The buffers reserve one s
 the row width: 16 bytes per possible run and 6 bytes per cell, or 4,422 bytes at 200 columns
 and 8,470 bytes at 384 columns, plus the owner's synchronization and vector metadata. This
 storage belongs to the content owner and ends with it.
-Pool reuse also clears the MZ form before refilling cells. MZ sources share the form across peers and
-acknowledged occurrences without pinning cell storage. Retirement recycles a uniquely owned
-form, including its Arc header and buffers, into one process-wide lock-free bounded free list.
-Capture reuse and final content-owner release return uniquely owned forms to the same list. Its
-`MAX_TERMINAL_ROWS` capacity holds one viewport, the most sources one full-screen datagram retires
-and admits. Preparation refills a free form before allocating; a full list drops returned forms.
 Direct shared-borrow captures use a separate scratch pool. Peer diffs compare immutable captures
 with their acknowledged baselines and share the cell storage for encoding and ACK provenance; a
 full snapshot serializes the completed visible captures, copies their cells into the flat
 baseline grid, and reuses their row hashes without retaining additional capture owners. Its
 reusable cell and digest scratch holds the final row's captured state.
-
-A peer's MZ item-pair index holds only live sources: each pair keeps at most four occurrences
-inline, newest last, and a retiring source removes exactly the pairs it admitted, so retirement
-costs the source's items rather than a sweep of the index.
 
 Graphics rows have a separate immutable owner with a cached digest, bounds and canonical
 encoding, without a duplicate native descriptor array. Native capture and ACK provenance
@@ -1270,8 +1256,7 @@ than the work; compression, snapshot, and larger-delta preparation run away from
 latency-sensitive owner flow.
 
 The fixed display envelope stays visible and only the encoded row body is compressed, as MZ. A
-row is either literal cells or a reference to a row the browser applied from an acknowledged
-datagram, which it rebuilds from its own history and hash-checks, so a delayed datagram never
+payload is read against what acknowledged datagrams taught both ends, so a delayed datagram never
 depends on another mutable receiver row. Each independent transformation also carries advisory
 presentation provenance, and receiver-cost feedback gives the global sender planner measured
 browser service distributions without changing application or ACK boundaries. On the browser,

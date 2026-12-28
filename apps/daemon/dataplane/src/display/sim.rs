@@ -1244,14 +1244,11 @@ impl DisplaySim {
             .waste
     }
 
-    /// Datagrams this peer was sent with an MZ reference.
-    pub(crate) fn peer_frames_referencing(&self, peer_id: &str) -> usize {
-        self.peers
-            .get(peer_id)
-            .expect("peer exists")
-            .display_cache
-            .references
-            .frames_referencing
+    /// Whether this peer's frames are coded against what its browser learnt.
+    pub(crate) fn peer_learnt(&self, peer_id: &str) -> bool {
+        let peer = self.peers.get(peer_id).expect("peer exists");
+        let mz = peer.display_cache.references.shared();
+        mz.lock().sender.learnt()
     }
 
     /// The daemon's authoritative row hashes — the other half of the
@@ -4069,12 +4066,8 @@ mod tests {
 #[cfg(test)]
 mod mz_census {
     use super::*;
-    use crate::display::compressor::MZ_DISABLED_FOR_CENSUS;
     use crate::display::viewer::SimViewers;
     use std::sync::atomic::Ordering::Relaxed;
-
-    /// Datagrams the last replay sent with a reference.
-    static REFERENCING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     struct Recording {
         name: String,
@@ -4134,8 +4127,8 @@ mod mz_census {
 
     #[derive(Default, Debug, Clone, Copy)]
     struct Replay {
-        admissions: usize,
-        preparations: usize,
+        /// Whether the last frame was coded against what the browser learnt.
+        learnt: bool,
         datagram_bytes: usize,
         reliable_bytes: usize,
         datagrams: usize,
@@ -4173,13 +4166,14 @@ mod mz_census {
     }
 
     async fn replay(recording: &Recording, mz: bool, loss_pct: u32) -> Replay {
-        MZ_DISABLED_FOR_CENSUS.store(!mz, Relaxed);
         let (cols, rows) = (recording.cols, recording.rows);
         let mut sim = crate::display::send::with_pinned_sender_service(20.0, || {
             DisplaySim::new(cols, rows)
         });
         let mut viewers = SimViewers::attach(&mut sim, cols, rows);
         let peer = sim_peer_id(0);
+        let attached = sim.peers.get(peer.as_str()).expect("peer exists");
+        attached.display_cache.references.shared().lock().raw_for_census = !mz;
         sim.set_downlink_delay_ms(37.0);
         viewers.viewer(&peer).set_ack_delay_ms(37.0);
         sim.set_loss(loss_pct, 0x9e37_79b9);
@@ -4249,15 +4243,9 @@ mod mz_census {
         let mut daemon = Vec::new();
         sim.terminal_row_hashes(&mut daemon);
         let diverged_rows = viewers.diverged_rows(&peer, &daemon).len();
-        REFERENCING.store(sim.peer_frames_referencing(&peer), Relaxed);
         let viewer = viewers.viewer(&peer);
-        let (admissions, preparations) = {
-            let state = sim.peers[peer.as_str()].display_cache.references.peer().lock();
-            (state.source_admissions, state.source_preparations)
-        };
         let result = Replay {
-            admissions,
-            preparations,
+            learnt: sim.peer_learnt(&peer),
             datagram_bytes: sim.wire_bytes(),
             reliable_bytes: sim.reliable().iter().map(|frame| frame.len).sum(),
             datagrams: sim.wire().len(),
@@ -4275,10 +4263,10 @@ mod mz_census {
     }
 
     /// Scrolling output moves each line up a row per update: after the first
-    /// screen the daemon names most rows by reference, the real browser
-    /// terminal rebuilds every one from its own history, and the grids agree.
+    /// screen the daemon codes them against what the browser acknowledged, the
+    /// real browser terminal reads every one, and the grids agree.
     #[tokio::test(flavor = "current_thread")]
-    async fn scrolled_rows_ride_references_the_browser_rebuilds() {
+    async fn scrolled_rows_ride_what_the_browser_learnt() {
         // One line per round trip and a half, so each row's ACK lands before
         // the screen moves it on: the pace a presented terminal scrolls at.
         let mut chunks = Vec::new();
@@ -4305,15 +4293,17 @@ mod mz_census {
         assert!(replayed.compressed_frames > 0, "{replayed:?}");
         assert_eq!(replayed.unresolved, 0, "{replayed:?}");
         assert_eq!(replayed.diverged_rows, 0, "{replayed:?}");
+        assert!(replayed.learnt, "nothing was learnt: {replayed:?}");
+        let raw = replay(&recording, false, 5).await;
         assert!(
-            REFERENCING.load(Relaxed) > 0,
-            "no datagram carried a reference: {replayed:?}"
+            replayed.datagram_bytes * 5 < raw.datagram_bytes,
+            "{replayed:?} against {raw:?}"
         );
     }
 
     /// A flood through display generations: rows-only resizes as a phone's
     /// keyboard opens and closes, a column resize that rewraps, and a resync
-    /// storm of snapshots a few datagrams apart. The rows and epochs survive
+    /// storm of snapshots a few datagrams apart. What was learnt survives
     /// every boundary, every snapshot after the first is MZ, and at every
     /// loss rate the browser refuses nothing and converges on the daemon.
     #[tokio::test(flavor = "current_thread")]
@@ -4377,8 +4367,6 @@ mod mz_census {
                 arms[arm] = replay(&recording, mz, loss_pct).await;
                 let total = &mut totals[arm];
                 let r = arms[arm];
-                total.admissions += r.admissions;
-                total.preparations += r.preparations;
                 total.datagram_bytes += r.datagram_bytes;
                 total.reliable_bytes += r.reliable_bytes;
                 total.datagrams += r.datagrams;
@@ -4399,7 +4387,6 @@ mod mz_census {
                 arms[1],
             );
         }
-        MZ_DISABLED_FOR_CENSUS.store(false, Relaxed);
         let bytes = |r: &Replay| r.datagram_bytes + r.reliable_bytes;
         println!(
             "MZ TOTAL loss {loss_pct}%: raw {} mz {} {:+.1}%\n  raw {:?}\n  mz  {:?}",
@@ -4409,9 +4396,6 @@ mod mz_census {
             totals[0],
             totals[1],
         );
-        println!("MZ SOURCES admissions {} preparations {}",
-            totals.iter().map(|total| total.admissions).sum::<usize>(),
-            totals.iter().map(|total| total.preparations).sum::<usize>());
         assert_eq!(totals[1].diverged_rows, 0, "a browser grid diverged under MZ");
         assert_eq!(totals[0].diverged_rows, 0, "a browser grid diverged without MZ");
     }

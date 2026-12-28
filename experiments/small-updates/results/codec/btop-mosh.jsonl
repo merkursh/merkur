@@ -1,0 +1,6 @@
+{"name": "heavy-btop-200x60", "rtt": 74, "loss": 0, "seed": 3, "down": 9780, "down_packets": 22, "up": 1469, "up_packets": 21, "lost": 0, "screens": 21, "smallest": 112, "late_ms": 1.1, "arm": "mosh"}
+{"name": "heavy-btop-200x60", "rtt": 74, "loss": 0, "seed": 2, "down": 9791, "down_packets": 22, "up": 1436, "up_packets": 21, "lost": 0, "screens": 21, "smallest": 112, "late_ms": 2.1, "arm": "mosh"}
+{"name": "heavy-btop-120x40", "rtt": 74, "loss": 0, "seed": 2, "down": 9218, "down_packets": 24, "up": 1426, "up_packets": 21, "lost": 0, "screens": 23, "smallest": 78, "late_ms": 5.2, "arm": "mosh"}
+{"name": "heavy-btop-120x40", "rtt": 74, "loss": 0, "seed": 3, "down": 9168, "down_packets": 24, "up": 1403, "up_packets": 21, "lost": 0, "screens": 23, "smallest": 100, "late_ms": 2.6, "arm": "mosh"}
+{"name": "heavy-btop-120x40", "rtt": 74, "loss": 0, "seed": 1, "down": 9220, "down_packets": 24, "up": 1416, "up_packets": 21, "lost": 0, "screens": 23, "smallest": 112, "late_ms": 5.9, "arm": "mosh"}
+{"name": "heavy-btop-200x60", "rtt": 74, "loss": 0, "seed": 1, "down": 10294, "down_packets": 23, "up": 1442, "up_packets": 21, "lost": 0, "screens": 22, "smallest": 112, "late_ms": 8.3, "arm": "mosh"}

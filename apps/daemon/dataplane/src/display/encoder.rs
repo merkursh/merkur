@@ -635,18 +635,7 @@ mod tests {
         );
         assert_eq!(CODEC_HEADER, STREAM_HEADER_BYTES);
         assert!(snapshot.len() > SNAPSHOT_PACKING_BYTES);
-        let rows_offset = STREAM_HEADER_BYTES + merkur_codec::FRAME_HEADER_BODY_BYTES;
-        let mut compressed = Vec::new();
-        merkur_codec::mz::MzEncoder::default()
-            .encode_rows(
-                &snapshot[rows_offset..],
-                u16::try_from(ROWS).expect("a grid of rows"),
-                &merkur_codec::mz::NoHistory,
-                None,
-                None,
-                &mut compressed,
-            )
-            .expect("rows code");
+        let compressed = merkur_codec::mz::encode_alone(&snapshot).expect("rows code");
         assert!(compressed.len() > u16::MAX as usize);
         let (_, original_rows_offset) = parse_frame_header_and_rows_start(&snapshot).unwrap();
 

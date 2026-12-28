@@ -320,9 +320,10 @@ mod prepared_rows {
         header: &FrameHeader,
         cells: &[CellRepr],
         graphics: &PreparedGraphics,
-    ) -> Option<merkur_codec::mz::MzEncoded> {
+    ) -> Option<merkur_codec::mz::MzTold> {
+        use merkur_codec::mz::{MzSender, Shown};
         let encoding = plan_cell_encoding(cells).1;
-        let metadata = encoder.encode_prepared_frame_into(
+        encode_prepared_frame_into(
             raw,
             header,
             (0..header.row_count).map(|row_index| PreparedRowRef {
@@ -334,12 +335,12 @@ mod prepared_rows {
             }),
         );
         coded.clear();
-        encoder.encode_prepared(
+        encoder.encode(
+            &mut MzSender::default(),
+            false,
+            Shown::of(header, false),
+            header.row_count,
             raw.get(merkur_codec::STREAM_HEADER_BYTES + merkur_codec::FRAME_HEADER_BODY_BYTES..)?,
-            metadata,
-            &merkur_codec::mz::NoHistory,
-            None,
-            None,
             coded,
         )
     }

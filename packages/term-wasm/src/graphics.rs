@@ -598,17 +598,7 @@ pub(super) mod tests {
             let rows_offset = STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES;
             let mut wire = raw[..rows_offset].to_vec();
             wire[DISPLAY_HEADER_FLAGS_OFFSET] = DISPLAY_HEADER_FLAG_COMPRESSED_MZ;
-            wire.extend_from_slice(&((raw.len() - rows_offset) as u32).to_be_bytes());
-            merkur_codec::mz::MzEncoder::default()
-                .encode_rows(
-                    &raw[rows_offset..],
-                    parse_frame_header(raw).unwrap().row_count,
-                    &merkur_codec::mz::NoHistory,
-                    None,
-                    None,
-                    &mut wire,
-                )
-                .unwrap();
+            wire.extend(merkur_codec::mz::encode_alone(raw).unwrap());
             let len = (wire.len() - STREAM_HEADER_BYTES) as u32;
             wire[DISPLAY_HEADER_BODY_LENGTH_OFFSET..DISPLAY_HEADER_BODY_LENGTH_OFFSET + 4]
                 .copy_from_slice(&len.to_be_bytes());

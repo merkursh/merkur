@@ -652,7 +652,7 @@ pub(crate) fn handle_display_ack(
             sent.reliable,
             true,
         );
-        peer.display_cache.references.note_applied(seq, &sent.rows, sent.mz.fold, sent.mz.declared);
+        peer.display_cache.references.note_applied(seq, sent.mz.told);
         // Every newly-applied row-bearing datagram is one uncensored sample of
         // the quantity the duplicate deadline predicts. Header-only frames are
         // dual-pathed control updates and reliable frames include stream HOL;

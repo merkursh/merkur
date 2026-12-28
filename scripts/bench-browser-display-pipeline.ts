@@ -32,7 +32,6 @@ import {
   DISPLAY_CHUNK_INDEX_OFFSET,
   DISPLAY_COLOR_MODE_INDEXED,
   DISPLAY_COLUMNS_OFFSET,
-  DISPLAY_COMPRESSED_LENGTH_OFFSET,
   DISPLAY_COMPRESSED_PAYLOAD_OFFSET,
   DISPLAY_DATAGRAM_HEADER_BODY_LENGTH_OFFSET,
   DISPLAY_DATAGRAM_HEADER_FLAGS_OFFSET,
@@ -474,7 +473,7 @@ function createBlankFrame(
 function createCompressedDisplayFrame(raw: Uint8Array): Uint8Array {
   const result = Bun.spawnSync([FIXTURE_BINARY], {
     cwd: ROOT,
-    stdin: raw.subarray(DISPLAY_ROWS_OFFSET),
+    stdin: raw,
     stdout: 'pipe',
     stderr: 'inherit',
   });
@@ -489,7 +488,6 @@ function createCompressedDisplayFrame(raw: Uint8Array): Uint8Array {
     DISPLAY_DATAGRAM_HEADER_BODY_LENGTH_OFFSET,
     out.byteLength - DISPLAY_STREAM_HEADER_BYTES,
   );
-  writeU32BE(out, DISPLAY_COMPRESSED_LENGTH_OFFSET, raw.byteLength - DISPLAY_ROWS_OFFSET);
   out.set(block, DISPLAY_COMPRESSED_PAYLOAD_OFFSET);
   return out;
 }

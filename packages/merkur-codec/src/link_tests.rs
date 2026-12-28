@@ -97,32 +97,33 @@ pub(super) fn next_frame(
         pick => {
             stream.flags |= DISPLAY_HEADER_FLAG_COMPRESSED_MZ;
             header.row_count = 1 + rng.below(4) as u16;
-            let rows_len = if pick == 4 {
-                rng.below(128)
+            let rest: Vec<u8> = (0..if pick == 4 { 0 } else { rng.below(40) })
+                .map(|_| rng.next() as u8)
+                .collect();
+            // A possible echo's stream has up to seven zeros after it.
+            let flags = [0, 1, 4, 5, 8, 9][rng.below(6) as usize];
+            let zeros = if flags & MzHead::TYPED != 0 {
+                rng.below(8) as u8
             } else {
-                128 + rng.below(5000)
-            } as u32;
-            body.extend_from_slice(&rows_len.to_be_bytes());
-            let prior = rng.below(128) as u8;
-            if rng.chance(20) {
-                body.push(prior | 0x80);
-                let id = 1 + rng.below(127) as u8;
-                let base = if id == 5 { 0 } else { 5 };
-                MzEpochDeclaration {
-                    id,
-                    base,
-                    first: rng.next() as u32,
-                    datagrams: rng.next() | 1,
-                }
-                .write(&mut body);
-            } else {
-                body.push(prior);
+                0
+            };
+            MzHead {
+                flags: flags | zeros << 4,
+                own: rng
+                    .chance(80)
+                    .then(|| stream.seq.wrapping_sub(rng.below(300) as u32)),
+                rest: &rest,
             }
-            for _ in 0..stream_ways(rows_len as usize) {
+            .write(&mut body);
+            if rng.chance(20) {
+                // All of a short stream is in its state.
+                body.extend_from_slice(&(rng.below(RANS_L.into()) as u32).to_be_bytes());
+            } else {
                 let state = RANS_L + rng.below(u64::from(RANS_L) * 255) as u32;
                 body.extend_from_slice(&state.to_be_bytes());
+                body.extend((0..rng.below(60)).map(|_| rng.next() as u8));
             }
-            body.extend((0..rng.below(60)).map(|_| rng.next() as u8));
+            body.extend(std::iter::repeat_n(0, zeros.into()));
         }
     }
     let mut out = [0u8; MAX_WIRE_HEADER_BYTES];
@@ -365,5 +366,51 @@ fn garbage_is_refused_or_canonical() {
         if receiver.expand(counter, &bytes, &mut out).is_ok() {
             parse_wire(&out).expect("an expanded frame is a wire frame");
         }
+    }
+}
+
+/// A possible echo's rows end in zeros that make them as long as any other's. The two coders share
+/// a state, and one that is small enough to take them in must not.
+#[test]
+fn a_levelled_echo_comes_back_byte_for_byte() {
+    use crate::mz::{MzEncoder, MzReceiver, MzSender, Shown};
+    let (mut stream, mut header) = start();
+    stream.flags |= DISPLAY_HEADER_FLAG_COMPRESSED_MZ;
+    header.row_count = 1;
+    for cells in 1..=4u8 {
+        let mut lens = std::collections::BTreeSet::new();
+        for codepoint in (0x20..0x7f)
+            .filter(|cp| *cp != u32::from(b'b'))
+            .chain([0x3ff, 0x7ff, 0xffff, 0x1f63f, 0x2_03ff])
+        {
+            let mut entries = vec![0];
+            crate::varint::encode_varint_u32(&mut entries, codepoint);
+            (1..cells).for_each(|at| entries.extend([0, b'a' + at]));
+            let rows = row_at_20(cells, &entries);
+            (header.cursor_row, header.cursor_col) = (4, 20 + u16::from(cells));
+            let shown = Shown::of(&header, true);
+            let mut body = Vec::new();
+            MzEncoder::default()
+                .encode(&mut MzSender::default(), false, shown, 1, &rows, &mut body)
+                .expect("rows");
+            let mut out = [0u8; MAX_WIRE_HEADER_BYTES];
+            let len = wire::encode_wire_header(&stream, &header, &mut out).unwrap();
+            let message = [&out[..len], &body].concat();
+            let (mut compact, mut back) = (Vec::new(), Vec::new());
+            assert!(LinkSender::default().compact(1, &message, &Beside::default(), &mut compact));
+            LinkReceiver::default()
+                .expand(1, &compact, &mut back)
+                .expect("a compact frame expands");
+            assert_eq!(back, message, "{codepoint:#x}, {cells} cells");
+            let mut read = Vec::new();
+            MzReceiver::default()
+                .decode(1, 1, shown, &back[len..], 1, &mut read)
+                .expect("a payload");
+            assert_eq!(read, rows);
+            if codepoint < 128 {
+                lens.insert(compact.len());
+            }
+        }
+        assert_eq!(lens.len(), 1, "{cells} cells take {lens:?}");
     }
 }

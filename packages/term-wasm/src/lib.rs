@@ -23,23 +23,24 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, point_to_viewport};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use builtin_glyph::builtin_cell_glyph;
+use merkur_codec::mz::{MzError, Shown};
 use merkur_codec::theme::{
     ANSI_PALETTE, DEFAULT_BACKGROUND, DEFAULT_CURSOR, DEFAULT_DIM_FOREGROUND, DEFAULT_FOREGROUND,
     DIM_PALETTE, resolve_color,
 };
 use merkur_codec::{
-    CELL_DIGEST_BYTES, CELL_DIGEST_WRAPPED_BIT, CellRepr, DISPLAY_COMPRESSED_LENGTH_OFFSET,
-    DISPLAY_COMPRESSED_PAYLOAD_OFFSET, DISPLAY_HEADER_FLAG_COMPRESSED_MZ, DISPLAY_VERSION_OFFSET,
-    FRAME_HEADER_BODY_BYTES, FrameHeader, FrameKind, MAX_DISPLAY_FRAME_BYTES, MAX_TERMINAL_CELLS,
-    MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MIN_TERMINAL_COLUMNS, MSG_TYPE_DISPLAY_PATCH,
-    STREAM_HEADER_BYTES, VERSION, ValidatedDisplayRow, append_link_digest, cell_wraps,
-    pack_cell_digest, parse_frame_header, parse_stream_header, row_hash_packed,
-    validate_display_frame, validate_display_frame_header, validate_display_rows,
+    CELL_DIGEST_BYTES, CELL_DIGEST_WRAPPED_BIT, CellRepr, DISPLAY_COMPRESSED_PAYLOAD_OFFSET,
+    DISPLAY_HEADER_FLAG_COMPRESSED_MZ, DISPLAY_VERSION_OFFSET, FRAME_HEADER_BODY_BYTES,
+    FrameHeader, FrameKind, MAX_DISPLAY_FRAME_BYTES, MAX_TERMINAL_CELLS, MAX_TERMINAL_COLUMNS,
+    MAX_TERMINAL_ROWS, MIN_TERMINAL_COLUMNS, MSG_TYPE_DISPLAY_PATCH, STREAM_HEADER_BYTES, VERSION,
+    ValidatedDisplayRow, append_link_digest, cell_wraps, pack_cell_digest, parse_frame_header,
+    parse_stream_header, row_hash_packed, validate_display_frame, validate_display_frame_header,
+    validate_display_rows,
 };
 use unicode_width::UnicodeWidthChar;
 use wasm_bindgen::prelude::*;
 
-/// Why a frame whose reference this grid's history cannot rebuild was refused.
+/// Why a frame whose state this terminal cannot reach was refused.
 /// The viewer treats it as a lost datagram, never a reason to resync.
 pub const DISPLAY_REFERENCE_UNRESOLVED: &str = "display_reference_unresolved";
 
@@ -555,9 +556,6 @@ struct StagedDisplayFrame {
     data: Vec<u8>,
     validation: Option<StagedDisplayValidation>,
     budget: StagedDisplayBudget,
-    /// The display generation the frame belongs to, whose MZ history its
-    /// rows are recorded in.
-    generation: u32,
 }
 
 impl Dimensions for TerminalDimensions {
@@ -679,8 +677,8 @@ pub struct Terminal {
     /// Decoded rows of the frame being staged. Reused across frames and
     /// bounded by `MAX_DISPLAY_FRAME_BYTES`, like `staged_frame_input`.
     display_decoded_rows: Vec<u8>,
-    /// Every complete row a delta carried, which MZ references read. Cleared
-    /// with the ordering epoch, the geometry and the session's codec state.
+    /// What MZ frames are read against: the model the daemon and this terminal
+    /// teach with the same datagrams, and those it was not told about yet.
     display_mz: merkur_codec::mz::MzReceiver,
     full_damage: bool,
     display_mode: u32,
@@ -1468,15 +1466,15 @@ impl Terminal {
         self.apply_frame(data, false, seq)
     }
 
-    /// Drop the rows and session epochs MZ frames read at an
+    /// Drop what MZ frames are read against at an
     /// authenticated-session boundary that kept no grid, without touching the
     /// grid or font atlas.
     pub fn clear_display_history(&mut self) {
         self.display_mz.clear();
     }
 
-    /// Frames of the current generation refused for naming an MZ row or
-    /// epoch this terminal does not hold, as every display ACK reports it.
+    /// Times an MZ frame named a state this terminal could not reach, as every
+    /// display ACK reports it.
     pub(crate) fn display_mz_refusals(&self) -> u32 {
         self.display_mz.refusals()
     }
@@ -1524,22 +1522,25 @@ impl Terminal {
             return 0;
         };
         let input = std::mem::take(&mut self.staged_frame_input);
-        // Every frame, raw or MZ, tells the MZ receiver its generation, so a
-        // raw snapshot opens its generation as an MZ one does.
-        let generation =
-            merkur_codec::parse_stream_header(&input[..len]).map_or(0, |stream| stream.generation);
-        self.display_mz.observe_generation(generation);
+        let stream = merkur_codec::parse_stream_header(&input[..len]).unwrap_or_default();
+        let mut budget = admission.budget;
         let (data, validation) = if admission.compressed {
-            let Some(validation) = self.decode_mz_frame(
-                &input[..len],
-                admission.header,
-                admission.budget.decoded_bytes,
-            ) else {
+            let Some(validation) =
+                self.decode_mz_frame(&input[..len], stream, admission.header, &mut budget)
+            else {
                 self.staged_frame_input = input;
                 return 0;
             };
             (Vec::new(), Some(validation))
         } else {
+            // An MZ frame may say this one's rows were learnt from.
+            self.display_mz.keep(
+                stream.generation,
+                stream.seq,
+                Shown::of(&admission.header, false),
+                admission.header.row_count,
+                &input[STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES..len],
+            );
             let mut data = self.staged_frame_pool.pop().unwrap_or_default();
             data.clear();
             data.extend_from_slice(&input[..len]);
@@ -1549,8 +1550,7 @@ impl Terminal {
         let staged = StagedDisplayFrame {
             data,
             validation,
-            budget: admission.budget,
-            generation,
+            budget,
         };
         if slot == self.staged_frames.len() {
             self.staged_frames.push(Some(staged));
@@ -1563,9 +1563,9 @@ impl Terminal {
             debug_assert!(self.staged_frames[slot].is_none());
             self.staged_frames[slot] = Some(staged);
         }
-        self.staged_active_wire_bytes += admission.budget.wire_bytes;
-        self.staged_active_decoded_bytes += admission.budget.decoded_bytes;
-        self.staged_active_decoded_cells += admission.budget.decoded_cells;
+        self.staged_active_wire_bytes += budget.wire_bytes;
+        self.staged_active_decoded_bytes += budget.decoded_bytes;
+        self.staged_active_decoded_cells += budget.decoded_cells;
         self.last_error = None;
         u32::try_from(slot + 1).unwrap_or(0)
     }
@@ -1594,18 +1594,8 @@ impl Terminal {
             if data.len() <= DISPLAY_COMPRESSED_PAYLOAD_OFFSET {
                 return Err("compressed_display_payload_missing");
             }
-            let rows_len = u32::from_be_bytes(
-                data[DISPLAY_COMPRESSED_LENGTH_OFFSET..DISPLAY_COMPRESSED_LENGTH_OFFSET + 4]
-                    .try_into()
-                    .expect("fixed compressed length field"),
-            ) as usize;
-            if rows_offset
-                .checked_add(rows_len)
-                .is_none_or(|end| end > MAX_DISPLAY_FRAME_BYTES)
-            {
-                return Err("compressed_display_rows_too_large");
-            }
-            rows_len
+            // Known once it is decoded, and admitted then.
+            0
         } else {
             data.len()
                 .checked_sub(rows_offset)
@@ -1616,19 +1606,7 @@ impl Terminal {
             decoded_bytes,
             decoded_cells: bounds.max_decoded_cells,
         };
-        if self
-            .staged_active_wire_bytes
-            .checked_add(budget.wire_bytes)
-            .is_none_or(|total| total > STAGED_ACTIVE_MAX_WIRE_BYTES)
-            || self
-                .staged_active_decoded_bytes
-                .checked_add(budget.decoded_bytes)
-                .is_none_or(|total| total > STAGED_ACTIVE_MAX_DECODED_BYTES)
-            || self
-                .staged_active_decoded_cells
-                .checked_add(budget.decoded_cells)
-                .is_none_or(|total| total > STAGED_ACTIVE_MAX_CELL_BUDGET)
-        {
+        if !self.admits(&budget) {
             return Err("display_stage_active_budget_exceeded");
         }
         Ok(StagedDisplayAdmission {
@@ -1638,39 +1616,58 @@ impl Terminal {
         })
     }
 
-    /// Decode an MZ payload into the reusable rows buffer, its copies and
-    /// session epoch resolved against this grid's own MZ state.
+    /// Whether a frame that takes `budget` fits beside those staged.
+    fn admits(&self, budget: &StagedDisplayBudget) -> bool {
+        self.staged_active_wire_bytes
+            .checked_add(budget.wire_bytes)
+            .is_some_and(|total| total <= STAGED_ACTIVE_MAX_WIRE_BYTES)
+            && self
+                .staged_active_decoded_bytes
+                .checked_add(budget.decoded_bytes)
+                .is_some_and(|total| total <= STAGED_ACTIVE_MAX_DECODED_BYTES)
+            && self
+                .staged_active_decoded_cells
+                .checked_add(budget.decoded_cells)
+                .is_some_and(|total| total <= STAGED_ACTIVE_MAX_CELL_BUDGET)
+    }
+
+    /// Decode an MZ payload into the reusable rows buffer against this grid's
+    /// own MZ state, and complete `budget` with what it takes. The frame's
+    /// generation and sequence name it as the daemon names it; a snapshot is
+    /// datagram 0 of its generation.
     fn decode_mz_frame(
         &mut self,
         data: &[u8],
+        stream: merkur_codec::StreamHeader,
         header: FrameHeader,
-        rows_len: usize,
+        budget: &mut StagedDisplayBudget,
     ) -> Option<StagedDisplayValidation> {
         #[cfg(test)]
         {
             self.display_frame_decode_count = self.display_frame_decode_count.saturating_add(1);
         }
-        // The datagram's generation and sequence name its trace and the rows
-        // its copies read, as the daemon's names them; a snapshot is
-        // datagram 0 of its generation.
-        let (generation, seq) = merkur_codec::parse_stream_header(data)
-            .map_or((0, 0), |stream| (stream.generation, stream.seq));
         let decoded = self.display_mz.decode(
-            generation,
-            seq,
-            header.presentation_id,
+            stream.generation,
+            stream.seq,
+            Shown::of(&header, false),
             &data[DISPLAY_COMPRESSED_PAYLOAD_OFFSET..],
             header.row_count,
-            rows_len,
             &mut self.display_decoded_rows,
         );
         match decoded {
-            Ok(()) => self.validate_decoded_rows(header),
-            Err(merkur_codec::mz::MzError::Unresolved) => {
+            Ok(()) => {
+                budget.decoded_bytes = self.display_decoded_rows.len();
+                if !self.admits(budget) {
+                    self.last_error = Some(String::from("display_stage_active_budget_exceeded"));
+                    return None;
+                }
+                self.validate_decoded_rows(header)
+            }
+            Err(MzError::Unresolved | MzError::Late) => {
                 self.last_error = Some(String::from(DISPLAY_REFERENCE_UNRESOLVED));
                 None
             }
-            Err(merkur_codec::mz::MzError::Corrupt) => {
+            Err(MzError::Corrupt) => {
                 self.last_error = Some(String::from("compressed_display_mz_invalid"));
                 None
             }
@@ -1785,7 +1782,6 @@ impl Terminal {
             );
             let applied = self.apply_validated_frame(
                 validation.header,
-                staged.generation,
                 snapshot,
                 seq,
                 validation.graphics.as_mut(),
@@ -1996,15 +1992,12 @@ impl Terminal {
                 return false;
             }
         };
-        let generation =
-            merkur_codec::parse_stream_header(data).map_or(0, |stream| stream.generation);
-        self.apply_validated_frame(header, generation, snapshot, seq, None)
+        self.apply_validated_frame(header, snapshot, seq, None)
     }
 
     fn apply_validated_frame(
         &mut self,
         header: FrameHeader,
-        generation: u32,
         snapshot: bool,
         seq: u32,
         reserved: Option<&mut Vec<(u16, merkur_graphics::projection::RowFragments)>>,
@@ -2092,25 +2085,6 @@ impl Terminal {
         let mut shadow_authority_changed = false;
         for row in self.frame_rows_scratch.iter().copied() {
             let row_index = usize::from(row.row_index);
-            let cells = &self.frame_cells_scratch[row.cells_start..row.cells_end];
-            // Every complete row a frame carries is history a reference may
-            // name, as the frame carried it, whether or not the grid takes it;
-            // a snapshot is datagram 0 of its generation.
-            let known_hash = if row.left == 0 && cells.len() == cols {
-                self.display_mz.history.record(
-                    generation,
-                    if snapshot { 0 } else { seq },
-                    row.row_index,
-                    cells,
-                    header.cols,
-                )
-            } else {
-                None
-            };
-            #[cfg(test)]
-            if known_hash.is_some() {
-                self.row_hash_computations += 1;
-            }
             // ACK-baseline deltas can contain disjoint cells from a shared
             // baseline. Reject the entire stale row, not just overlapping
             // cells, so reordering cannot restore older omitted content.
@@ -2135,15 +2109,6 @@ impl Terminal {
                     authoritative_revision,
                 )
             };
-            let publish_hash = known_hash.filter(|_| {
-                applied_cells == cols
-                    && row.graphics_start == row.graphics_end
-                    && self
-                        .graphics
-                        .as_ref()
-                        .and_then(|graphics| graphics.digest(row_index))
-                        .is_none()
-            });
             let applied = applied_cells > 0;
             // Authority advances even when a repair carries the exact content
             // already present. Ordering and prediction evidence are not damage.
@@ -2156,7 +2121,7 @@ impl Terminal {
             }
             // A link is hashed but never drawn, so a row whose only change is
             // a link id is stale in `row_hashes` without being damage.
-            if links_changed && damage.is_none() && publish_hash.is_none() {
+            if links_changed && damage.is_none() {
                 mark_row_hash_dirty(
                     &mut self.row_hash_all_dirty,
                     &mut self.row_hash_dirty,
@@ -2167,34 +2132,13 @@ impl Terminal {
             if let Some((first, last)) = damage {
                 widen_damaged_cells(&mut self.presentation_dirty_cells[row_index], first, last);
                 shadow_authority_changed |= shadow_row == Some(row_index);
-                if publish_hash.is_none() {
-                    mark_row_hash_dirty(
-                        &mut self.row_hash_all_dirty,
-                        &mut self.row_hash_dirty,
-                        &mut self.row_hash_dirty_list,
-                        row.row_index,
-                    );
-                }
+                mark_row_hash_dirty(
+                    &mut self.row_hash_all_dirty,
+                    &mut self.row_hash_dirty,
+                    &mut self.row_hash_dirty_list,
+                    row.row_index,
+                );
                 visually_changed_rows += 1;
-            }
-            if let Some(hash) = publish_hash {
-                // Every cell and link id was replaced; write_cell round-trips
-                // the decoded digest fields. Graphics replacements below and
-                // later frames invalidate this publication through the same flag.
-                #[cfg(debug_assertions)]
-                {
-                    let reference = hash_row(
-                        self.term.grid(),
-                        Line(i32::from(row.row_index)),
-                        cols,
-                        &[],
-                        None,
-                        &mut self.hash_digest_scratch,
-                    );
-                    debug_assert_eq!(hash, reference);
-                }
-                self.row_hashes[row_index] = hash;
-                self.row_hash_dirty[row_index] = false;
             }
         }
 
@@ -2341,8 +2285,7 @@ impl Terminal {
         self.damaged_cells.clear();
         self.damaged_cells.resize(usize::from(rows.max(1)), None);
         self.damaged_rows.clear();
-        // The MZ rows and epochs outlive the resize: the generation its
-        // snapshot opens copies the rows the old size held.
+        // What MZ frames are read against outlives the resize.
         self.display_row_versions.clear();
         self.display_row_versions
             .resize(usize::from(rows.max(1)), 0);
@@ -3963,14 +3906,6 @@ impl Terminal {
     /// The caller owns presentation eligibility; decode and ACK never wait here.
     /// A steady sparse commit copies changed cell spans into retained storage.
     pub fn commit_presentation_state(&mut self) -> u32 {
-        let revision = self.commit_presentation();
-        // A presentation just committed, so the decode path is idle: build one
-        // declared MZ session epoch, if one waits.
-        self.display_mz.build_pending();
-        revision
-    }
-
-    fn commit_presentation(&mut self) -> u32 {
         let rows = self.term.grid().screen_lines();
         let cols = self.term.grid().columns();
         if let Some(graphics) = self.graphics.as_mut() {

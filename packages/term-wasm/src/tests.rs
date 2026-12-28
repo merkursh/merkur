@@ -694,58 +694,6 @@ fn linked_rows_hash_like_the_daemon_and_a_link_only_change_dirties_the_hash() {
 }
 
 #[test]
-fn complete_row_reuses_the_single_history_hash() {
-    let mut terminal = Terminal::new_headless(16, 2);
-    terminal.refresh_row_hashes();
-    terminal.row_hash_computations = 0;
-    let frame = text_rows_frame(FrameKind::Delta, 16, 2, &[(0, 'x')]);
-    assert!(terminal.apply_delta_seq(&frame, 1));
-    terminal.refresh_row_hashes();
-    assert_eq!(terminal.row_hash_computations, 1);
-    assert_row_hashes_match_oracle(&mut terminal, "single history hash");
-}
-
-#[test]
-fn known_hash_publish_and_later_mutation_share_the_dirty_flag() {
-    let mut terminal = Terminal::new_headless(16, 2);
-    terminal.refresh_row_hashes();
-    let partial = test_frame_with_rows(
-        FrameKind::Delta,
-        16,
-        2,
-        RowRef {
-            row_index: 0,
-            left: 3,
-            cells: &[test_cell('p')],
-            graphics: &[],
-        },
-    );
-    let full = text_rows_frame(FrameKind::Delta, 16, 2, &[(0, 'x')]);
-    assert!(terminal.apply_delta_seq(&partial, 1));
-    assert!(terminal.apply_delta_seq(&full, 2));
-    assert_eq!(terminal.row_hash_dirty_list, [0]);
-    assert!(!terminal.row_hash_dirty[0]);
-    terminal.row_hash_computations = 0;
-    terminal.refresh_row_hashes();
-    assert_eq!(
-        terminal.row_hash_computations, 0,
-        "skip obsolete list entry"
-    );
-    assert!(terminal.apply_delta_seq(&full, 3));
-    assert!(terminal.apply_delta_seq(&partial, 4));
-    assert!(terminal.row_hash_dirty[0]);
-    terminal.row_hash_computations = 0;
-    terminal.refresh_row_hashes();
-    assert_eq!(
-        terminal.row_hash_computations, 1,
-        "later span invalidates publication"
-    );
-    assert_row_hashes_match_oracle(&mut terminal, "full then partial");
-    assert!(terminal.apply_delta_seq(&full, 3));
-    assert_row_hashes_match_oracle(&mut terminal, "stale full row is history only");
-}
-
-#[test]
 fn a_full_row_with_rejected_cells_keeps_the_grid_hash_dirty() {
     let mut terminal = Terminal::new_headless(16, 2);
     terminal.refresh_row_hashes();
@@ -1020,8 +968,7 @@ fn incremental_row_hashes_track_every_grid_mutation() {
     assert_row_hashes_match_oracle(&mut terminal, "snapshot after resize");
 }
 
-/// Repeated complete rows in one drain publish each history hash directly.
-/// The final publication stays correct with no grid hash pass at refresh.
+/// Repeated complete rows in one drain are hashed once, as the last left them.
 #[test]
 fn one_refresh_covers_every_frame_of_a_drain() {
     const COLS: u16 = 16;
@@ -1035,9 +982,7 @@ fn one_refresh_covers_every_frame_of_a_drain() {
         let delta = text_rows_frame(FrameKind::Delta, COLS, ROWS, &[(3, fill)]);
         assert!(terminal.apply_presented_delta_seq(&delta, 2 + index as u32));
     }
-    // Each complete row already published its history hash.
-    assert!(terminal.row_hash_dirty_list.is_empty());
-    assert!(!terminal.row_hash_dirty[3]);
+    assert_eq!(terminal.row_hash_dirty_list, [3]);
 
     assert_row_hashes_match_oracle(&mut terminal, "coalesced drain");
 }
@@ -1503,11 +1448,10 @@ fn a_keystroke_dirties_only_the_cells_it_changed() {
     assert_eq!(predicted.cell_version, version);
 }
 
-/// The MZ frame of a raw test frame, as the daemon writes it: the header, the
-/// row-layout length, then the coded rows.
+/// The MZ frame of a raw test frame, as the daemon writes it: the header, then
+/// the coded rows.
 fn compressed_test_frame(frame: &[u8]) -> Vec<u8> {
     let rows_offset = STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES;
-    let rows = &frame[rows_offset..];
     let mut wire = frame[..rows_offset].to_vec();
     wire[0] = MSG_TYPE_DISPLAY_PATCH;
     wire[DISPLAY_GENERATION_OFFSET..DISPLAY_GENERATION_OFFSET + 4]
@@ -1519,18 +1463,7 @@ fn compressed_test_frame(frame: &[u8]) -> Vec<u8> {
     };
     wire[DISPLAY_SEQ_OFFSET..DISPLAY_SEQ_OFFSET + 4].copy_from_slice(&seq.to_be_bytes());
     wire[DISPLAY_HEADER_FLAGS_OFFSET] |= DISPLAY_HEADER_FLAG_COMPRESSED_MZ;
-    wire.extend_from_slice(&(rows.len() as u32).to_be_bytes());
-    let encoded = merkur_codec::mz::MzEncoder::default()
-        .encode_rows(
-            rows,
-            parse_frame_header(frame).unwrap().row_count,
-            &merkur_codec::mz::NoHistory,
-            None,
-            None,
-            &mut wire,
-        )
-        .expect("MZ codes the rows");
-    assert_eq!(encoded.rows_len, rows.len());
+    wire.extend(merkur_codec::mz::encode_alone(frame).expect("MZ codes the rows"));
     restamp_test_body_len(&mut wire);
     wire
 }
@@ -1791,23 +1724,36 @@ fn slice_and_fused_reader_preserve_identical_authority_across_wrap_and_rejection
     );
     assert_terminal_authority_eq(&slice, &fused, COLS, ROWS);
 
-    // A malformed final row must reject before any earlier row lands.
+    // A malformed final row must reject before any earlier row lands. MZ has no way to name a
+    // row the grid lacks, so its frame ends early instead.
     let rejected = text_rows_frame(
         FrameKind::Delta,
         COLS,
         ROWS,
         &[(0, 'q'), (1, 'r'), (ROWS, 's')],
     );
+    let whole = text_rows_frame(FrameKind::Delta, COLS, ROWS, &[(0, 'q'), (1, 'r'), (2, 's')]);
+    let mut cut = compressed_test_frame(&whole);
+    cut.pop();
+    restamp_test_body_len(&mut cut);
+    let handle = stage_test_frame(&mut fused, &cut);
     assert_eq!(
-        apply_both(&mut slice, &mut fused, &rejected, false, 3),
+        (
+            slice.apply_presented_delta_seq(&rejected, 3),
+            handle != 0 && fused.apply_presented_staged_delta_seq(handle, 3)
+        ),
         (false, false)
     );
+    fused.release_staged_frame(handle);
     assert_terminal_authority_eq(&slice, &fused, COLS, ROWS);
     assert_eq!(
         slice.last_error.as_deref(),
         Some("display_row_range_invalid")
     );
-    assert_eq!(slice.last_error, fused.last_error);
+    assert_eq!(
+        fused.last_error.as_deref(),
+        Some("compressed_display_mz_invalid")
+    );
 }
 
 #[test]
@@ -2285,37 +2231,6 @@ fn compressed_frame_stages_applies_and_reuses_its_handle_slot() {
     let reused = stage_test_frame(&mut terminal, &wire);
     assert_eq!(reused, handle);
     terminal.release_staged_frame(reused);
-}
-
-#[test]
-fn compressed_frame_rejects_oversized_advertised_rows_before_allocating() {
-    let cells = [test_cell('z')];
-    let frame = test_frame(
-        FrameKind::Delta,
-        2,
-        RowRef {
-            graphics: &[],
-            row_index: 0,
-            left: 0,
-            cells: &cells,
-        },
-    );
-    let mut wire = compressed_test_frame(&frame);
-    wire[DISPLAY_COMPRESSED_LENGTH_OFFSET..DISPLAY_COMPRESSED_LENGTH_OFFSET + 4]
-        .copy_from_slice(&u32::MAX.to_be_bytes());
-    let mut terminal = Terminal::new(2, 1);
-
-    assert_eq!(stage_test_frame(&mut terminal, &wire), 0);
-    assert_eq!(
-        terminal.last_error.as_deref(),
-        Some("compressed_display_rows_too_large")
-    );
-    assert!(
-        terminal
-            .staged_frame_pool
-            .iter()
-            .all(|buffer| buffer.capacity() <= wire.len())
-    );
 }
 
 #[test]

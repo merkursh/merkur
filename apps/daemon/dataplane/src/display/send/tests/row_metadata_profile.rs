@@ -146,7 +146,7 @@ fn full_pipeline() {
         let mut allocated_bytes = 0usize;
         let mut packets = 0usize;
         let mut wire_bytes = 0usize;
-        let mut copied = 0usize;
+        let mut learnt = 0usize;
         let warmups = if matches!(shape, "log" | "history") {
             12_000
         } else {
@@ -250,7 +250,7 @@ fn full_pipeline() {
                     fingerprint.write(wire);
                     packets += 1;
                     wire_bytes += wire.len();
-                    copied += usize::from(datagram.history_copies);
+                    learnt += usize::from(datagram.mz_told.is_some());
                 }
             }
             // Delivery and exact immediate ACK provenance sit outside capture.
@@ -260,14 +260,7 @@ fn full_pipeline() {
                 for datagram in &datagrams {
                     shared.push(crate::display::mz_peer::MzFact::Applied {
                         seq: datagram.seq,
-                        rows: datagram
-                            .rows
-                            .iter()
-                            .filter(|row| row.complete)
-                            .map(|row| (row.row, row.cells.clone()))
-                            .collect(),
-                        fold: datagram.mz_fold,
-                        declared: datagram.mz_declared,
+                        told: datagram.mz_told,
                     });
                 }
             }
@@ -277,7 +270,7 @@ fn full_pipeline() {
             terminal.clear_dirty();
         }
         println!(
-            "ROW_PIPELINE shape={shape} instructions={} ns={} allocations={} allocated_bytes={} packets={} wire_bytes={} history_copies={copied} attempts={} fingerprint={:016x}",
+            "ROW_PIPELINE shape={shape} instructions={} ns={} allocations={} allocated_bytes={} packets={} wire_bytes={} mz={learnt} attempts={} fingerprint={:016x}",
             retired as f64 / ROUNDS as f64,
             nanos as f64 / ROUNDS as f64,
             allocations as f64 / ROUNDS as f64,

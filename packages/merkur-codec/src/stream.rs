@@ -27,7 +27,7 @@ pub const DISPLAY_SEQ_OFFSET: usize = 6;
 pub const DISPLAY_GENERATION_OFFSET: usize = 10;
 pub const DISPLAY_BASE_SEQ_OFFSET: usize = 14;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StreamHeader {
     pub msg_type: u8,
     pub flags: u8,

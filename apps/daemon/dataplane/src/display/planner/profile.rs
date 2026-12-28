@@ -133,7 +133,6 @@ fn capture(cols: u16, rows: u16, entropy: bool) -> Vec<CapturedRow> {
 fn planning_context(model: &PeerDisplayPlanningModel) -> PlanningContext {
     let carrier = model.carrier_quote(1, CarrierDeliveryQuote::default());
     PlanningContext {
-        earliest_uncompressed_send_us: carrier.preparation_slack_us(),
         carrier,
         alternate_carrier: None,
         datagram_max_payload_bytes: DisplayPolicy::DATAGRAM_MAX_PAYLOAD_BYTES,
@@ -142,7 +141,6 @@ fn planning_context(model: &PeerDisplayPlanningModel) -> PlanningContext {
         initial_fec_group_len: 0,
         initial_fec_group_max_bytes: 0,
         receiver_service_debt_us: model.receiver_service_debt_us(),
-        mz_declaration_bytes: 0,
         higher_priority_preparation_jobs: 0,
         successor_waiting: false,
     }
@@ -281,8 +279,6 @@ impl Worker {
         rows: &[CapturedRow],
         critical: bool,
         representation: Representation,
-        profiles: &[PeerPlanningSnapshot; CONTENT_CLASSES],
-        context: PlanningContext,
         job: &mut Job,
     ) -> bool {
         let mut class_bytes = [0usize; CONTENT_CLASSES];
@@ -298,12 +294,12 @@ impl Worker {
             }
             self.payload.clear();
             self.mz
-                .encode_rows(
-                    &self.span,
+                .encode(
+                    &mut merkur_codec::mz::MzSender::default(),
+                    false,
+                    merkur_codec::mz::Shown::default(),
                     u16::try_from(rows.len()).expect("a grid's rows"),
-                    &merkur_codec::mz::NoHistory,
-                    None,
-                    None,
+                    &self.span,
                     &mut self.payload,
                 )
                 .expect("captured rows code");
@@ -317,20 +313,8 @@ impl Worker {
                 class,
                 modeled_sender_service_us(raw_bytes),
             );
-            let compressed_bytes = HEADER_BYTES + 4 + compressed.len();
-            if compressed_bytes >= raw_bytes {
-                (raw_bytes, true)
-            } else {
-                let used = choose_after_compression(
-                    profiles[class.index()],
-                    raw_bytes,
-                    compressed_bytes,
-                    context,
-                ) == Representation::Compressed;
-                let wire = if used { compressed_bytes } else { raw_bytes };
-
-                (wire, true)
-            }
+            let compressed_bytes = HEADER_BYTES + compressed.len();
+            (compressed_bytes.min(raw_bytes), true)
         } else {
             (raw_bytes, false)
         };
@@ -341,8 +325,8 @@ impl Worker {
             return achieved;
         }
         let keep = (rows.len() * WIRE_CAP / wire_bytes).clamp(1, rows.len() - 1);
-        let first = self.emit(&rows[..keep], critical, representation, profiles, context, job);
-        let second = self.emit(&rows[keep..], critical, representation, profiles, context, job);
+        let first = self.emit(&rows[..keep], critical, representation, job);
+        let second = self.emit(&rows[keep..], critical, representation, job);
         second || first || achieved
     }
 
@@ -448,7 +432,7 @@ impl Worker {
                     class_bytes[row.planned.class.index()] += row.planned.bytes;
                 }
                 let emitted_before = self.batches.len();
-                let actual = self.emit(span, critical, representation, &local, context, &mut job);
+                let actual = self.emit(span, critical, representation, &mut job);
                 let predicted_raw_bytes =
                     HEADER_BYTES + span.iter().map(|row| row.planned.bytes).sum::<usize>();
                 if actual {
@@ -528,7 +512,6 @@ fn derive_work(
             key.0,
             key.1,
             predicted,
-            context.mz_declaration_bytes,
             end == start + 1,
             WIRE_CAP,
             context.datagram_max_payload_bytes,

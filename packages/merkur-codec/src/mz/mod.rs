@@ -1,35 +1,32 @@
-//! MZ, the display codec for row payloads: one rANS stream over the row
-//! layout, every field coded in its own adaptive context, starting each frame
-//! from a trained prior or from the session's own tables, with copies of items
-//! the receiver already holds.
+//! MZ, the display codec for row payloads: every decision a screen's rows take, priced by a mix
+//! of what the rows around it, the rows it replaces and the session so far suggest, on one rANS
+//! stream.
 //!
-//! The decoder writes row-layout bytes, so the one row validator reads an MZ
-//! frame exactly as it reads a raw one.
+//! [`walk`] is the one description of a frame, taken by the encoder, the decoder and the learner
+//! alike, over a model that starts from what training left (`model_data`) and learns only from
+//! datagrams the browser acknowledged ([`sync`]). The decoder writes row-layout bytes, so the one
+//! row validator reads an MZ frame exactly as it reads a raw one.
 
+mod arena;
+mod coder;
 mod frame;
-mod history;
-mod model;
+mod layout;
 mod model_data;
-mod nibble;
-mod session;
+mod predict;
+mod screen;
+mod sync;
 #[doc(hidden)]
 pub mod train;
+mod walk;
+pub use frame::{MzEncoder, MzRowCost, encode_alone};
+pub use predict::Trained;
+pub use screen::Item;
+pub use sync::{MZ_REACH, MZ_WAITING_BYTES, MzError, MzHead, MzReceiver, MzSender, MzTold};
+pub use walk::{Entry, Rows, Shown};
 
-pub use frame::{
-    MZ_TWO_STATE_MIN_ROW_BYTES, MzCandidate, MzDecoder, MzEncoded, MzEncoder, MzError,
-    MzFrameMetadata, MzItem, MzMatches, MzRow, MzRowCost, MzSources, NoHistory,
-    encode_full_row_entry, entry_items, full_row_entry_bytes, item_hash, pair_hash, stream_bits,
-    stream_ways,
-};
-pub use history::{
-    MZ_HISTORY_BYTES, MZ_REFERENCE_DATAGRAMS, MzGenerations, MzLedger, MzStore, RowHistory,
-    previous_generation,
-};
-pub use session::{
-    MZ_DECLARATION_REACH, MZ_EPOCH_DATAGRAMS, MzEpochDeclaration, MzEpochError, MzReceiver, MzSession,
-    MzTracePool, SessionModel,
-    next_epoch_id,
-};
+fn trained() -> &'static Trained {
+    &model_data::TRAINED
+}
 
 #[cfg(test)]
 mod tests;

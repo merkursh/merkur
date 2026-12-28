@@ -115,14 +115,12 @@ export const DISPLAY_PATCH_FLAG_DEMAND_PROMPT = 1 << 5;
  */
 export const DISPLAY_PATCH_FLAG_DEMAND_AWAITS_GRANT = 1 << 7;
 /**
- * The body is an MZ payload behind the row-body length, the one display payload
- * codec. Its references resolve against the receiver's own row history,
- * counted back from the frame's presentation id.
+ * The body is an MZ payload, the one display payload codec, coded against what the
+ * datagrams the browser acknowledged taught both ends.
  */
 export const DISPLAY_HEADER_FLAG_COMPRESSED_MZ = 1 << 0;
 export const DISPLAY_HEADER_FLAG_FEC_PROTECTED = 1 << 1;
-export const DISPLAY_COMPRESSED_LENGTH_OFFSET = DISPLAY_ROWS_OFFSET;
-export const DISPLAY_COMPRESSED_PAYLOAD_OFFSET = DISPLAY_COMPRESSED_LENGTH_OFFSET + 4;
+export const DISPLAY_COMPRESSED_PAYLOAD_OFFSET = DISPLAY_ROWS_OFFSET;
 /// Mirrors `merkur_codec::VERSION`; `display-stream.test.ts` pins them
 /// together. 13 is a hard cut from 12, carrying two shape changes at once: the
 /// row prefix's `cell_count` gave up its top bit to
@@ -181,7 +179,9 @@ export const DISPLAY_COMPRESSED_PAYLOAD_OFFSET = DISPLAY_COMPRESSED_LENGTH_OFFSE
 /// Version 39 sends a datagram's header as what differs from an acknowledged one;
 /// the layouts above are what it expands to.
 /// Version 40 retrains the MZ prior and codes rows in more contexts; the layouts are unchanged.
-export const DISPLAY_PROTOCOL_VERSION = 40;
+/// Version 41 replaces the MZ coder: both ends teach one model with the same acknowledged
+/// datagrams, and a compressed frame no longer says how long its rows are.
+export const DISPLAY_PROTOCOL_VERSION = 41;
 export const DISPLAY_FEC_HEADER_BYTES = 16;
 /**
  * Bytes of the length stripe at the head of every recovery shard: the frames

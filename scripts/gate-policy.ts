@@ -146,12 +146,7 @@ export const RULES: readonly Rule[] = [
   },
   {
     name: 'miri',
-    globs: [
-      'scripts/miri-tests.ts',
-      'packages/merkur-fec/**',
-      'packages/merkur-codec/src/mz/**',
-      'apps/tui/src/sensitive.rs',
-    ],
+    globs: ['scripts/miri-tests.ts', 'packages/merkur-fec/**', 'apps/tui/src/sensitive.rs'],
     exclude: ['**/*.md'],
     effects: { deferred: ['test:miri'] },
     note: 'The modules whose unsafe code is arithmetic on memory, and their runner. Miri interprets their tests on a pinned nightly (`bun run setup:miri`) and fails on a load, store or borrow Rust’s rules forbid, which a native test run executes without noticing.',

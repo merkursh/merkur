@@ -1,317 +1,372 @@
-//! Moving the prior toward row traffic. Nothing on a display path runs this:
-//! `mz_train_model` in the dataplane's simulator replays recorded sessions
-//! through the production daemon and hands every sent frame's symbol trace here.
-//!
-//! Training starts from the compiled-in model, not from nothing: the recordings
-//! in reach cover fewer programs than the model has seen, and a table they never
-//! touch keeps what it knows.
+//! Learn the trained contexts and weights from recorded sessions.
 #![expect(
-    clippy::indexing_slicing,
     clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
     clippy::expect_used,
-    reason = "an offline training run over its own counts, whose tables fit the model \
-              format by construction; a defect stops the run, never a session"
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    reason = "one offline training run over its own counts, whose tables fit the model"
 )]
 
-use super::model::{FIELDS, KEYS, Prior, StaticModel, TableSet, field_of, static_model};
-use super::nibble::{Cdf, PROB_SCALE};
-use std::collections::BTreeMap;
+use super::arena::Undo;
+use super::coder::Follow;
+use super::predict::{Learned, ONE, Trained, alone_place, line_place, pack};
+use super::screen::Item;
+use super::walk::{Model, Rows, Shown, WORTHS};
 
-/// Every rate accepted by the unchanged model reader.
-const RATES: std::ops::RangeInclusive<u8> = 1..=8;
-/// A table's frame boundary, outside its sixteen-symbol alphabet.
-const RESET: u8 = 16;
-/// High table first, then the sixteen low tables.
-const TABLES: usize = 17;
-/// How many symbols a compiled-in table counts as against the recordings'.
-const MODEL_WEIGHT: f64 = 64.0;
-/// The same for its field's tables, where a context gets its first set.
-const FIELD_WEIGHT: f64 = 16.0;
-/// Symbols one recording trains with, a frame counting one more; a longer one gives evenly
-/// spaced frames. Without it the few recordings that print the most decide the model.
-const RECORDING_SYMBOLS: usize = 30_000;
-/// What a low table costs the model, in bits.
-const LOW_TABLE_BITS: f64 = 32.0 * 8.0;
-
-struct Samples {
-    symbols: [Vec<u8>; TABLES],
-    last_frame: [usize; TABLES],
+/// One sent frame.
+#[derive(Clone)]
+pub struct Frame {
+    pub shown: Shown,
+    pub rows: Rows,
 }
 
-impl Default for Samples {
-    fn default() -> Self {
-        Self {
-            symbols: core::array::from_fn(|_| Vec::new()),
-            last_frame: [usize::MAX; TABLES],
+/// Parse a frame's row-layout bytes.
+pub fn frame(shown: Shown, bytes: &[u8], count: u16) -> Option<Frame> {
+    let mut rows = Rows::default();
+    super::layout::parse(bytes, count, &mut rows)?;
+    let mut back = Vec::new();
+    super::layout::print(&rows, &mut back);
+    assert_eq!(back, bytes, "a layout has one form");
+    let _: Option<Item> = None;
+    Some(Frame { shown, rows })
+}
+
+/// The most row-layout bytes one recording teaches.
+const RECORDING_BYTES: usize = 600_000;
+
+fn follow(model: &mut Model, frames: &[Frame], cost: &mut f64) {
+    let mut spent = 0;
+    for frame in frames {
+        if spent > RECORDING_BYTES {
+            break;
         }
+        let mut rows = frame.rows.clone();
+        let count = rows.entries.len() as u16;
+        model
+            .frame(&mut Follow, &frame.shown, count, &mut rows, |_, _| ())
+            .expect("a parsed frame");
+        model.settle(&rows);
+        model.p.arena.commit(&mut Undo::default());
+        spent += rows.items.len() * 5;
     }
+    *cost += std::mem::take(&mut model.p.cost);
 }
 
-/// Symbol traces gathered from frames.
-#[derive(Default)]
-pub struct MzTrainer {
-    frames: Vec<Vec<u32>>,
-    /// Where the frames of the recording being replayed start.
-    recording: usize,
-}
-
-/// `counts` with `smooth` symbols of `base`, on the coder's exact frequency scale.
-fn normalize(counts: &[f64; 16], base: &Cdf, smooth: f64) -> Cdf {
-    let base = base.freqs();
-    let weights: [f64; 16] =
-        core::array::from_fn(|s| counts[s] + f64::from(base[s]) / f64::from(PROB_SCALE) * smooth);
-    let sum: f64 = weights.iter().sum();
-    let spare = f64::from(PROB_SCALE - 16);
-    let mut freqs = [0u16; 16];
-    let mut have = 0u32;
-    for (freq, weight) in freqs.iter_mut().zip(weights) {
-        *freq = 1 + (weight / sum * spare).floor() as u16;
-        have += u32::from(*freq);
-    }
-    let top = (0..16)
-        .max_by(|&a, &b| weights[a].total_cmp(&weights[b]).then(b.cmp(&a)))
-        .unwrap_or(0);
-    freqs[top] += (PROB_SCALE - have) as u16;
-    Cdf::from_freqs(&freqs)
-}
-
-fn table_cost(symbols: &[u8], initial: Cdf, rate: u8) -> f64 {
-    let mut table = initial;
-    let mut bits = 0.0;
-    for &s in symbols {
-        if s == RESET {
-            table = initial;
-        } else {
-            bits += f64::from(super::nibble::PROB_BITS)
-                - f64::from(table.start_freq(usize::from(s)).1).log2();
-            table.update(usize::from(s), u32::from(rate));
+/// Learn from `sessions` in the order given: `passes` over all, then the `slots` best contexts,
+/// then `settling` passes that fit the weights to those.
+pub fn train(
+    sessions: &[Vec<Frame>],
+    passes: u32,
+    settling: u32,
+    alone: usize,
+    line_bytes: usize,
+) -> Trained {
+    let blank: &'static Trained = Box::leak(Box::new(Trained {
+        alone: &[],
+        buckets: &[],
+        lines: &[],
+        weights: &[],
+    }));
+    let mut model = Model::new(blank);
+    model.fill(ONE / 10 * 3);
+    let mut learned = Learned::default();
+    for pass in 0..passes {
+        learned.slots.clear();
+        learned.gain = pass + 1 == passes;
+        let mut cost = 0.0;
+        for session in sessions {
+            let mut next = Model::new(blank);
+            next.carry(&model);
+            next.p.step = (480 / (1 + 2 * pass)).cast_signed();
+            next.p.learned = Some(learned);
+            follow(&mut next, session, &mut cost);
+            learned = next.p.learned.take().expect("just put there");
+            model = next;
         }
-    }
-    bits
-}
-
-/// Bits a symbol drawn from `old` costs from `new`.
-fn cross_cost(old: &Cdf, new: &Cdf) -> f64 {
-    let scale = f64::from(PROB_SCALE);
-    old.freqs()
-        .iter()
-        .zip(new.freqs())
-        .map(|(&old, new)| -f64::from(old) / scale * (f64::from(new) / scale).log2())
-        .sum()
-}
-
-/// A full set's table: its high one, then its sixteen low ones.
-fn table_of(set: &TableSet, t: usize) -> Cdf {
-    if t == 0 {
-        set.hi
-    } else {
-        set.lo[t - 1].expect("a full set")
-    }
-}
-
-/// `old`, a full set, moved toward `samples`, its tables counting as `weight` symbols each.
-///
-/// A table starts a frame and is then updated by every symbol, so a symbol's evidence goes to
-/// the starting table by the share of its probability that table still supplies. The integer
-/// update prices every candidate; only a measured improvement is retained.
-fn adapt(samples: &[&Samples], old: &TableSet, weight: f64) -> TableSet {
-    let mut best = (f64::INFINITY, *old);
-    for rate in RATES {
-        let decay = 1.0 - 1.0 / f64::from(1u32 << rate);
-        let mut set = TableSet { rate, ..*old };
-        // Another rate has to save a bit for every symbol the old one counts as.
-        let mut total = if rate == old.rate { 0.0 } else { weight };
-        for t in 0..TABLES {
-            let base = table_of(old, t);
-            let base_freqs = base.freqs();
-            let price = |initial: Cdf| -> f64 {
-                samples
-                    .iter()
-                    .map(|sample| table_cost(&sample.symbols[t], initial, rate))
-                    .sum::<f64>()
-                    + weight * cross_cost(&base, &initial)
-            };
-            let mut top = (price(base), base);
-            let mut initial = base;
-            let seen = samples.iter().any(|sample| !sample.symbols[t].is_empty());
-            for _ in 0..if seen { 10 } else { 0 } {
-                let freqs = initial.freqs();
-                let mut expected: [f64; 16] = core::array::from_fn(|s| {
-                    weight * f64::from(base_freqs[s]) / f64::from(PROB_SCALE)
-                });
-                for sample in samples {
-                    let (mut table, mut share) = (initial, 1.0);
-                    for &s in &sample.symbols[t] {
-                        if s == RESET {
-                            (table, share) = (initial, 1.0);
-                        } else {
-                            let s = usize::from(s);
-                            expected[s] +=
-                                share * f64::from(freqs[s]) / f64::from(table.start_freq(s).1);
-                            table.update(s, u32::from(rate));
-                            share *= decay;
-                        }
-                    }
-                }
-                initial = normalize(&expected, &base, 0.5);
-                let bits = price(initial);
-                if bits >= top.0 {
-                    break;
-                }
-                top = (bits, initial);
-            }
-            total += top.0;
-            if t == 0 {
-                set.hi = top.1;
-            } else {
-                set.lo[t - 1] = Some(top.1);
-            }
-        }
-        if total < best.0 {
-            best = (total, set);
-        }
-    }
-    best.1
-}
-
-fn set_bytes(set: &TableSet) -> usize {
-    4 + 1 + 32 + 2 + 32 * set.lo.iter().flatten().count()
-}
-
-impl MzTrainer {
-    /// Add one frame's symbol trace.
-    pub fn add_trace(&mut self, trace: &[u32]) {
-        if !trace.is_empty() {
-            self.frames.push(trace.to_vec());
-        }
-    }
-
-    /// The recording whose frames these were is over: keep its share of them.
-    pub fn end_recording(&mut self) {
-        let frames = self.frames.split_off(self.recording);
-        let symbols: usize = frames.iter().map(|frame| frame.len() + 1).sum();
-        let share = (RECORDING_SYMBOLS as f64 / symbols as f64).min(1.0);
-        let mut due = 0.0;
-        self.frames.extend(frames.into_iter().filter(|_| {
-            due += share;
-            let taken = due >= 1.0;
-            if taken {
-                due -= 1.0;
-            }
-            taken
-        }));
-        self.recording = self.frames.len();
-    }
-
-    /// Every context's symbols, table by table.
-    fn samples(&self) -> BTreeMap<u32, Samples> {
-        let mut per_key: BTreeMap<u32, Samples> = BTreeMap::new();
-        for (frame_index, frame) in self.frames.iter().enumerate() {
-            for &entry in frame {
-                let key = entry >> 9;
-                if key as usize >= KEYS {
-                    continue;
-                }
-                let t = if entry >> 8 & 1 == 0 {
-                    0
-                } else {
-                    1 + (entry >> 4 & 15) as usize
-                };
-                let sample = per_key.entry(key).or_default();
-                if sample.last_frame[t] != frame_index {
-                    sample.last_frame[t] = frame_index;
-                    sample.symbols[t].push(RESET);
-                }
-                sample.symbols[t].push((entry & 15) as u8);
-            }
-        }
-        per_key
-    }
-
-    /// The model data for `model_data.rs`: the compiled-in model moved toward the recordings.
-    /// Every context it has a set for keeps one; another gets one if it saves the recordings
-    /// more than it adds to the model.
-    pub fn model_data(&self) -> Vec<u8> {
-        let old = static_model();
-        let mut per_key = self.samples();
-        for key in (0..KEYS as u32).filter(|&key| old.context(key).is_some()) {
-            per_key.entry(key).or_default();
-        }
-        let fields: Vec<TableSet> = (0..FIELDS)
-            .map(|field| {
-                let samples: Vec<_> = per_key
-                    .iter()
-                    .filter(|(key, _)| field_of(**key) == field && old.context(**key).is_none())
-                    .map(|(_, sample)| sample)
-                    .collect();
-                adapt(&samples, old.field(field), MODEL_WEIGHT)
-            })
-            .collect();
-        let mut contexts = Vec::new();
-        for (&key, sample) in &per_key {
-            let field = &fields[field_of(key)];
-            // What low table `h` of `set` saves over the field's at the set's rate, and its cost.
-            let low = |set: &TableSet, h: usize| {
-                let own = table_cost(&sample.symbols[h + 1], table_of(set, h + 1), set.rate);
-                let shared = table_cost(&sample.symbols[h + 1], table_of(field, h + 1), set.rate);
-                (shared - own, own, shared)
-            };
-            if let Some(held) = old.context(key) {
-                let full = TableSet {
-                    lo: core::array::from_fn(|h| Some(*old.lo(key, h))),
-                    ..*held
-                };
-                let mut set = adapt(&[sample], &full, MODEL_WEIGHT);
-                let kept: [bool; 16] = core::array::from_fn(|h| {
-                    held.lo[h].is_some() || low(&set, h).0 > LOW_TABLE_BITS
-                });
-                for (lo, _) in set.lo.iter_mut().zip(kept).filter(|&(_, kept)| !kept) {
-                    *lo = None;
-                }
-                contexts.push((key, set));
-                continue;
-            }
-            let full = adapt(&[sample], field, FIELD_WEIGHT);
-            let mut set = full;
-            let mut bits = table_cost(&sample.symbols[0], full.hi, full.rate);
-            for (h, lo) in set.lo.iter_mut().enumerate() {
-                let (saved, own, shared) = low(&full, h);
-                if saved > LOW_TABLE_BITS {
-                    bits += own;
-                } else {
-                    *lo = None;
-                    bits += shared;
-                }
-            }
-            let shared: f64 = (0..TABLES)
-                .map(|t| table_cost(&sample.symbols[t], table_of(field, t), field.rate))
-                .sum();
-            if shared - bits > (set_bytes(&set) * 8) as f64 {
-                contexts.push((key, set));
-            }
-        }
-        StaticModel::write(&fields, &contexts)
-    }
-
-    /// `model_data.rs` for `data`.
-    pub fn model_source(data: &[u8]) -> String {
-        let mut source = String::from(
-            "// Generated by `mz_train_model` in apps/daemon/dataplane/src/display/small_updates.rs; do not edit.\n\
-             //\n\
-             // The MZ prior: a u32 context count, the field table sets, then each context's u32 key and\n\
-             // table set in key order. A table set is its u8 rate, its high table's 16 little-endian u16\n\
-             // frequencies, a u16 mask of the low tables it has, and each such low table's 16.\n\n\
-             pub(super) static MODEL: &[u8] = b\"\\\n",
+        eprintln!(
+            "pass {pass}: {:.0} bytes, {} contexts",
+            cost / 8.0,
+            learned.slots.len()
         );
-        for chunk in data.chunks(32) {
-            for byte in chunk {
-                source.push_str(&format!("\\x{byte:02x}"));
-            }
-            source.push_str("\\\n");
-        }
-        source.push_str("\";\n");
-        source
     }
+    let mut table = vec![0u16; alone];
+    let mut held: Vec<_> = learned
+        .slots
+        .iter()
+        .filter(|(_, held)| held.2 > 0.0)
+        .map(|(&key, &held)| (key, held))
+        .collect();
+    held.sort_by(|a, b| b.1.2.total_cmp(&a.1.2).then(a.0.cmp(&b.0)));
+    let mut kept = 0;
+    for &((line, _), (p, n, _)) in held.iter().filter(|held| held.0.1 == 0) {
+        let (group, check) = alone_place(line, alone);
+        if let Some(at) = (group..group + 4).find(|&at| table[at] == 0) {
+            table[at] = (check << 7) as u16 | u16::from(pack(p, n));
+            kept += 1;
+        }
+    }
+    let mut by_line: std::collections::BTreeMap<u32, Vec<(u8, u8, f32)>> =
+        std::collections::BTreeMap::new();
+    for &((line, node), (p, n, gain)) in held.iter().filter(|held| held.0.1 != 0) {
+        by_line
+            .entry(line)
+            .or_default()
+            .push((node, pack(p, n), gain));
+    }
+    // Each slot has to be worth its byte, each line its four more.
+    let chosen = |least: f32| -> Vec<(u32, Vec<(u8, u8)>)> {
+        by_line
+            .iter()
+            .filter_map(|(&line, nodes)| {
+                let mut nodes: Vec<_> = nodes
+                    .iter()
+                    .filter(|node| node.2 > least)
+                    .copied()
+                    .collect();
+                nodes.sort_by_key(|node| node.0);
+                let gain: f32 = nodes.iter().map(|node| node.2 - least).sum();
+                (gain > 4.0 * least)
+                    .then(|| (line, nodes.iter().map(|node| (node.0, node.1)).collect()))
+            })
+            .collect()
+    };
+    let (mut low, mut high) = (0.0f32, 1000.0f32);
+    for _ in 0..30 {
+        let middle = (low + high) / 2.0;
+        let bytes: usize = chosen(middle).iter().map(|line| 4 + line.1.len()).sum();
+        if bytes > line_bytes {
+            low = middle
+        } else {
+            high = middle
+        }
+    }
+    let chosen = chosen(high);
+    let count = chosen.len().div_ceil(2);
+    let mut buckets = vec![Vec::new(); count];
+    for (line, nodes) in &chosen {
+        let (bucket, check) = line_place(*line, count);
+        buckets[bucket].extend_from_slice(&check.to_le_bytes());
+        buckets[bucket].extend_from_slice(
+            &nodes
+                .iter()
+                .fold(0u16, |all, node| all | 1 << node.0)
+                .to_le_bytes(),
+        );
+        buckets[bucket].extend(nodes.iter().map(|node| node.1));
+    }
+    let mut starts = vec![0u16];
+    let mut lines = Vec::new();
+    for bucket in buckets {
+        lines.extend(bucket);
+        starts.push(u16::try_from(lines.len()).expect("within 64 KiB"));
+    }
+    eprintln!(
+        "alone {kept}, lines {} of {} bytes, buckets {count}, least gain {high:.2} bits",
+        chosen.len(),
+        lines.len()
+    );
+    let (alone, buckets, lines): (&'static [u16], &'static [u16], &'static [u8]) =
+        (table.leak(), starts.leak(), lines.leak());
+    let trained: &'static Trained = Box::leak(Box::new(Trained {
+        alone,
+        buckets,
+        lines,
+        weights: &[],
+    }));
+    for pass in 0..settling {
+        for session in sessions {
+            let mut next = Model::new(trained);
+            next.carry(&model);
+            next.p.step = (120 / (1 + 2 * pass)).cast_signed().max(16);
+            let mut cost = 0.0;
+            follow(&mut next, session, &mut cost);
+            model = next;
+        }
+    }
+    let mut weights: Vec<i8> = model
+        .weights()
+        .iter()
+        .map(|&weight| ((i32::from(weight) + i32::from(ONE) / 64) >> 8).clamp(-128, 127) as i8)
+        .collect();
+
+    let worths = model.worths();
+    debug_assert_eq!(worths.len(), WORTHS);
+    weights.extend(
+        worths
+            .iter()
+            .map(|worth| ((worth & 0xffff) >> 8) as i32 - 128)
+            .map(|worth| worth as i8),
+    );
+    Trained {
+        alone,
+        buckets,
+        lines,
+        weights: weights.leak(),
+    }
+}
+
+/// What a session costs, each frame coded against what was sent `delay` before it: for each
+/// frame its bytes, and how long coding, reading and following took in nanoseconds.
+pub fn replay(
+    trained: &'static Trained,
+    frames: &[(f64, Frame)],
+    delay: f64,
+    step: i32,
+) -> Vec<(usize, u64, u64, u64)> {
+    use std::time::Instant;
+    let mut model = Model::new(trained);
+    model.p.step = 0;
+    let mut kept = 0;
+    let (mut ranges, mut scratch, mut out) = (Vec::new(), Vec::new(), Vec::new());
+    let mut results: Vec<(usize, u64, u64, u64)> = Vec::new();
+    let mut read = Rows::default();
+    for (at, frame) in frames {
+        while let Some((sent, old)) = frames.get(kept)
+            && sent + delay <= *at
+        {
+            let started = Instant::now();
+            model.p.step = step;
+            let mut rows = old.rows.clone();
+            model
+                .frame(
+                    &mut Follow,
+                    &old.shown,
+                    rows.entries.len() as u16,
+                    &mut rows,
+                    |_, _| (),
+                )
+                .expect("sent");
+            model.settle(&rows);
+            model.p.arena.commit(&mut Undo::default());
+            model.p.step = 0;
+            results[kept].3 = started.elapsed().as_nanos() as u64;
+            kept += 1;
+        }
+        let mut rows = frame.rows.clone();
+        let count = rows.entries.len() as u16;
+        ranges.clear();
+        out.clear();
+        let started = Instant::now();
+        model
+            .frame(
+                &mut super::coder::Write {
+                    ranges: &mut ranges,
+                    since: (u16::MAX, u16::MAX),
+                },
+                &frame.shown,
+                count,
+                &mut rows,
+                |_, _| (),
+            )
+            .expect("parsed");
+        super::coder::code(
+            &ranges,
+            &[ranges.len() as u32],
+            &mut [super::frame::MzRowCost::default()],
+            &mut scratch,
+            &mut out,
+        );
+        model.p.arena.roll_back();
+        let coded = started.elapsed().as_nanos() as u64;
+        DECISIONS.fetch_add(ranges.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        CODING.fetch_add(coded, std::sync::atomic::Ordering::Relaxed);
+        read.clear();
+        let started = Instant::now();
+        let mut io = super::coder::Read::new(&out).expect("a state");
+        model
+            .frame(&mut io, &frame.shown, count, &mut read, |_, _| ())
+            .expect("coded");
+        assert!(io.finished());
+        model.p.arena.roll_back();
+        let took = started.elapsed().as_nanos() as u64;
+        assert_eq!(read.items, frame.rows.items);
+        assert_eq!(read.entries, frame.rows.entries);
+        // The state's leading zero bytes are not sent.
+        let bytes = out.len() - out.iter().take(3).take_while(|&&byte| byte == 0).count();
+        results.push((bytes, coded, took, 0));
+    }
+    results
+}
+
+pub static DECISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static CODING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Code one frame over and over: nanoseconds a decision, decisions, bytes, contexts a decision.
+pub fn bench(trained: &'static Trained, frame: &Frame) -> (f64, usize, usize, f64, f64) {
+    let mut model = Model::new(trained);
+    let (mut ranges, mut scratch, mut out) = (Vec::new(), Vec::new(), Vec::new());
+    let count = frame.rows.entries.len() as u16;
+    let mut rows = frame.rows.clone();
+    let started = std::time::Instant::now();
+    for _ in 0..200 {
+        ranges.clear();
+        out.clear();
+        model
+            .frame(
+                &mut super::coder::Write {
+                    ranges: &mut ranges,
+                    since: (u16::MAX, u16::MAX),
+                },
+                &frame.shown,
+                count,
+                &mut rows,
+                |_, _| (),
+            )
+            .expect("parsed");
+        super::coder::code(
+            &ranges,
+            &[ranges.len() as u32],
+            &mut [super::frame::MzRowCost::default()],
+            &mut scratch,
+            &mut out,
+        );
+        model.p.arena.roll_back();
+    }
+    let coded = started.elapsed().as_nanos() as f64 / 200.0;
+    let started = std::time::Instant::now();
+    let mut read = Rows::default();
+    for _ in 0..200 {
+        read.clear();
+        let mut io = super::coder::Read::new(&out).expect("a state");
+        model
+            .frame(&mut io, &frame.shown, count, &mut read, |_, _| ())
+            .expect("coded");
+        model.p.arena.roll_back();
+    }
+    let took = started.elapsed().as_nanos() as f64 / 200.0;
+    (
+        coded / 1e3,
+        ranges.len(),
+        out.len(),
+        coded / ranges.len() as f64,
+        took / 1e3,
+    )
+}
+
+pub fn print_rows(frame: &Frame, out: &mut Vec<u8>) {
+    super::layout::print(&frame.rows, out);
+}
+
+/// `model_data.rs` for what was learnt.
+pub fn model_source(trained: &Trained) -> String {
+    use std::fmt::Write as _;
+    fn rows<T: std::fmt::Display>(out: &mut String, name: &str, values: &[T]) {
+        writeln!(out, "    {name}: &[").expect("a string takes writes");
+        for values in values.chunks(24) {
+            let values: Vec<String> = values.iter().map(ToString::to_string).collect();
+            writeln!(out, "        {},", values.join(", ")).expect("a string takes writes");
+        }
+        out.push_str("    ],\n");
+    }
+    let mut out = String::from(
+        "// Generated by `mz_train_model` from `experiments/small-updates/training`; do not edit.\n\n\
+         pub(super) static TRAINED: super::predict::Trained = super::predict::Trained {\n",
+    );
+    rows(&mut out, "alone", trained.alone);
+    rows(&mut out, "buckets", trained.buckets);
+    rows(&mut out, "lines", trained.lines);
+    rows(&mut out, "weights", trained.weights);
+    out.push_str("};\n");
+    out
 }

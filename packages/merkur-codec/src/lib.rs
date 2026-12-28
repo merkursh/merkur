@@ -282,8 +282,12 @@ pub fn snapshot_graphics_budget(columns: u16, rows: u16) -> Option<usize> {
 /// what differs from an acknowledged one ([`link`]); one hash over the screen
 /// ([`check`]) replaces the digest of every row. Version 40 retrains the MZ
 /// prior, keeps fourteen recent colours a slot instead of eight, and codes run
-/// lengths, first columns and cell counts in more contexts.
-pub const VERSION: u8 = 40;
+/// lengths, first columns and cell counts in more contexts. Version 41 replaces the MZ
+/// coder: a mix of predictions prices every decision, copies of rows and
+/// session epochs give way to one model both ends teach with the same
+/// acknowledged datagrams, a payload says which of them its model has seen, and
+/// it no longer says how long its rows are.
+pub const VERSION: u8 = 41;
 pub const PATCH_FLAG_RESET: u8 = 1 << 0;
 pub const PATCH_FLAG_PRESENTATION_COHERENT: u8 = 1 << 1;
 pub const PATCH_FLAG_PRESENTATION_END: u8 = 1 << 2;
@@ -372,14 +376,11 @@ pub const DISPLAY_SCROLL_SERIAL_OFFSET: usize = STREAM_HEADER_BYTES + 47;
 /// [`FrameHeader::echo_horizon`]).
 pub const DISPLAY_ECHO_HORIZON_OFFSET: usize = STREAM_HEADER_BYTES + 51;
 pub const DISPLAY_PATCH_FLAGS_OFFSET: usize = STREAM_HEADER_BYTES + 1;
-/// Compressed frames preserve the complete display header so routing,
-/// assembly, and admission never need to decompress. The u32 at this offset
-/// is the decompressed row-payload length.
-pub const DISPLAY_COMPRESSED_LENGTH_OFFSET: usize = STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES;
-pub const DISPLAY_COMPRESSED_PAYLOAD_OFFSET: usize = DISPLAY_COMPRESSED_LENGTH_OFFSET + 4;
-/// The body is an MZ payload ([`mz`]) behind the envelope's row-body length,
-/// the one display payload codec. Its references resolve against the
-/// receiver's own row history, relative to the frame's presentation id.
+/// Compressed frames preserve the complete display header so routing and
+/// assembly never need to decompress. The MZ payload takes the rows' place.
+pub const DISPLAY_COMPRESSED_PAYLOAD_OFFSET: usize = STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES;
+/// The body is an MZ payload ([`mz`]), the one display payload codec, coded
+/// against what the datagrams the browser acknowledged taught both ends.
 pub const DISPLAY_HEADER_FLAG_COMPRESSED_MZ: u8 = 1 << 0;
 pub const DISPLAY_HEADER_FLAG_FEC_PROTECTED: u8 = 1 << 1;
 pub const DISPLAY_FEC_HEADER_BYTES: usize = 16;

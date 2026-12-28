@@ -83,14 +83,12 @@ fn fuzz_display_mz() {
         let handle = terminal.stage_display_frame_bytes(&wire);
         if handle != 0 {
             assert!(terminal.validate_staged_frame(handle));
-            let rows_len = raw.len() - STREAM_HEADER_BYTES - FRAME_HEADER_BODY_BYTES;
+            let header = parse_frame_header(&wire).expect("an accepted frame's header");
             let mut decoded = Vec::new();
-            // A fresh receiver holds no rows and no epochs, as a fresh
-            // terminal does.
+            // A fresh receiver has learnt nothing, as a fresh terminal has.
             merkur_codec::mz::MzReceiver::default()
-                .decode(1, 1, 1, bytes, 1, rows_len, &mut decoded)
+                .decode(1, 1, Shown::of(&header, false), bytes, header.row_count, &mut decoded)
                 .expect("an accepted payload decodes");
-            assert_eq!(decoded.len(), rows_len);
             let mut plain = raw[..STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES].to_vec();
             plain.extend_from_slice(&decoded);
             restamp_test_body_len(&mut plain);

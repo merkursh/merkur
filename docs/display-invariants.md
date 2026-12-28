@@ -45,10 +45,9 @@ A display datagram is a complete, order-independent, idempotent transformation o
 grid, and the datagram lane never carries a multi-chunk frame. Every batch is
 independently compressed and self-describing. Entries carry literal cell spans and never
 read another mutable receiver row: a conditional source-hash check cannot make a
-cross-row copy commute with its source's writer. An MZ copy is not such a copy: it
-reads items of a complete row exactly as one acknowledged datagram carried it, which the receiver
-keeps in its own immutable history of received rows, or of an earlier entry of the same frame,
-never reading the grid as it stands, so no
+cross-row copy commute with its source's writer. An MZ payload is not such a copy: it is read
+against a model of what acknowledged datagrams carried, exactly as they carried it, which the
+receiver keeps apart from the grid and never fills from the grid as it stands, so no
 later writer can change what it reads (see [Compression](#compression)). `chunk_index`/`chunk_count` survive only
 for the reliable lane's snapshots, where loss cannot occur. Losing one datagram must cost
 the rows it carried and nothing more; a barrier above the unit of loss turns modest
@@ -64,7 +63,7 @@ ACKed.
 
 A row entry carries its complete graphics replacement, even when its text span is
 partial. Absence clears graphics; no entry depends on another packet's mutable placement
-definition, and an MZ copy never reads a row with graphics from history. Raw and streamed decoders validate the full entry before
+definition. Raw and streamed decoders validate the full entry before
 application. Descriptors participate in received row hashes and row ordering independently
 of pixel residency. Eligible descriptors change only at the presentation commit.
 Logical multi-chunk prevalidation also retains every graphics replacement under its
@@ -191,8 +190,7 @@ Presentation grouping is advisory. Browser and native viewers apply the same cli
 `presentation_member_index/count`, `row_predecessor_presentation_id`,
 `PATCH_FLAG_PRESENTATION_COHERENT`, and `PATCH_FLAG_PRESENTATION_END` let the terminal
 worker hold dirty geometry for one bounded transaction, but they never gate decode, grid
-application, selective ACK, loss, repair, or resync. (An MZ copy counts its source datagram
-back from the frame's own `presentation_id`, a number it carries, not presentation state.) `END`
+application, selective ACK, loss, repair, or resync. `END`
 alone cannot release a redraw: reordering can deliver another member after it.
 
 Membership completion is scoped to the current renderer transaction: every group
@@ -349,7 +347,7 @@ application updates.
 
 The display ACK is selective, not cumulative. It reports the browser's newest applied
 sequence plus a 128-bit received bitmap anchored at it and counting down, and closes with the
-browser's count of frames refused for an MZ row or epoch it does not hold. A cumulative
+browser's count of the times it could not reach the state an MZ frame names. A cumulative
 sequence cannot describe a hole, so it would credit rows the browser never received.
 The daemon resolves each sequence to applied / lost / outstanding / unknown, and declares
 loss after `LOSS_PACKET_THRESHOLD` (three) actually applied successors: evidence, not
@@ -543,181 +541,137 @@ and noncritical domains.
 ## Compression
 
 A compressed display body is an MZ payload (`merkur_codec::mz`), the one payload codec; a frame
-MZ would not shrink travels raw. MZ is one rANS stream over the row layout in its natural order,
-every field coded in its own context. Every coded value is a 16-symbol choice: a byte is its
-high nibble in the context's table, then its low nibble in the table that nibble names. Each
-context's table starts the frame from a prior and adapts as the frame codes it, the update
-moving the CDF toward the coded symbol by a per-context rate with a flooring shift that never
-closes any symbol's range; both ends see the same symbols, so a frame's adaptation needs
-nothing kept in step between the ends. The decoder writes row-layout bytes for the one row
-validator, into a reusable rows buffer bounded by the envelope's row-body length, which it must
-fill exactly. A compressed frame (`DISPLAY_HEADER_FLAG_COMPRESSED_MZ`) carries that length
-behind its header. A payload whose states do not end where the encoder began, or that does not
+MZ would not shrink travels raw, unless it may be an echo (below). MZ tells the rows as binary decisions on one rANS stream, each
+priced by mixing what several contexts have seen of it. One description of a frame
+(`mz/walk.rs`) is taken by the encoder, which is told each value, by the decoder, which reads it,
+and by the learner, so the three cannot come to disagree. The decoder writes row-layout bytes for
+the one row validator, into a reusable rows buffer. A compressed frame
+(`DISPLAY_HEADER_FLAG_COMPRESSED_MZ`) holds the payload where the rows would be and does not say
+how long they are. A payload whose stream does not end where the encoder began, or that does not
 consume exactly its bytes, is corrupt (prevents a malformed payload decoding to a plausible
-frame). Nothing is allocated per frame once warm.
+frame). Every computation that prices a decision is of integers, or of basic operations every target rounds
+alike (prevents the daemon and the browser pricing one decision differently).
 
-Trusted prepared frames emit item boundaries while writing their row bytes, into MZ's existing
-scratch and frame-source storage. The compression-attempt decision uses the exact planned row
-size before encoding; frames that skip an MZ attempt emit no item metadata. Pre-encoded row
-bodies still pass through the item parser, and received frames retain their row validation.
+A row is told as items, each a cell or a run of equal ones:
 
-The fields carry their structure, not their bytes:
+- **Whole items are predicted first.** Five predictors each name the next item: the kept row the
+  row has followed so far, the row it replaces, the row above, and what last came after the two
+  items before, or after the one. The encoder says whether the one that did best lately is right, which for an unchanged
+  or scrolled row costs a small part of a bit. There are no copies to choose, so there is no search.
+- **An item none predicted** is its style, its character and its length. A style is told against the
+  one before, a colour against its ground's recent ones or its channels' neighbours, a character by whether it
+  stays in its predecessor's 128-character block and then its low seven bits, so any script codes from
+  its first few characters without training.
+- **A decision's inputs** are what its contexts counted: in the session, and in what training left.
+  A small set of weights, chosen by the question and by how sure the predictors are, mixes them.
+  Counts move within a frame, and both ends put them back after it. Weights move only when a
+  datagram is learnt from.
+- **Links and graphics** are coded a byte at a time after a row's cells.
 
-- **A character** is coded as whether it stays in its predecessor's 128-character block, which
-  recent block if not, then its low seven bits, so any script codes from its first few
-  characters without training (prevents text the model never saw costing a byte or more per
-  character).
-- **An entry's first column and cell count** are coded by where the entry before began and by
-  whether this one begins at column 0, so whole-row redraws and small changes inside rows each
-  have their own tables. **A run's length** is coded by the class of the character it repeats,
-  blanks apart (prevents borders and fills costing what runs of spaces cost).
-- **A colour** is coded as its position in its slot's fourteen most recent colours, or a miss: a
-  palette index, or a 24-bit colour as per-channel differences from the slot's last one
-  (prevents gradients and per-cell colouring costing their bytes).
-- **A row's items**, each a cell or a run, are literals or copies. A copy names a run of at least
-  two items from an earlier entry of the same frame, or from a complete row of an acknowledged
-  datagram: of the frame's display generation by its distance back from the frame's
-  presentation id, or of the generation before by its sequence. A repeated copy reuses the
-  previous one's displacement, so the next row of a scrolled screen costs about a bit. The
-  encoder takes a copy only when it codes smaller than its items as literals, on the tables as
-  they stand. A copy's source must have the same colour mode as its target (prevents colour
-  bytes changing meaning).
-- **A graphics row's section** is coded after its cells.
-
-The prior is the static model compiled into both ends (`mz/model_data.rs`, regenerated by
-`mz_train_model` in the display simulator, which moves the compiled-in model toward recorded
-sessions), or a session epoch. The
-static model makes every coded byte of a frame coded against it a function of the model: the
+What training left (`mz/model_data.rs`) is regenerated by `mz_train_model` in the display
+simulator. It makes every byte coded before anything was acknowledged a function of the model: the
 browser receiver calibration's MZ fixtures (`display-receiver-calibration-fixtures.ts`) and the
 terminal worker test's grids (`display-mz-grids.json`) are generated from it, and
 `packages/display-fixture` fails when either drifts from the model (prevents a retrained model
 failing the browser's calibration).
 
-A session epoch is a set of tables both ends derive from the symbols acknowledged frames coded,
-so nothing of the model crosses the wire:
+Both ends teach the model with the same datagrams, in the order they were sent, so nothing of it
+crosses the wire (`mz/sync.rs`):
 
-- **A fold replays a frame's trace.** The encoder records the symbols a frame codes; the decoder
-  records the symbols it decodes, the same ones. An epoch is its base epoch with the traces of a
-  declared list of acknowledged MZ datagrams folded in, in sequence order, at a slower rate than a
-  frame's (`MzSession`, `MzReceiver`).
-- **A declaration rides the payload.** A payload opens with its prior byte: the epoch it was
-  coded against in the low seven bits, zero for the static model, and a high bit that says a
-  declaration follows (the new epoch's id, its base, and its datagrams as a first sequence and a
-  64-bit map). Every MZ frame that may (next rule) carries the outstanding declaration until a
-  datagram carrying it is acknowledged; the daemon codes against an epoch only after that acknowledgement, which proves
-  the browser received it. A declaration a copy's reach old is abandoned (prevents the daemon
-  waiting on one whose traces the browser may have dropped).
-- **A declaration does not follow what is typed.** Its bytes show in a datagram's length, so when
-  one starts, what carries it and when it ends are decided without the text. A flush may answer a
-  typed character when it holds output applied since an input, until a carrier has taken one that
+- **Only what the browser acknowledged teaches.** The daemon keeps the rows of every datagram it
+  sends, raw or MZ, and takes a step with them once the browser acknowledges it. A frame is coded
+  against the last step taken and never waits for one (prevents a frame needing one that was lost).
+- **A payload says how far that went.** Its head names the newest datagram considered and the
+  ranges before it that were left out, unacknowledged when a later one was. The browser holds
+  the rows of what it received until a frame says what became of them, and takes the same steps. What a
+  head says of a point is repeated until a datagram that said it is acknowledged.
+- **A reordered frame is read.** It names an older state; the browser takes its last steps back from
+  a journal, reads it, and takes them again. One older than the journal reaches is dropped like
+  a lost datagram and counts as no refusal.
+- **What the browser holds is bounded.** The daemon learns from nothing further than `MZ_REACH`
+  (128) datagrams past the last point the browser is known to have reached; those datagrams are left out. The browser
+  keeps that many and at most `MZ_WAITING_BYTES` (8 MiB) of rows, and a 2 MiB journal. The model is
+  1 MiB at each end, whatever the session's length.
+- **What was learnt outlives display generations.** Sequences start over at every generation (each
+  snapshot: a resize, a resync, a resume repair), so the first frames of one name the point of the
+  generation before that they go on from.
+- **A snapshot is datagram 0 of the generation it opens.** It is coded per peer against what that peer's
+  browser learnt, and teaches as datagram 0 once the browser acknowledges anything of
+  the generation, which it does only over the snapshot (prevents the largest frame after a resize or resync
+  being coded as if the session had just begun). A snapshot whose peer refused or discarded what it
+  was coded against while it was prepared is coded again.
+- **What was learnt clears** at both ends only at a session boundary that kept no grid, which the
+  resume claim states by carrying no row hashes. The daemon also clears its own when it snapshots an
+  authenticated session with no claim to wait for, or whose claim never came: a replacement browser
+  holds nothing (prevents a snapshot or frame coded against what the browser discarded).
+- **Refusal is loss, and is reported.** A frame whose state the browser cannot reach is refused as
+  `display_reference_unresolved`: never acknowledged, its rows re-sent, never a snapshot. The
+  browser counts one refusal for each beginning it could not follow, every display ACK carries the count, and a newer
+  count makes the daemon begin again from what training left. A lost frame, or one whose outcome never
+  arrives, proves nothing about the browser and unlearns nothing (prevents a lossy link
+  discarding what was learnt).
+
+A length must not tell what was typed:
+
+- **A frame that may be an echo** holds output applied since an input, until a carrier has taken a flush that
   changed more than the cursor's row and the row above it, that one included
-  (`MzPeerState::may_echo`). Its frames neither count towards a declaration, are folded, nor carry
-  one. The inputs are the terminal's, whichever device sent them. A flush held for its period while
-  a key comes in holds none of the key's output and answers nothing, and neither does one thrown
-  away or refused before a carrier took it. Not covered is what the same key draws after that wide
-  flush, as when it was lost, or when other output was applied between the key and its echo. Every other
-  frame of rows counts once acknowledged, raw or MZ, and the MZ ones among them are folded. A frame
-  small enough to go as the link's symbols carries none either (prevents a typed space moving a
-  declaration onto another datagram, where its bytes turned a short row from MZ to raw).
-- **A receiver refuses what it cannot build.** The browser accepts a declaration only when it
-  holds the base epoch and every declared trace, and refuses its frame otherwise, so the daemon
-  never takes an epoch the browser cannot hold for held. It builds a declared epoch once a
-  presentation commits, off the decode path, or before decoding the first frame that names it.
-  Building an epoch keeps exactly it and the base it was declared over: until the daemon learns
-  the new one is held it codes against that base, and a built epoch the daemon abandoned is
-  never one (prevents an abandoned epoch evicting the one frames name). Traces are kept for a
-  window twice the copy reach.
-- **The encoder picks the prior per frame.** With a usable epoch it first codes the frame against
-  the epoch and prices that encoding's symbol trace against the static model. When that trace
-  prices smaller, the same symbols go out coded from the static model instead, from the ranges
-  the pricing pass recorded (prevents a frame being walked, and its copies chosen, twice).
-- **Epochs outlive display generations; traces do not.** Sequences start over at every
-  generation (each snapshot: a resize, a resync, a resume repair), so a trace is a generation's
-  and a declaration names datagrams of the generation of the frame carrying it. At a generation's
-  first frame the browser builds every declaration it took, since the daemon may already count
-  one held, then drops its traces; the daemon drops its traces, its unfolded acknowledgements and
-  any declaration in flight when it opens the generation. Both keep their epochs and the daemon
-  its epoch ids (prevents one sequence naming two datagrams' traces, which folded divergent
-  epochs and made every frame coded against them corrupt).
-- **A snapshot is datagram 0 of the generation it opens.** It is coded per peer, against the
-  peer's epoch and with copies from the rows of the generation it closes, and declares nothing.
-  Its MZ chunks' traces fold as datagram 0, and its rows are sources of its generation once the
-  browser acknowledges anything of it, which it does only over the snapshot (prevents the largest
-  frame after a resize or resync being coded as if the session had just begun). A snapshot whose
-  peer refused or discarded what it was coded against while it was prepared is coded again.
+  (`MzPeerState::may_echo`). The inputs are the terminal's, whichever device sent them. A flush held
+  for its period while a key comes in holds none of the key's output and answers nothing, and
+  neither does one thrown away or refused before a carrier took it. Not covered is what the same key
+  draws after that wide flush, as when it was lost, or when other output was applied between the key
+  and its echo.
+- **The choice of form asks nothing of the text.** Such a frame goes raw when it writes one cell, or
+  up to three of one row the cursor is not on or just below (`DRAWN_CELLS`), and as MZ whenever it
+  writes more, even where raw would be shorter (prevents one character deciding the form, and the form
+  the length). Those three are what a program that draws its own cursor echoes: nothing says which
+  of them was typed, and a small raw row's length follows from its runs, styles and scripts alone.
+- **Its cells near the cursor are coded flat.** Those of the cursor's row up to the cursor (all of the
+  row while the cursor is in the last column, where it has not passed the cell it is on) and of the row
+  above cost what their kind costs, not what they say: no context is read for them. Two things are
+  told short. Cells up to where the cursor had passed when the kept row was sent are told in one
+  bit when they are as they were (`PASSED`), but only up to the lowest column the cursor has stood in
+  since. Where that is lower, the frame says it in a field of fixed width; the daemon reads it off
+  the cursors of the frames it sent (`MzSender::since`), those without rows included (prevents a key
+  typed over an erased one, or before another, from showing by its length that it is the same one).
+  The blanks that end the row above are a count of fixed width.
+- **Its stream is as long as with any other key.** A stream begins from nothing, so what its last
+  decisions hold can leave it a byte shorter. Zeros make it as long as the longest that differs only
+  in what even bits hold, three even bits of the payload's head say how many, and the datagram coder
+  goes on from the highest state such a stream can leave (`coder::longest`, `push_level`).
+- **It teaches the screen, not the text.** Acknowledged, such a frame's flat cells become the row the
+  next ones are told against, and no context counts them. A run that goes on past the cursor is
+  looked up by the part past it, and past the cursor nothing is expected from the part of the kept
+  row that the cursor had passed (prevents an erasure's length from depending on what it erased).
+- **What still shows.** Of a program that draws its own cursor, an echo wider than three cells, as
+  when a whole row goes because the key before is unacknowledged, or one that goes out with another
+  changed row, is coded by what the session has shown. Two keys that one state holds, the first
+  moving the cursor back and the second typing, leave no cursor in between for the daemon to have
+  read. And a line whose first characters are all equal goes whole where another goes as a span.
 
-Copies from history follow the ledger both ends keep:
-
-- **The receiver keeps what the frame carried, never the grid.** The browser records every
-  complete row of every frame it decodes, applied or skipped as stale, as the frame carried it:
-  each distinct row once (`RowHistory`, keyed by its row hash, stored as its full-row entry with
-  its items), and for each datagram which row it carried where. A copy reads the stored items
-  and needs no check: what it names is exactly what the daemon sent, whatever the grid's size
-  became since. Rows with links are never recorded (prevents a copy reading content a later
-  writer changed).
-- **A change from a row's leading blanks sends the whole row.** A span whose cells before it are
-  all blank is widened to the full row; the added cells are runs MZ codes in about a byte, and
-  the row becomes a source. An edit after other text stays a span (prevents scrolled and
-  rewritten lines going out as spans the next frame cannot copy whole).
-- **A source is any acknowledged complete row.** The daemon's owner loop learns which rows the
-  browser holds from acknowledgements and display generations, and queues those facts for the
-  peer's encoder (`PeerMz`), which applies them before its next frame and indexes each source's
-  item pairs. A source retires, in sequence order, once it is out of reach or below the ledger's
-  floor however its acknowledgement arrived, and its item pairs leave the index with it (prevents
-  a wide row's live pairs keeping the index over a size that swept it after every
-  acknowledgement). A source's canonical form, its full-row entry, items and item hashes, belongs
-  to the captured row it was acknowledged as, prepared once and shared by every peer and every
-  occurrence of that row; names, pair memberships and retirement stay per peer (prevents a
-  scrolled row being prepared again at every line it moves to). Rows with graphics are never
-  sources (prevents a scrolling flood resending every line as a literal for as long as it moves
-  faster than one ACK).
-- **Both ends keep the same ledgers.** Each display generation has one: history reaches 512
-  datagrams, keeps 1024, and holds at most `MZ_HISTORY_BYTES` (8 MiB) of distinct rows, retiring
-  the oldest datagram first (`MzLedger`). The current generation's ledger and the one before it,
-  frozen when the current began, are held; the generation before that retires (`MzGenerations`).
-  The daemon runs the same ledgers over every complete row it sends, a superset under the same
-  keys and retirement, and opens a generation before the browser can, so it never names a
-  datagram the browser retired. A resize clears nothing: its snapshot opens a generation like any
-  other. Rows and epochs clear together, at both ends, only at a session boundary that kept no
-  grid, which the resume claim states by carrying no row hashes. The daemon also clears its
-  own when it snapshots an authenticated session with no claim to wait for, or whose claim
-  never came: a replacement browser holds nothing (prevents memory growing with the session, a
-  copy of a retired row, and a snapshot or frame coded against an epoch the browser discarded).
-- **Presentation id, not sequence, is the base.** Header promotion reorders a flush's batches
-  after they are coded; the presentation id is fixed at capture (prevents a reordered frame
-  naming the wrong datagram).
-- **Refusal is loss, and is reported.** A copy or epoch the browser does not hold refuses the
-  frame as `display_reference_unresolved`: never acknowledged, its rows re-sent, never a
-  snapshot. The browser counts the refused frames of its current generation and every display
-  ACK carries the count; a newer count retires the daemon's sources and the epoch it codes
-  against until new ones are acknowledged. A lost frame, or one whose outcome never arrives,
-  proves nothing about the browser's history and retires nothing (prevents a refused source
-  looping, and a lossy link discarding every source).
+**A change from a row's leading blanks sends the whole row.** A span whose cells before it are all
+blank is widened to the full row, whose added cells cost a fraction of a byte (prevents scrolled
+and rewritten lines going out as spans the next frame cannot follow whole).
 
 The partition planner learns entropy prices per row entry, in 1/256-bit units, rather
-than learning a packet's compression ratio. Every ordinary fitting attempt contributes its
-selected prior's row prices, including an oversized candidate and an output discarded because
-it did not shrink. Snapshot attempts contribute the same observations. Static-prior prices
-sum the frequency ranges already recorded by the forward pass; session-prior prices are
-collected during that pass. No separate encode runs to scout a missing key.
+than learning a packet's compression ratio. Every fitting attempt contributes its row prices,
+including an oversized candidate and an output discarded because it did not shrink. Snapshot
+attempts contribute the same observations. No separate encode runs to scout a missing key.
 
-A peer keeps row totals by acknowledged-history and usable-session availability, raw row size,
+A peer keeps row totals by whether the model has learnt anything of the session, raw row size,
 content class and first/continuation position. Exact raw length and the captured counts of
 cells, visible cells and styled cells refine those populations. A missing exact key reads its
-population estimate; an empty position uses the observed sibling position, and an availability
-with neither uses the nearest that has one (prevents the first acknowledged row, or the first
-epoch, resetting every price and a repaint being cut for sizes it does not have). Without any
-observation the row prior is 0.5. The model stores real observations only. History availability
-does not prove that a particular row has a matching source, and a continuation's adaptive and
-copy state still depends on the entries before it: these are conditional estimates. The exact-key
-map grows as new keys are observed. Each exact content/length key holds a fixed eight-slot
-block for its history/session and first/continuation combinations. Both positions share one
+population estimate; an empty position uses the observed sibling position, and a model without
+either uses the other's (prevents the first acknowledged row resetting every price and a repaint
+being cut for sizes it does not have). Without any
+observation the row prior is 0.5. The cost model stores real observations only, and a row's cost
+still depends on the entries before it: these are conditional estimates. The exact-key
+map grows as new keys are observed. Each exact content/length key holds a fixed four-slot
+block for its learnt and first/continuation combinations. Both positions share one
 lookup. Integer totals update their cached ratio when an observation arrives; replanning reads
 that ratio without repeating the division.
 
-Both delta and snapshot selectors sum their rows' predicted costs. They add the packing-header
-reservation, decoded-length field, prior byte, outstanding epoch declaration and one or two
-rANS states. The physical cost functions add Noise framing, channel or reliable-record framing
+The delta selector sums its rows' predicted costs. It adds the packing-header reservation and a
+byte for the payload's head and end. The physical cost functions add Noise framing, channel or reliable-record framing
 and the selected FEC group's repair shape. Packet rounding and payload padding are not learned.
 The header reservation still bounds predecessor fields that are stamped at admission.
 

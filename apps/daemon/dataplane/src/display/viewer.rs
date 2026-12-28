@@ -1182,60 +1182,29 @@ impl SimViewers {
         let (header, rows_start) = parse_frame_header_and_rows_start(plain)
             .unwrap_or_else(|error| panic!("a unit with an unreadable frame header: {error:?}"));
         let mut decoded = Vec::new();
-        viewer.unit_mz.observe_generation(stream.generation);
         let (rows, start) = if stream.flags & merkur_codec::DISPLAY_HEADER_FLAG_COMPRESSED_MZ != 0 {
-            let rows_len = u32::from_be_bytes(
-                plain[merkur_codec::DISPLAY_COMPRESSED_LENGTH_OFFSET
-                    ..merkur_codec::DISPLAY_COMPRESSED_LENGTH_OFFSET + 4]
-                    .try_into()
-                    .expect("compressed length"),
-            ) as usize;
             viewer
                 .unit_mz
                 .decode(
                     stream.generation,
                     stream.seq,
-                    header.presentation_id,
+                    merkur_codec::mz::Shown::of(&header, false),
                     &plain[merkur_codec::DISPLAY_COMPRESSED_PAYLOAD_OFFSET..],
                     header.row_count,
-                    rows_len,
                     &mut decoded,
                 )
-                .expect("every unit's copies resolve against every earlier unit");
+                .expect("every unit's state is reached from the units before it");
             (decoded.as_slice(), 0)
         } else {
+            viewer.unit_mz.keep(
+                stream.generation,
+                stream.seq,
+                merkur_codec::mz::Shown::of(&header, false),
+                header.row_count,
+                &plain[rows_start..],
+            );
             (plain, rows_start)
         };
-        // Record the unit's complete rows, as the terminal records those of
-        // every frame it decodes: a snapshot's as datagram 0.
-        {
-            let (mut validated, mut cells, mut seen, mut graphics, mut table) =
-                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            if merkur_codec::validate_display_rows(
-                header,
-                &rows[start..],
-                &mut validated,
-                &mut cells,
-                &mut seen,
-                &mut graphics,
-                &mut table,
-            )
-            .is_ok()
-            {
-                for row in &validated {
-                    let row_cells = &cells[row.cells_start..row.cells_end];
-                    if row.left == 0 && row_cells.len() == usize::from(header.cols) {
-                        viewer.unit_mz.history.record(
-                            stream.generation,
-                            if matches!(header.kind, FrameKind::Delta) { stream.seq } else { 0 },
-                            row.row_index,
-                            row_cells,
-                            header.cols,
-                        );
-                    }
-                }
-            }
-        }
         let literal_count = header.row_count;
         for entry in merkur_codec::iter_rows_at(rows, start, literal_count) {
             let entry = entry.expect("the daemon encodes well-formed rows");
@@ -5032,15 +5001,14 @@ mod tests {
     fn keystroke_flush_allocates_only_the_carrier_copy() {
         const COLS: u16 = 80;
         const ROWS: u16 = 24;
-        // Past the reference ledger's window of two copy reaches, whose
-        // datagram slots each grow their row list once, by when retired
-        // sources' forms refill the free list admissions take from; and past
+        // Past twice how far the MZ state follows what is sent, by when every
+        // buffer it keeps rows in has been used; and past
         // two tokio mpsc blocks of the prepare completion channel, so its
         // block list has reached its steady state — the push of message 32
         // allocates a second block before the receiver has reclaimed the
         // first, after which the two alternate — and every pooled buffer has
         // grown to its high-water size before anything is counted.
-        const WARM_UP: usize = 2 * merkur_codec::mz::MZ_REFERENCE_DATAGRAMS as usize + 64;
+        const WARM_UP: usize = 2 * merkur_codec::mz::MZ_REACH as usize + 64;
         const ROUNDS: usize = 200;
 
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -5122,15 +5090,14 @@ mod tests {
     fn offloaded_flush_recycles_its_prepare_shell() {
         const COLS: u16 = 80;
         const ROWS: u16 = 24;
-        // Past the reference ledger's window of two copy reaches, whose
-        // datagram slots each grow their row list once, by when retired
-        // sources' forms refill the free list admissions take from; and past
+        // Past twice how far the MZ state follows what is sent, by when every
+        // buffer it keeps rows in has been used; and past
         // two tokio mpsc blocks of the prepare completion channel, so its
         // block list has reached its steady state — the push of message 32
         // allocates a second block before the receiver has reclaimed the
         // first, after which the two alternate — and every pooled buffer has
         // grown to its high-water size before anything is counted.
-        const WARM_UP: usize = 2 * merkur_codec::mz::MZ_REFERENCE_DATAGRAMS as usize + 64;
+        const WARM_UP: usize = 2 * merkur_codec::mz::MZ_REACH as usize + 64;
         const ROUNDS: usize = 200;
 
         let runtime = tokio::runtime::Builder::new_current_thread()

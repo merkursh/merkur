@@ -570,10 +570,8 @@ const _: () = assert!(size_of::<SentRow>() == 32);
 /// A sent datagram's MZ facts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SentMz {
-    /// The frame's part in the peer's session epochs once it is acknowledged.
-    pub(crate) fold: crate::display::mz_peer::MzFold,
-    /// The session epoch its payload declared.
-    pub declared: Option<u8>,
+    /// What its frame said of the state it was coded against, when it was MZ.
+    pub told: Option<merkur_codec::mz::MzTold>,
 }
 
 impl From<&crate::pty::CapturedRow> for SentRow {
@@ -5409,59 +5407,6 @@ mod tests {
             u64::from(extra),
             "each eligible capacity eviction is one censored outcome"
         );
-    }
-
-    #[test]
-    fn a_referencing_datagram_whose_record_ends_unresolved_keeps_every_source() {
-        let cells: RowCells = vec![cell('x'); 4].into();
-        let source = SentRow {
-            row: 0,
-            hash: merkur_codec::row_hash(&cells),
-            cells,
-            graphics: None,
-            complete: true,
-        };
-        let sent = |sent_at_ms| SentDatagram {
-            mz: SentMz::default(),
-            sent_at_ms,
-            rows: SentRows::default(),
-            sent_via: SentPaths::single(PeerTransport::Edge),
-            header_only: false,
-            reliable: false,
-            protection: DisplayDatagramProtection::Unprotected,
-        };
-        // Expiry, eviction and the retirement of its only carrier each end the
-        // record with the browser's verdict on its references unknown. That
-        // says nothing about the browser's history, which the ledger bounds:
-        // only a refusal the browser reports retires the sources.
-        for end in ["expired", "evicted", "carrier retired"] {
-            let mut cache = PerPeerDisplayCache::new();
-            cache.resize(4, 2);
-            cache.references.note_sent(1, [&source]);
-            cache.references.note_applied(
-                1,
-                [&source],
-                crate::display::mz_peer::MzFold::Coded,
-                None,
-            );
-            cache.references.note_referencing(2);
-            cache.insert_sent_datagram(2, sent(1.0));
-            assert_eq!(cache.references.len(), 1);
-            match end {
-                "expired" => cache
-                    .prune_expired_sent_datagrams(DisplayPolicy::SENT_DATAGRAM_PRUNE_AGE_MS + 2.0),
-                "evicted" => {
-                    for seq in (3u32..).take(DisplayPolicy::SENT_DATAGRAM_MAX_ENTRIES) {
-                        cache.insert_sent_datagram(seq, sent(f64::from(seq)));
-                    }
-                }
-                _ => {
-                    cache.retire_path_attempts(PeerTransport::Edge);
-                }
-            }
-            assert!(!cache.sent_datagrams.contains_key(&2), "{end}");
-            assert_eq!(cache.references.len(), 1, "{end}");
-        }
     }
 
     #[test]

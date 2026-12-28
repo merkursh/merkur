@@ -31,19 +31,18 @@ health. The one-line versions:
   actually applied successors, never from sequence distance.
 - A flush is bounded by the carrier's measured free datagram-buffer space, never a byte
   constant, with no inter-group pacing.
-- MZ is the one payload codec: a frame it would not shrink travels raw. Every context adapts
-  within its frame from a prior: the static model compiled into both ends, or a session epoch
-  both ends fold from acknowledged frames' symbol traces; a retrained model regenerates the
-  browser calibration fixtures and test grids (`packages/display-fixture`). An epoch is used
-  only after a datagram declaring it is acknowledged, and a browser refuses a declaration it
-  cannot build. When a declaration starts, what carries it and when it ends never follow a typed
-  key's echo (`MzPeerState::may_echo`). Copies name item runs of an earlier entry of the frame or of a
-  complete row of an acknowledged datagram, which the browser kept as the frame carried it: of the
-  frame's display generation (counted from the presentation id) or the one before (by sequence; a
-  snapshot is datagram 0). Both ends run the same `MzGenerations`, the daemon's over a superset,
-  so it never names a retired row. Rows and epochs survive generations and resizes; traces and
-  declarations are a generation's. An unresolvable copy or epoch is a lost datagram, never a
-  resync, and the browser reports its count in every display ACK.
+- MZ is the one payload codec: a frame it would not shrink travels raw. One walk (`mz/walk.rs`)
+  codes, decodes and learns; its counts move within a frame and go back after it. Both ends start
+  from the trained model and teach it with the same acknowledged datagrams, in order: a payload
+  names how far that went and what was left out, and a state the browser cannot reach is a lost
+  datagram, never a resync, whose count every display ACK reports. A frame never waits for an
+  acknowledgement and never needs a datagram that was not acknowledged. What was learnt survives
+  generations and resizes; a snapshot is datagram 0 of its generation. A retrained model
+  regenerates the browser calibration fixtures and test grids (`packages/display-fixture`). In a
+  frame that may echo a key (`MzPeerState::may_echo`) the cells up to the cursor, and the row
+  above, are coded flat: no context may price or count them, and "as it was" is never said of a cell
+  the cursor has been back to (`MzSender::since`). Its form follows from its cells' number and place:
+  never let its length choose.
 - A display header is told against the header of a datagram the browser acknowledged as received
   itself, never one rebuilt from parity (`merkur_codec::link`). The browser holds `REACH` plus a
   replay window of headers, so every datagram the window admits finds its reference; keep the two

@@ -397,6 +397,8 @@ The session and rebind theories were not proved again. Their files changed, but 
 
 ## 11. The MZ model, retrained on more kinds of programs
 
+`CODEC.md` replaces the coder this section describes, and its table against Mosh.
+
 **Keep it. Compressed display bytes fall 7.6% on programs the model never saw and 8.2% on the measuring set, and btop falls 15% at 120x40 and 11% at 200x60. The length of a typed line no longer moves with the epoch declaration: at most 5 bytes instead of 16, in a shell or in an editor with a ruler. One held-out recording, micro at 120x40, sends up to 3% more in all, with parity. Of 14 recordings, only btop at 200x60 still costs more than Mosh per screen, 1.11 times (before: 1.23). With FEC it is 1.43 times (before: 1.50), and the flood at 200x60 is 1.46.**
 
 Every figure here is a measurement in the simulator, against commit `dccddd93`, unless it says *estimate*.

@@ -29,7 +29,7 @@
 //! frame pays for one state, not two.
 
 use crate::check::{Rows as RowSet, ScreenCheck};
-use crate::mz::{MzEpochDeclaration, next_epoch_id, stream_ways};
+use crate::mz::MzHead;
 use crate::wire::{self, MAX_WIRE_HEADER_BYTES, WireFrame};
 use crate::{
     DISPLAY_HEADER_FLAG_COMPRESSED_MZ, FRAME_HEADER_BODY_BYTES, FrameHeader, FrameKind,
@@ -55,23 +55,17 @@ const HELD: usize = REACHED + REPLAY;
 const PROB_BITS: u32 = 15;
 const RANS_L: u32 = 1 << 23;
 
-/// Bytes an MZ payload opens with: the decoded length.
-const MZ_LENGTH_BYTES: usize = 4;
-/// The declaration bit of an MZ payload's prior byte.
-const MZ_DECLARATION: u8 = 0x80;
-
 /// The longest body sent as symbols of the stream; a longer one follows the stream as it is, for
 /// three bytes of state.
 const CODED_BODY_BYTES: usize = 48;
 
 // What follows the header.
 const KIND_NONE: u8 = 0;
-const KIND_MZ_ONE: u8 = 1;
-const KIND_MZ_TWO: u8 = 2;
-const KIND_CODED: u8 = 3;
-const KIND_TAIL: u8 = 4;
+const KIND_MZ: u8 = 1;
+const KIND_CODED: u8 = 2;
+const KIND_TAIL: u8 = 3;
 /// A short body whose rows are walked against the cursor and the last cells written.
-const KIND_ROWS: u8 = 5;
+const KIND_ROWS: u8 = 4;
 
 /// The tables: a field's first context, in `model::TABLES`. The generator and both walks read
 /// this one list.
@@ -117,11 +111,9 @@ fields! {
     HORIZON: 4,
     HORIZON_BACK: 1,
     CLOSURE: 1,
-    ROWS_LENGTH: 4,
-    PRIOR: 1,
-    DECLARES: 2,
-    DECLARED_ID: 1,
-    DECLARED_FIRST: 1,
+    MZ_FLAGS: 1,
+    MZ_OWN: 1,
+    MZ_REST: 1,
     BODY_LENGTH: 1,
     CHECK: 1,
     CHECK_LEFT_OUT: 1,
@@ -197,8 +189,6 @@ struct Head {
     header: FrameHeader,
     /// `Aside::uplink`, as stated.
     uplink: u64,
-    /// The prior byte of its rows, without the declaration bit.
-    prior: u8,
     /// The last cells written as symbols, by it or by what it was read against.
     spots: rows::Spots,
 }
@@ -243,21 +233,14 @@ impl Head {
             echo_horizon: 0,
         },
         uplink: 0,
-        prior: 0,
         spots: [rows::Spot::START; 2],
     };
 
-    fn of(frame: &WireFrame, body: &[u8]) -> Self {
-        let coded = frame.stream.flags & DISPLAY_HEADER_FLAG_COMPRESSED_MZ != 0;
-        let prior = body
-            .get(MZ_LENGTH_BYTES)
-            .filter(|_| coded)
-            .map_or(0, |prior| prior & !MZ_DECLARATION);
+    fn of(frame: &WireFrame) -> Self {
         Self {
             stream: frame.stream,
             header: frame.header,
             uplink: 0,
-            prior,
             spots: [rows::Spot::START; 2],
         }
     }
@@ -386,12 +369,31 @@ fn upto(value: u32, top: usize) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX).min(top)
 }
 
-/// What the rows' payload opens with, in place of its fixed-width form.
-#[derive(Clone, Copy, Default)]
+/// What the rows' payload says of its state, in place of its fixed-width form ([`MzHead`]).
+#[derive(Clone, Copy)]
 struct Rows {
-    length: u32,
-    prior: u8,
-    declaration: Option<MzEpochDeclaration>,
+    flags: u8,
+    own: Option<u32>,
+    /// `MzHead::rest`: how long it is, and its bytes.
+    len: u8,
+    rest: [u8; MzHead::REST],
+}
+
+impl Rows {
+    const NONE: Self = Self {
+        flags: 0,
+        own: None,
+        len: 0,
+        rest: [0; MzHead::REST],
+    };
+
+    fn head(&self) -> MzHead<'_> {
+        MzHead {
+            flags: self.flags,
+            own: self.own,
+            rest: self.rest.get(..usize::from(self.len)).unwrap_or(&[]),
+        }
+    }
 }
 
 /// One datagram as the walk sees it.
@@ -411,11 +413,7 @@ impl Unit {
     const EMPTY: Self = Self {
         kind: KIND_NONE,
         head: Head::START,
-        rows: Rows {
-            length: 0,
-            prior: 0,
-            declaration: None,
-        },
+        rows: Rows::NONE,
         check: None,
         hold: HOLD_UNKNOWN,
         body: 0,
@@ -425,14 +423,21 @@ impl Unit {
     /// comes after the symbols. `None` when it has no compact form.
     fn describe<'a>(&mut self, frame: &WireFrame, body: &'a [u8]) -> Option<(u32, &'a [u8])> {
         if frame.stream.flags & DISPLAY_HEADER_FLAG_COMPRESSED_MZ != 0 {
-            let (rows, stream) = read_payload_head(body)?;
-            self.kind = if stream_ways(rows.length as usize) == 2 {
-                KIND_MZ_TWO
-            } else {
-                KIND_MZ_ONE
-            };
-            self.rows = rows;
+            let (head, stream) = MzHead::read(body)?;
+            self.kind = KIND_MZ;
+            self.rows.flags = head.flags;
+            self.rows.own = head.own;
+            self.rows.len = u8::try_from(head.rest.len()).ok()?;
+            self.rows
+                .rest
+                .get_mut(..head.rest.len())?
+                .copy_from_slice(head.rest);
             let (state, rest) = stream.split_first_chunk::<4>()?;
+            // The zeros go in front, where they are no part of the state: see `push_level`.
+            let (rest, zeros) = rest.split_at_checked(rest.len().wrapping_sub(head.zeros()))?;
+            if zeros.iter().any(|&byte| byte != 0) {
+                return None;
+            }
             return Some((u32::from_be_bytes(*state), rest));
         }
         if body.len() > CODED_BODY_BYTES {
@@ -491,7 +496,7 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
     } else {
         io.symbol(HOLD, unit.hold)
     };
-    let coded = if matches!(kind, KIND_MZ_ONE | KIND_MZ_TWO) {
+    let coded = if kind == KIND_MZ {
         DISPLAY_HEADER_FLAG_COMPRESSED_MZ
     } else {
         0
@@ -624,10 +629,12 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
     };
 
     io.header_done();
-    let mut rows_out = Rows::default();
-    if coded != 0 {
-        rows_out = payload_head(io, reference, seq, row_count, &unit.rows);
-    }
+    let rows_out = if coded == 0 {
+        Rows::NONE
+    } else {
+        let newest = if generation == r.generation { r.seq } else { 0 };
+        payload_head(io, newest, &unit.rows)
+    };
     let body = if kind == KIND_CODED {
         io.number(BODY_LENGTH, unit.body)
     } else {
@@ -678,7 +685,6 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
                 echo_horizon,
             },
             uplink,
-            prior: rows_out.prior,
             spots: reference.spots,
         },
         rows: rows_out,
@@ -688,69 +694,30 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
     }
 }
 
-/// What an MZ payload opens with: its decoded length, its prior and any epoch it declares.
-fn payload_head<I: Io>(
-    io: &mut I,
-    reference: &Head,
-    seq: u32,
-    row_count: u16,
-    rows: &Rows,
-) -> Rows {
-    // A row is at least its prefix, its mode and one cell.
-    const LEAST_ROW_BYTES: u32 = low32(crate::ROW_PREFIX_BYTES) + 1;
-    let least = u32::from(row_count).wrapping_mul(LEAST_ROW_BYTES);
-    let length = least.wrapping_add(io.number(
-        ROWS_LENGTH + upto(row_count.into(), 4).saturating_sub(1),
-        rows.length.wrapping_sub(least),
-    ));
-    let prior = match io.symbol(
-        PRIOR,
-        match rows.prior {
-            same if same == reference.prior => 0,
-            0 => 1,
-            next if next == next_epoch_id(reference.prior) => 2,
-            _ => 3,
-        },
-    ) {
-        0 => reference.prior,
-        1 => 0,
-        2 => next_epoch_id(reference.prior),
-        _ => low8(io.word(7, rows.prior.into())),
-    };
-    let declares = io.symbol(
-        DECLARES + usize::from(prior != 0),
-        u8::from(rows.declaration.is_some()),
-    ) != 0;
-    let declaration = declares.then(|| {
-        let of = rows.declaration.unwrap_or(MzEpochDeclaration {
-            id: 1,
-            base: 0,
-            first: 0,
-            datagrams: 0,
-        });
-        // Almost always the epoch after the one in use, over it.
-        let expected = (next_epoch_id(prior), prior);
-        let (id, base) = if io.symbol(DECLARED_ID, u8::from((of.id, of.base) != expected)) == 0 {
-            expected
-        } else {
-            (
-                low8(io.word(8, of.id.into())),
-                low8(io.word(8, of.base.into())),
-            )
-        };
-        let first = io.near(DECLARED_FIRST, seq, of.first);
-        MzEpochDeclaration {
-            id,
-            base,
-            first,
-            datagrams: io.wide(of.datagrams),
-        }
-    });
-    Rows {
-        length,
-        prior,
-        declaration,
+/// What an MZ payload says of its state: most often that it is the one after `newest`, the
+/// reference's own datagram.
+fn payload_head<I: Io>(io: &mut I, newest: u32, rows: &Rows) -> Rows {
+    let mut out = Rows::NONE;
+    let own = MzHead::OWN;
+    let flags = io.symbol(
+        MZ_FLAGS,
+        rows.flags & 15 | if rows.own.is_some() { own } else { 0 },
+    );
+    out.flags = flags & !own;
+    if flags & MzHead::TYPED != 0 {
+        // How many zeros made it as long as with any other key: told evenly, as what follows from
+        // what was typed.
+        out.flags |= low8(io.raw(3, (rows.flags >> 4).into())) << 4;
     }
+    if flags & own != 0 {
+        out.own = Some(io.near(MZ_OWN, newest, rows.own.unwrap_or(0)));
+    }
+    let len = io.number(MZ_REST, rows.len.into()).min(low32(MzHead::REST));
+    out.len = low8(len);
+    for (to, from) in out.rest.iter_mut().zip(&rows.rest).take(len as usize) {
+        *to = low8(io.raw(8, (*from).into()));
+    }
+    out
 }
 
 /// The rows a check covers, as those of the grid it leaves out, then its hash.
@@ -953,17 +920,18 @@ fn push_stream(ranges: &[u32], mut state: u32, scratch: &mut Vec<u8>, out: &mut 
 
 /// [`push_stream`], at least `least` long and, where `longest` holds the same walk with every raw
 /// value at its maximum, as long as a stream with any other raw values would be. The zero bytes
-/// put in front carry nothing: the reader goes on to the first that does.
+/// put in front carry nothing: the reader goes on to the first that does. `longest` comes with the
+/// highest state those streams can go on from.
 fn push_level(
     ranges: &[u32],
-    longest: Option<&[u32]>,
+    longest: Option<(&[u32], u32)>,
     state: u32,
     mut least: usize,
     scratch: &mut Vec<u8>,
     out: &mut Vec<u8>,
 ) {
-    if let Some(longest) = longest {
-        push_stream(longest, state, scratch, out);
+    if let Some((longest, highest)) = longest {
+        push_stream(longest, highest, scratch, out);
         least = least.max(out.len());
         out.clear();
     }
@@ -1083,7 +1051,7 @@ impl LinkSender {
             // The one distance whose code is the one for no predecessor.
             return None;
         }
-        let mut head = Head::of(frame, body);
+        let mut head = Head::of(frame);
         head.uplink = beside.uplink;
         let hold = beside
             .input
@@ -1150,9 +1118,18 @@ impl LinkSender {
         } else {
             LEAST_BYTES
         };
-        let longest = matches!(unit.kind, KIND_ROWS | KIND_CODED).then_some(&*self.longest);
-        let least = least.saturating_sub(rest.len());
+        let longest = match unit.kind {
+            KIND_ROWS | KIND_CODED => Some((&*self.longest, state)),
+            // The state a possible echo's rows leave has a size that what was typed decides.
+            KIND_MZ if unit.rows.flags & MzHead::TYPED != 0 => {
+                Some((&*self.longest, u32::MAX >> 1))
+            }
+            _ => None,
+        };
+        let zeros = unit.rows.head().zeros();
+        let least = least.saturating_sub(rest.len() + zeros);
         push_level(&self.ranges, longest, state, least, &mut self.scratch, out);
+        out.splice(0..0, std::iter::repeat_n(0, zeros));
         out.extend_from_slice(rest);
         Some(head)
     }
@@ -1217,28 +1194,7 @@ impl RowsPricer {
 }
 
 fn full_head(message: &[u8]) -> Option<Head> {
-    let frame = wire::parse_wire(message).ok()?;
-    Some(Head::of(&frame, message.get(frame.body_offset..)?))
-}
-
-/// The parts of an MZ payload in front of its stream.
-fn read_payload_head(body: &[u8]) -> Option<(Rows, &[u8])> {
-    let (length, rest) = body.split_first_chunk::<MZ_LENGTH_BYTES>()?;
-    let (&prior, mut rest) = rest.split_first()?;
-    let mut declaration = None;
-    if prior & MZ_DECLARATION != 0 {
-        declaration = Some(MzEpochDeclaration::read(rest)?);
-        rest = rest.get(MzEpochDeclaration::BYTES..)?;
-    }
-    let length = u32::from_be_bytes(*length);
-    Some((
-        Rows {
-            length,
-            prior: prior & !MZ_DECLARATION,
-            declaration,
-        },
-        rest,
-    ))
+    wire::parse_wire(message).ok().map(|frame| Head::of(&frame))
 }
 
 /// The browser's half: the headers it opened, and the frame a datagram stands for.
@@ -1318,18 +1274,11 @@ impl LinkReceiver {
             KIND_TAIL if io.state == RANS_L => {
                 out.extend_from_slice(plain.get(io.at..).unwrap_or(&[]))
             }
-            KIND_MZ_ONE | KIND_MZ_TWO => {
-                let rows = unit.rows;
-                out.extend_from_slice(&rows.length.to_be_bytes());
-                match rows.declaration {
-                    Some(declaration) => {
-                        out.push(rows.prior | MZ_DECLARATION);
-                        declaration.write(out);
-                    }
-                    None => out.push(rows.prior),
-                }
+            KIND_MZ => {
+                unit.rows.head().write(out);
                 out.extend_from_slice(&io.state.to_be_bytes());
                 out.extend_from_slice(plain.get(io.at..).unwrap_or(&[]));
+                out.extend(std::iter::repeat_n(0, unit.rows.head().zeros()));
             }
             _ => return Err(LinkError::Corrupt),
         }
