@@ -2942,6 +2942,7 @@ mod tests {
         // The spare leaves halfway to the re-send deadline, before an acknowledgement
         // could come. The opening of a 20 ms path holds three states beside the echo.
         sim.set_measured_path(1_000.0 / 60.0, 20.0);
+        sim.set_has_lost();
         let (start_ms, wire_before) = (sim.now_ms(), sim.wire().len());
         sim.note_keystroke(&peer, 1);
         sim.write_pty(b"y");
@@ -2971,6 +2972,7 @@ mod tests {
             let peer = sim_peer_id(0);
             sim.write_pty(b"user@host:~$ git status and ");
             viewers.settle(&mut sim, &peer, SETTLE_BUDGET_MS).await;
+            sim.set_has_lost();
             for (seq, key) in [(1, &b"x"[..]), (2, echo)] {
                 sim.note_keystroke(&peer, seq);
                 sim.write_pty(key);

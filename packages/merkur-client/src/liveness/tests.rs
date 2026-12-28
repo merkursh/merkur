@@ -9,6 +9,8 @@ struct Link {
     closed: bool,
     refuses: bool,
     tokens: Vec<u64>,
+    /// Which of them went where one loss cannot silence them.
+    reliable: Vec<bool>,
     emit_top: u32,
     acked: u32,
 }
@@ -17,11 +19,12 @@ impl LivenessLink for Link {
     fn control_open(&self) -> bool {
         !self.closed
     }
-    fn send_ping(&mut self, token: u64) -> bool {
+    fn send_ping(&mut self, _: u64, token: u64, reliable: bool) -> bool {
         if self.refuses {
             return false;
         }
         self.tokens.push(token);
+        self.reliable.push(reliable);
         true
     }
     fn progress_seq(&self) -> u32 {
@@ -154,6 +157,50 @@ fn escalation_starts_exactly_at_the_estimated_pong_deadline() {
     assert_eq!(h.count(Verdict::Escalated), 0);
     h.advance(1);
     assert_eq!(h.count(Verdict::Escalated), 1);
+}
+
+/// One lost ping, or its answer, is asked for again in time: the deadline neither moves nor
+/// lapses, so nothing is dialled for it. A path silent for longer lapses when it always did.
+#[test]
+fn a_ping_is_asked_again_inside_its_own_deadline() {
+    let mut h = Harness::primed();
+    h.link.reliable.clear();
+    let armed_at = h.now;
+    h.immediate();
+    assert_eq!(h.link.reliable, [false]);
+    // One 20 ms sample: an answer is expected within 60 ms.
+    h.advance(59);
+    assert_eq!(h.link.reliable.len(), 1);
+    h.advance(1);
+    assert_eq!(h.link.reliable, [false, true]);
+    assert_eq!(h.heartbeat.next_deadline(), Some(armed_at + 250));
+    h.advance(20);
+    h.pong();
+    h.advance(400);
+    assert_eq!(h.count(Verdict::Escalated), 0);
+
+    h.immediate();
+    h.advance(249);
+    assert_eq!(h.count(Verdict::Escalated), 0);
+    h.advance(1);
+    assert_eq!(h.count(Verdict::Escalated), 1);
+}
+
+/// Before a round trip is measured, and on a path too long to ask twice, the first ask is
+/// already the reliable one.
+#[test]
+fn a_ping_with_no_time_to_ask_again_goes_reliably_at_once() {
+    let mut h = Harness::new();
+    h.immediate();
+    assert_eq!(h.link.reliable, [true]);
+    for _ in 0..40 {
+        h.feed_rtt(200);
+        h.pong();
+    }
+    h.link.reliable.clear();
+    h.immediate();
+    h.advance(200);
+    assert_eq!(h.link.reliable, [true]);
 }
 
 #[test]

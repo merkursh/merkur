@@ -529,6 +529,8 @@ fn received_runs(transport: &mut NoiseTransport, actions: &[Action]) -> Vec<Run>
         .iter()
         .filter_map(|action| {
             let (datagram, plaintext) = match action {
+                // A heartbeat ping.
+                Action::SendDatagram { payload, .. } if payload[0] == CHANNEL_CTRL => return None,
                 Action::SendDatagram { payload, .. }
                 | Action::SendInputDatagram { payload, .. } => {
                     (true, open_input_datagram(transport, payload))
@@ -1253,6 +1255,128 @@ fn ctrl_frame(daemon: &mut NoiseTransport, actions: &[Action], conn: ConnId) -> 
     daemon.open_stream(lane, payload).unwrap()
 }
 
+/// The heartbeat ping `action` is, if it is one: the connection that took it, whether on the
+/// stream, and what it says.
+fn heartbeat_ping(
+    daemon: &mut NoiseTransport,
+    action: &Action,
+) -> Option<(ConnId, bool, HeartbeatPing)> {
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL)?;
+    let (conn, reliable, frame) = if let Action::SendReliable {
+        conn,
+        channel: CHANNEL_CTRL,
+        payload,
+    } = action
+    {
+        (*conn, true, daemon.open_stream(lane, payload).ok()?)
+    } else if let Action::SendDatagram { conn, payload } = action
+        && let [CHANNEL_CTRL, sealed @ ..] = &payload[..]
+    {
+        (*conn, false, daemon.open_datagram(lane, sealed).ok()?)
+    } else {
+        return None;
+    };
+    let (MSG_TYPE_HEARTBEAT_PING, body) = decode_proto_frame(&frame)? else {
+        return None;
+    };
+    Some((conn, reliable, HeartbeatPing::parse(body)?))
+}
+
+/// The daemon's timed pong to `token`, its clock at `clock_us`, arriving at `at`.
+fn timed_pong(
+    harness: &mut Harness,
+    daemon: &mut NoiseTransport,
+    at: u64,
+    token: [u8; 4],
+    clock_us: u64,
+) -> Vec<Action> {
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
+    let mut body = token.to_vec();
+    body.extend_from_slice(&clock_us.to_be_bytes());
+    let mut datagram = vec![CHANNEL_CTRL];
+    datagram.extend_from_slice(
+        &daemon
+            .seal_datagram(lane, &encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, &body))
+            .unwrap(),
+    );
+    harness.session.handle(
+        at,
+        Event::Datagram {
+            conn: harness.interactive,
+            payload: &datagram,
+        },
+        &mut harness.entropy,
+    );
+    drain(&mut harness.session)
+}
+
+/// The next heartbeat ping the session sends, and when.
+fn next_ping(harness: &mut Harness, daemon: &mut NoiseTransport) -> (u64, bool, HeartbeatPing) {
+    for _ in 0..8 {
+        let at = harness.session.next_deadline().expect("a deadline");
+        harness.session.handle_timeout(at, &mut harness.entropy);
+        for action in drain(&mut harness.session) {
+            if let Some((_, reliable, ping)) = heartbeat_ping(daemon, &action) {
+                return (at, reliable, ping);
+            }
+        }
+    }
+    panic!("no heartbeat ping");
+}
+
+/// Once a round trip is measured a ping is one datagram that echoes the last timed pong once, with
+/// how long it was held. One whose answer is overdue is asked again on the stream, and once a
+/// deadline has lapsed so is every one after.
+#[test]
+fn a_ping_echoes_the_last_pong_and_is_reliable_once_a_deadline_lapsed() {
+    let mut h = authenticating();
+    h.session
+        .handle(NOW + 6, Event::Connected(h.interactive), &mut h.entropy);
+    let (mut daemon, nonce, _) = deliver_ready(&mut h, NOW + 20);
+    let (_, reliable, first) = ack_hello(&mut h, &nonce)
+        .iter()
+        .find_map(|action| heartbeat_ping(&mut daemon, action))
+        .expect("the ready session pings");
+    assert!(reliable && first.echo.is_none(), "nothing is measured yet");
+    let at = NOW + 50;
+    timed_pong(&mut h, &mut daemon, at, first.token, 0x1_0000_0007);
+    let (second_at, reliable, second) = next_ping(&mut h, &mut daemon);
+    assert!(!reliable);
+    assert_eq!(
+        second.echo,
+        Some(PongEcho {
+            clock_us: 7,
+            held_ms: u16::try_from(second_at - at).unwrap(),
+        })
+    );
+
+    // One lost datagram: asked again before the deadline, which dials nothing.
+    let (again_at, reliable, again) = next_ping(&mut h, &mut daemon);
+    assert!(reliable && again_at < second_at + 250);
+    assert_eq!(again.echo, None, "a pong is echoed once");
+    let answered_at = again_at + 20;
+    let actions = timed_pong(&mut h, &mut daemon, answered_at, again.token, 9);
+    let dialled = |actions: &[Action]| {
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::Dial { .. }))
+    };
+    assert!(!dialled(&actions));
+    let (third_at, reliable, third) = next_ping(&mut h, &mut daemon);
+    assert!(!reliable, "one answer late is not a lossy path");
+    assert_eq!(third.echo.map(|echo| echo.clock_us), Some(9));
+
+    // Neither ask is answered, and the deadline lapses.
+    let (_, reliable, _) = next_ping(&mut h, &mut daemon);
+    assert!(reliable);
+    let (lapsed_at, reliable, probe) = next_ping(&mut h, &mut daemon);
+    assert!(reliable && lapsed_at >= third_at + 250);
+    timed_pong(&mut h, &mut daemon, lapsed_at + 20, probe.token, 11);
+    let (_, reliable, last) = next_ping(&mut h, &mut daemon);
+    assert!(reliable, "the session has lost something");
+    assert_eq!(last.echo.map(|echo| echo.clock_us), Some(11));
+}
+
 #[test]
 fn the_heartbeat_pings_from_ready_and_a_pong_ends_its_deadline() {
     let mut harness = authenticating();
@@ -1271,11 +1395,20 @@ fn the_heartbeat_pings_from_ready_and_a_pong_ends_its_deadline() {
     );
     let acquire = ctrl_frame(&mut daemon, &actions[3..4], harness.interactive);
     assert_eq!(acquire[0], MSG_TYPE_GEOMETRY_CLAIM);
-    let ping = ctrl_frame(&mut daemon, &actions[4..], harness.interactive);
+    let [ping] = &actions[4..] else {
+        panic!("{actions:?}");
+    };
     let token = (NOW + 30) * 1_000;
     assert_eq!(
-        decode_proto_frame(&ping),
-        Some((MSG_TYPE_HEARTBEAT_PING, &token.to_be_bytes()[4..]))
+        heartbeat_ping(&mut daemon, ping),
+        Some((
+            harness.interactive,
+            true,
+            HeartbeatPing {
+                token: token.to_be_bytes()[4..].try_into().unwrap(),
+                echo: None,
+            }
+        ))
     );
     // Its pong deadline is one initial RTO.
     assert_eq!(harness.session.next_deadline(), Some(NOW + 30 + 1_000));

@@ -46,7 +46,7 @@ describe('what the link strip draws a column from', () => {
   const storeAt = (clock: { ms: number }) => createSessionStateStore({ now: () => clock.ms });
 
   test('the sample and the floor are reported side by side, never folded together', () => {
-    // The widget drew `networkRttMs ?? rttMs` — the eight-second minimum — and
+    // The widget drew `networkRttMs ?? rttMs` — the window's minimum — and
     // called it the latency, so a link with a 30ms median and a 400ms tail read
     // "30ms", in green, permanently. The strip needs both: the floor is the
     // base of each bar, the sample is its height, and the difference is the
@@ -63,7 +63,7 @@ describe('what the link strip draws a column from', () => {
 
     // The floor is a window, so a sustained slowdown reaches it once the fast
     // samples age out rather than being pinned by one lucky early measurement.
-    clock.ms = 9_000;
+    clock.ms = 13_000;
     store.recordRtt(380, 'direct');
     expect(store.getQuality()).toMatchObject({ rttMs: 380, rttFloorMs: 380 });
   });

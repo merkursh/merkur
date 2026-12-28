@@ -37,14 +37,14 @@ use merkur_wire::protocol::{
     CHANNEL_CTRL, CHANNEL_DATA_HELLO, CHANNEL_DISPLAY_ACK, CHANNEL_DISPLAY_COMMIT,
     CHANNEL_DISPLAY_DATAGRAM, CHANNEL_PTY, CHANNEL_SIGNALING, CarrierPrimary,
     DATA_HANDSHAKE_NONCE_BYTES, DataHandshakeKind, DisplayAckPayload, EdgeLane,
-    HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES, MSG_TYPE_CARRIER_PRIMARY,
+    HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES, HeartbeatPing, MSG_TYPE_CARRIER_PRIMARY,
     MSG_TYPE_DISPLAY_ACK, MSG_TYPE_DISPLAY_LINK_TABLE, MSG_TYPE_DISPLAY_REPAIR_END,
     MSG_TYPE_DISPLAY_RESUME, MSG_TYPE_DISPLAY_RESYNC_ROWS, MSG_TYPE_DISPLAY_ROW_HASHES,
     MSG_TYPE_DISPLAY_SCREEN_CHECK, MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST, MSG_TYPE_FLOW_RELEASE,
     MSG_TYPE_GEOMETRY_STATE, MSG_TYPE_GRAPHICS_UNAVAILABLE, MSG_TYPE_HEARTBEAT_PING,
     MSG_TYPE_HEARTBEAT_PONG, MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL, MSG_TYPE_OPEN_URL_ACK,
     MSG_TYPE_PORTS, MSG_TYPE_RESIZE, MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId,
-    PROTO_HEADER_BYTES, RunGeometry, decode_data_handshake_frame, decode_proto_frame,
+    PROTO_HEADER_BYTES, PongEcho, RunGeometry, decode_data_handshake_frame, decode_proto_frame,
     encode_data_handshake_frame, encode_probed_input_run_into, encode_proto_frame, parse_open_url,
 };
 use merkur_wire::signaling::{ClientSignal, DaemonSignal, DataClaim, DataLane, SessionRebindJoin};
@@ -73,7 +73,7 @@ use crate::{Entropy, hex, uuid_v4};
 pub struct ConnId(pub u64);
 
 /// Heartbeat cadence, mirrored from `TRANSPORT_HEARTBEAT_INTERVAL_MS`.
-pub const HEARTBEAT_INTERVAL_MS: u64 = 2_000;
+pub const HEARTBEAT_INTERVAL_MS: u64 = 4_000;
 /// Spacing between data-attachment HELLO retries, and how many are sent.
 const HELLO_RETRY_MS: u64 = 250;
 const HELLO_ATTEMPTS: u8 = 3;
@@ -693,9 +693,11 @@ pub struct Session {
     perf_epoch: Option<u32>,
     input_retry: input_retry::Retry,
     /// Something this session's daemon or browser sent went missing. From then on input that no
-    /// datagram but its own carries goes on the reliable stream at once too: until then the copy
-    /// protects against what the path has not done.
+    /// datagram but its own carries goes on the reliable stream at once too, and so do the relay's
+    /// pings: until then the copy protects against what the path has not done.
     has_lost: bool,
+    /// What the next ping on each path echoes.
+    pongs: [Option<TimedPong>; 2],
     /// The carrier that took the newest input datagram.
     input_conn: Option<ConnId>,
     quality: quality::Quality,
@@ -838,6 +840,54 @@ struct IncumbentLink<'a> {
     buffers: &'a mut Buffers,
     actions: &'a mut VecDeque<Action>,
     blocked: &'a [(ConnId, u8)],
+    has_lost: bool,
+    pongs: &'a mut [Option<TimedPong>; 2],
+}
+
+/// The newest timed pong of one connection, until a ping echoes it.
+#[derive(Clone, Copy)]
+struct TimedPong {
+    conn: ConnId,
+    clock_us: u32,
+    at_ms: u64,
+}
+
+impl IncumbentLink<'_> {
+    /// One provider's copy of a ping, sealed on its own: copied ciphertext would be replayed on
+    /// the second path and could not yield its RTT sample.
+    fn ping_on(&mut self, conn: ConnId, now_ms: u64, token: [u8; 4], reliable: bool) -> bool {
+        let Phase::Established(established) = &mut *self.phase else {
+            return false;
+        };
+        let echo = self
+            .pongs
+            .iter_mut()
+            .find(|pong| pong.is_some_and(|pong| pong.conn == conn))
+            .and_then(Option::take)
+            .and_then(|pong| {
+                Some(PongEcho {
+                    clock_us: pong.clock_us,
+                    held_ms: u16::try_from(now_ms.checked_sub(pong.at_ms)?).ok()?,
+                })
+            });
+        let frame = HeartbeatPing { token, echo }.encode();
+        if reliable {
+            return seal_reliable(
+                established,
+                self.buffers,
+                conn,
+                CHANNEL_CTRL,
+                &frame,
+                self.actions,
+            );
+        }
+        let Some(payload) = seal_datagram(established, self.buffers, CHANNEL_CTRL, &frame) else {
+            return false;
+        };
+        self.actions
+            .push_back(Action::SendDatagram { conn, payload });
+        true
+    }
 }
 
 impl LivenessLink for IncumbentLink<'_> {
@@ -849,41 +899,26 @@ impl LivenessLink for IncumbentLink<'_> {
                     .is_some_and(|lanes| lanes.data[0].counterpart.is_some()))
     }
 
-    fn send_ping(&mut self, token: u64) -> bool {
+    /// The relay's ping is one datagram, which the daemon answers with one. Once the session has
+    /// lost something, or one loss would cost the deadline, it goes on the stream, and the daemon
+    /// answers there too. The adopted path's always does: an answer missing there while the relay's
+    /// came retires that path, and one lost datagram is no reason to.
+    fn send_ping(&mut self, now_ms: u64, token: u64, reliable: bool) -> bool {
         let [.., b0, b1, b2, b3] = token.to_be_bytes();
-        let frame = &encode_proto_frame(MSG_TYPE_HEARTBEAT_PING, &[b0, b1, b2, b3]);
-        let (Phase::Established(established), Some(lanes)) = (&mut *self.phase, self.lanes) else {
+        let ping = [b0, b1, b2, b3];
+        let Some(lanes) = self.lanes else {
             return false;
         };
         if writer_lane_blocked(self.blocked, lanes.interactive, CHANNEL_CTRL) {
             return false;
         }
-        // Each provider gets its own seal: copied stream ciphertext would
-        // be replayed on the second path and could not yield its RTT sample.
-        let mut sent = false;
-        if lanes.data[0].counterpart.is_some()
+        let mut sent = lanes.data[0].counterpart.is_some()
             && !self.blocked.contains(&(lanes.interactive, CHANNEL_CTRL))
-        {
-            sent |= seal_reliable(
-                established,
-                self.buffers,
-                lanes.interactive,
-                CHANNEL_CTRL,
-                frame,
-                self.actions,
-            );
-        }
+            && self.ping_on(lanes.interactive, now_ms, ping, reliable || self.has_lost);
         if let Some(direct) = self
             .direct
             .filter(|conn| !self.blocked.contains(&(*conn, CHANNEL_CTRL)))
-            && seal_reliable(
-                established,
-                self.buffers,
-                direct,
-                CHANNEL_CTRL,
-                frame,
-                self.actions,
-            )
+            && self.ping_on(direct, now_ms, ping, true)
         {
             sent = true;
             self.probe.sent(token);
@@ -907,6 +942,7 @@ impl Session {
             perf_epoch: None,
             input_retry: input_retry::Retry::default(),
             has_lost: false,
+            pongs: [None; 2],
             input_conn: None,
             quality: quality::Quality::default(),
             delegation: delegation.into(),
@@ -2227,8 +2263,24 @@ impl Session {
                 buffers: &mut self.buffers,
                 actions: &mut self.actions,
                 blocked: &self.reliable_blocked,
+                has_lost: self.has_lost,
+                pongs: &mut self.pongs,
             },
         )
+    }
+
+    /// Keep a pong for the next ping on its connection, in place of that connection's last one, or
+    /// of the older when it is new.
+    fn keep_pong(&mut self, pong: TimedPong) {
+        let at = self
+            .pongs
+            .iter()
+            .position(|kept| kept.is_some_and(|kept| kept.conn == pong.conn))
+            .unwrap_or_else(|| {
+                let [first, second] = self.pongs.map(|kept| kept.map(|kept| kept.at_ms));
+                usize::from(second < first)
+            });
+        self.pongs[at] = Some(pong);
     }
 
     /// Incumbent progress cannot settle a final that may have committed remotely.
@@ -2243,6 +2295,7 @@ impl Session {
             match verdict {
                 // Weak evidence: start paying for a candidate, evict nothing.
                 Verdict::Escalated => {
+                    self.has_lost = true;
                     self.recovery.trigger(RecoveryTrigger::PongDeadlineLapsed);
                     self.start_candidate(now_ms, entropy)
                 }
@@ -2922,6 +2975,13 @@ impl Session {
                     if clock.is_ok() != datagram || !(datagram || body.len() == low.len()) {
                         return true;
                     }
+                    if let Ok([.., c0, c1, c2, c3]) = clock {
+                        self.keep_pong(TimedPong {
+                            conn,
+                            clock_us: u32::from_be_bytes([c0, c1, c2, c3]),
+                            at_ms: now_ms,
+                        });
+                    }
                     let token = self.heartbeat.echoed_token(u32::from_be_bytes(*low));
                     if let (Ok(clock), Some(token)) = (clock, token) {
                         let path = if self.direct.path() == Some(conn) {
@@ -3044,7 +3104,7 @@ impl Session {
                     // Unacknowledged input is rebased onto the new
                     // session's wire sequence, never dropped.
                     self.input_retry.restart();
-                    self.has_lost = false;
+                    (self.has_lost, self.pongs) = (false, [None; 2]);
                     self.outbox.rebase(done.next_expected_input_seq);
                     self.outbox.reliable_sent = 0;
                     // New keys: nothing asked under the last can be answered.
@@ -4892,22 +4952,10 @@ impl Session {
         else {
             return;
         };
-        let Some(lane) = merkur_e2e::lane_for_channel(channel) else {
+        let Some(payload) = seal_datagram(established, &mut self.buffers, channel, plaintext)
+        else {
             return;
         };
-        // Seal straight behind the channel byte, into a buffer an earlier
-        // frame left: the ciphertext is never copied.
-        let mut payload = self
-            .buffers
-            .take(1 + plaintext.len() + merkur_e2e::FRAME_OVERHEAD);
-        payload[0] = channel;
-        let Ok(sealed) = established
-            .transport
-            .seal_into(lane, true, plaintext, &mut payload[1..])
-        else {
-            return self.buffers.put(payload);
-        };
-        payload.truncate(1 + sealed);
         let conn = primary.unwrap_or(lanes.interactive);
         self.push_datagram(conn, payload, top_seq);
     }
@@ -4989,6 +5037,27 @@ fn writer_lane_blocked(blocked: &[(ConnId, u8)], conn: ConnId, channel: u8) -> b
 
 /// Seal `plaintext` on `channel`'s stream lane and queue it on `conn`; false
 /// when the channel has no lane or the seal fails.
+/// Seal a datagram behind its channel byte, in a buffer an earlier frame left.
+fn seal_datagram(
+    established: &mut Established,
+    buffers: &mut Buffers,
+    channel: u8,
+    plaintext: &[u8],
+) -> Option<Vec<u8>> {
+    let lane = merkur_e2e::lane_for_channel(channel)?;
+    let mut payload = buffers.take(1 + plaintext.len() + merkur_e2e::FRAME_OVERHEAD);
+    payload[0] = channel;
+    let Ok(sealed) = established
+        .transport
+        .seal_into(lane, true, plaintext, &mut payload[1..])
+    else {
+        buffers.put(payload);
+        return None;
+    };
+    payload.truncate(1 + sealed);
+    Some(payload)
+}
+
 fn seal_reliable(
     established: &mut Established,
     buffers: &mut Buffers,

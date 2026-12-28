@@ -217,6 +217,14 @@ describe('wire conformance: encoded frames', () => {
       3,
       4,
     ]);
+    const pong = { clockUs: 0x0506_0708, heldMs: 0x090a };
+    expect([...new Uint8Array(encodeHeartbeatPingFrame(0x0102_0304, pong))]).toEqual([
+      MESSAGE_TYPE_HEARTBEAT_PING,
+      0,
+      0,
+      10,
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    ]);
     const echo = [0, 0, 0, 1];
     expect([...new Uint8Array(encodeHeartbeatPongFrame(1))]).toEqual([
       MESSAGE_TYPE_HEARTBEAT_PONG,

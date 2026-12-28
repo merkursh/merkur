@@ -510,8 +510,8 @@ fn raced() -> (Harness, NoiseTransport, ConnId, ConnId, Vec<Action>) {
 }
 
 /// The whole token of a ping sent since `NOW`, from the low bytes it carries.
-fn whole_token(low: &[u8]) -> u64 {
-    let low = u32::from_be_bytes(low.try_into().unwrap());
+fn whole_token(low: [u8; 4]) -> u64 {
+    let low = u32::from_be_bytes(low);
     let since = NOW * 1_000;
     since + (u64::from(low).wrapping_sub(since) & u64::from(u32::MAX))
 }
@@ -527,28 +527,20 @@ fn measured_providers(
     let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
     let mut pongs = Vec::new();
     for action in actions {
-        if let Action::SendReliable {
-            conn,
-            channel: CHANNEL_CTRL,
-            payload,
-        } = action
-        {
-            let frame = daemon.open_stream(lane, payload).unwrap();
-            if let Some((MSG_TYPE_HEARTBEAT_PING, token)) = decode_proto_frame(&frame) {
-                let sent_at = whole_token(token) / 1_000;
-                let rtt = if *conn == harness.interactive {
-                    relay_ms
-                } else {
-                    direct_ms
-                };
-                let mut body = token.to_vec();
-                body.extend_from_slice(&((sent_at + rtt) * 1_000).to_be_bytes());
-                pongs.push((
-                    sent_at + rtt,
-                    *conn,
-                    encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, &body),
-                ));
-            }
+        if let Some((conn, _, ping)) = heartbeat_ping(daemon, action) {
+            let sent_at = whole_token(ping.token) / 1_000;
+            let rtt = if conn == harness.interactive {
+                relay_ms
+            } else {
+                direct_ms
+            };
+            let mut body = ping.token.to_vec();
+            body.extend_from_slice(&((sent_at + rtt) * 1_000).to_be_bytes());
+            pongs.push((
+                sent_at + rtt,
+                conn,
+                encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, &body),
+            ));
         }
     }
     assert_eq!(pongs.len(), 2, "each authenticated provider is probed");
@@ -570,24 +562,10 @@ fn measured_providers(
 
 /// The heartbeat pings among `actions`, by the path that took them.
 fn control_pings(daemon: &mut NoiseTransport, actions: &[Action]) -> Vec<(ConnId, u64)> {
-    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
     actions
         .iter()
-        .filter_map(|action| {
-            let Action::SendReliable {
-                conn,
-                channel: CHANNEL_CTRL,
-                payload,
-            } = action
-            else {
-                return None;
-            };
-            let frame = daemon.open_stream(lane, payload).unwrap();
-            let (MSG_TYPE_HEARTBEAT_PING, token) = decode_proto_frame(&frame)? else {
-                return None;
-            };
-            Some((*conn, whole_token(token)))
-        })
+        .filter_map(|action| heartbeat_ping(daemon, action))
+        .map(|(conn, _, ping)| (conn, whole_token(ping.token)))
         .collect()
 }
 

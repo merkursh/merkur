@@ -12,7 +12,7 @@ use crate::auth::DaemonIdentity;
 use crate::connection::{PeerDisplayState, PeerMap, PeerTransport};
 use crate::ipc::events::*;
 use crate::network::NetworkState;
-use crate::network::peer::{PeerMessage, ReliablePayload};
+use crate::network::peer::{DeliveryMode, PeerMessage, ReliablePayload};
 use crate::network::protocol::*;
 use crate::session::policy::SessionPolicy;
 use crate::session::resume::{ParkedPeers, park_disconnected_peer};
@@ -136,8 +136,13 @@ pub(crate) fn send_screen_check_if_due(peers: &mut PeerMap, peer_id: &str, now_m
     }
 }
 
-pub(crate) async fn handle_heartbeat_ping(msg: &PeerMessage, body: &[u8], peers: &mut PeerMap) {
-    let Ok(token) = <[u8; HEARTBEAT_TOKEN_BYTES]>::try_from(body) else {
+pub(crate) fn handle_heartbeat_ping(
+    msg: &PeerMessage,
+    body: &[u8],
+    peers: &mut PeerMap,
+    now_ms: f64,
+) {
+    let Some(HeartbeatPing { token, echo }) = HeartbeatPing::parse(body) else {
         return;
     };
     // The inbound PING was opened at the dispatch gate, so the peer is E2E-ready
@@ -150,16 +155,44 @@ pub(crate) async fn handle_heartbeat_ping(msg: &PeerMessage, body: &[u8], peers:
     // Echo the PONG on the SAME path the PING arrived on — never a fanout. This
     // is how the originator attributes RTT to the correct path, and the browser
     // seals its own ping once per provider precisely so each path is measured by
-    // its own round trip. The echo goes out twice on that one path, once per
-    // Noise sub-lane, because the two lanes answer two different questions.
-    send_pong_datagram(peer, msg, token);
-    send_pong_twin(peer, msg, token);
-    // The PING arrival proves the DOWNLINK only — it is the browser's frame,
-    // not an answer to ours. The PONG we just echoed is what the browser will
-    // credit; our own clock advances on `handle_heartbeat_pong`.
-    peer.paths
-        .get_mut(msg.via_transport)
-        .record_inbound_activity();
+    // its own round trip. A ping that came reliably asks for a reliable answer
+    // beside the timed one: the session has lost something, or waited an RTO.
+    let pong_us = send_pong_datagram(peer, msg, token);
+    if msg.delivery == DeliveryMode::Stream {
+        send_pong_twin(peer, msg, token);
+    }
+    let path = peer.paths.get_mut(msg.via_transport);
+    // The PING itself proves the DOWNLINK only — it is the browser's frame. The
+    // PONG it echoes is the answer to ours: that one arrived.
+    path.record_inbound_activity();
+    if let Some(echo) = echo {
+        if let Some(rtt_ms) = echo_rtt_ms(echo, pong_us) {
+            path.record_authenticated_activity(now_ms);
+            path.record_rtt_sample(rtt_ms);
+            path.record_network_rtt_sample(rtt_ms);
+        }
+    } else if path.pong_sent {
+        // The last PONG has not arrived. Ask now rather than wait out the interval.
+        path.heartbeat_probe_requested = true;
+    }
+    path.pong_sent = true;
+}
+
+/// The low half of a pong's clock, which is what a ping echoes of it.
+fn echoed_clock(us: u64) -> u32 {
+    let [.., a, b, c, d] = us.to_be_bytes();
+    u32::from_be_bytes([a, b, c, d])
+}
+
+/// The round trip of the pong a ping echoes: from its clock to `now_us`, less the time the browser
+/// held it. One clock, this daemon's, and one duration of the browser's.
+fn echo_rtt_ms(echo: PongEcho, now_us: u64) -> Option<f64> {
+    let since_us = echoed_clock(now_us).wrapping_sub(echo.clock_us);
+    let rtt_ms = f64::from(since_us) / 1_000.0 - f64::from(echo.held_ms);
+    // The browser's milliseconds are whole, so a short round trip can come out below none.
+    (-1.0..=SessionPolicy::PATH_STALE_THRESHOLD_MS)
+        .contains(&rtt_ms)
+        .then(|| rtt_ms.max(1.0))
 }
 
 /// An input run's request for a reliable answer.
@@ -259,35 +292,36 @@ fn pong_head(
 /// The DATAGRAM echo is the RTT sample. Nothing retransmits it and no
 /// application queue sits ahead of it, so it measures the network and nothing
 /// else. The browser opens it by delivery mode (openDatagram on CTRL's datagram
-/// sub-lane).
+/// sub-lane). Returns the clock it carries.
 fn send_pong_datagram(
     peer: &mut PeerDisplayState,
     msg: &PeerMessage,
     token: [u8; HEARTBEAT_TOKEN_BYTES],
-) {
+) -> u64 {
     // Built on the stack: `[type][len:u24][token][monotonic µs:u64]`.
     let mut frame = [0; PROTO_HEADER_BYTES + HEARTBEAT_TIMED_PONG_BYTES];
     let (head, clock) = frame.split_at_mut(PROTO_HEADER_BYTES + HEARTBEAT_TOKEN_BYTES);
     head.copy_from_slice(&pong_head(HEARTBEAT_TIMED_PONG_BYTES, token));
-    clock.copy_from_slice(&merkur_graphics::animation::monotonic_us().to_be_bytes());
-    let Some(wire) = peer.seal_control_wire(CHANNEL_CTRL, &frame) else {
-        return;
-    };
-    transport_send_datagram(
-        msg.via_transport,
-        &wire,
-        peer.direct_session.as_ref(),
-        peer.edge_tunnel.as_ref(),
-    );
+    let now_us = merkur_graphics::animation::monotonic_us();
+    clock.copy_from_slice(&now_us.to_be_bytes());
+    if let Some(wire) = peer.seal_control_wire(CHANNEL_CTRL, &frame) {
+        transport_send_datagram(
+            msg.via_transport,
+            &wire,
+            peer.direct_session.as_ref(),
+            peer.edge_tunnel.as_ref(),
+        );
+    }
+    now_us
 }
 
 /// The reliable CTRL twin is LIVENESS proof, not a sample. The browser arms a
 /// one-RTO pong deadline, and a dropped datagram pong is indistinguishable there
-/// from a dead uplink: a single lost echo escalated to the probe ladder and —
-/// with a warm standby held — evicted a healthy carrier (187 lapsed deadlines a
-/// day in production, on carriers still delivering input ACKs and display
-/// frames). With the twin, a lost datagram pong becomes a LATE pong instead of a
-/// missing one. Receiving both is harmless by construction: the browser calls
+/// from a dead uplink: on a path that loses datagrams, every lost echo would
+/// escalate to the probe ladder and — with a warm standby held — evict a healthy
+/// carrier. With the twin, a lost datagram pong becomes a LATE pong instead of a
+/// missing one, so a browser whose session has lost something asks for it by
+/// pinging on the stream. Receiving both is harmless by construction: the browser calls
 /// `recordPongProof` (idempotent probe cancellation) on every pong and
 /// `resolvePongRtt` dedups per (timestamp, path), so the second copy contributes
 /// no second RTT sample. Sealed separately because Noise nonces are per
@@ -376,8 +410,10 @@ fn path_heartbeat_due(path: &crate::connection::PathHealth, now_ms: f64) -> bool
     if !path.available {
         return false;
     }
+    // The browser's pings and display ACKs complete round trips too: while they
+    // do, this end has nothing to ask.
     let since_ping = now_ms - path.last_heartbeat_sent_ms;
-    if since_ping >= SessionPolicy::PATH_HEARTBEAT_INTERVAL_MS {
+    if since_ping.min(now_ms - path.last_ack_at_ms) >= SessionPolicy::PATH_HEARTBEAT_INTERVAL_MS {
         return true;
     }
     let rto = SessionPolicy::rto_ms(path.rtt_ewma_ms, path.jitter_ewma_ms);
@@ -574,18 +610,10 @@ pub(crate) async fn heartbeat_tick(
     let now_ms = now_ms_since(start_instant);
     {
         let network = network_state.read().await;
-        const PING: &[u8] = br#"{"type":"signaling_ping"}"#;
-        let mut ping = [0; crate::network::peer::INLINE_RELIABLE_PAYLOAD_BYTES];
-        ping[..PING.len()].copy_from_slice(PING);
         for tunnel in network.edge_signaling.values() {
             // The QUIC PING keeps the durable daemon leg alive even while its
-            // browser counterpart is absent. The signaling record covers the
-            // separate edge/browser leg without a browser keepalive timer.
+            // browser counterpart is absent. The edge keeps the browser's.
             tunnel.heartbeat_signaling();
-            let _ = tunnel.send_reliable(
-                crate::network::protocol::CHANNEL_SIGNALING,
-                ReliablePayload::inline(PING.len(), ping),
-            );
         }
     }
     wt_upgrade_pending.retain(|_, p| now_ms - p.issued_at_ms <= WT_UPGRADE_PENDING_TTL_MS);
@@ -627,9 +655,9 @@ pub(crate) async fn heartbeat_tick(
             // Persistent reliable channels are stream-isolated, but the datagram
             // still avoids reliable retransmission and application-queue delay.
             // A dropped 16-byte ping is covered by the next one — deliberately
-            // NOT the reliable twin the browser's PING gets, because losing this
-            // one costs the daemon a sample, while losing that one costs the
-            // browser a carrier. (The earlier rationale for using the stream
+            // NOT the reliable twin a browser on a lossy path asks for, because
+            // losing this one costs the daemon a sample, while losing that one
+            // costs the browser a carrier. (The earlier rationale for using the stream
             // lane — iOS Safari datagram shallowness — does not apply to a tiny
             // periodic probe; display deltas already ride datagrams.)
             peer.paths.webtransport.heartbeat_probe_requested = false;
@@ -831,7 +859,6 @@ mod tests {
     use super::*;
     use crate::connection::{PathHealth, SentRow};
     use crate::display::policy::DisplayPolicy;
-    use crate::network::peer::DeliveryMode;
     use std::time::Duration;
 
     #[tokio::test(flavor = "current_thread")]
@@ -1074,15 +1101,15 @@ mod tests {
         );
     }
 
-    /// One browser PING is answered on BOTH lanes of the arriving path, and on
-    /// nothing else.
+    /// A reliable PING is answered on BOTH lanes of the arriving path, a datagram
+    /// one with a datagram, and neither on anything else.
     ///
     /// The datagram echo is the RTT sample: nothing retransmits it and no
     /// application queue sits ahead of it, so it measures the network. The
     /// reliable CTRL twin is the liveness proof — the browser arms a one-RTO
-    /// pong deadline it cannot distinguish from a dead uplink, so a single
-    /// dropped datagram pong escalated to the probe ladder and evicted a healthy
-    /// carrier. Deleting either send fails this test.
+    /// pong deadline it cannot distinguish from a dead uplink, so where a path
+    /// loses datagrams it pings on the stream and must hear back there. Deleting
+    /// either send fails this test.
     ///
     /// The later phases pin the other half of the contract: the echo is
     /// path-scoped, never a fanout and never a fallback. The browser seals its
@@ -1092,7 +1119,7 @@ mod tests {
     /// sample primary-path selection compares would name the wrong carrier. A
     /// refused reliable queue therefore costs the twin and nothing more.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_ping_is_answered_on_both_lanes_of_the_arriving_path_and_no_other() {
+    async fn a_ping_is_answered_on_the_lanes_it_asks_for_and_on_no_other_path() {
         const PEER_ID: &str = "pinging-browser";
         let now_ms = 5_000.0;
 
@@ -1140,8 +1167,8 @@ mod tests {
             &ping_message(PEER_ID, PeerTransport::Edge),
             &body,
             &mut peers,
-        )
-        .await;
+            now_ms,
+        );
 
         let (datagram_pongs, stream_pongs) = count_pongs(&mut browser, drain_edge(&mut edge_rx));
         assert_eq!(
@@ -1162,14 +1189,25 @@ mod tests {
             "an edge-delivered ping was also answered on the direct path"
         );
 
+        let datagram = PeerMessage {
+            delivery: DeliveryMode::Datagram,
+            ..ping_message(PEER_ID, PeerTransport::Edge)
+        };
+        handle_heartbeat_ping(&datagram, &body, &mut peers, now_ms);
+        assert_eq!(
+            count_pongs(&mut browser, drain_edge(&mut edge_rx)),
+            (1, 0),
+            "a ping that came as a datagram asks for no reliable answer"
+        );
+
         // The mirror image: a ping that arrived on direct WT is answered there,
         // and the edge — equally live — stays silent.
         handle_heartbeat_ping(
             &ping_message(PEER_ID, PeerTransport::WebTransport),
             &body,
             &mut peers,
-        )
-        .await;
+            now_ms,
+        );
 
         assert_eq!(
             count_pongs(
@@ -1199,8 +1237,8 @@ mod tests {
             &ping_message(PEER_ID, PeerTransport::Edge),
             &body,
             &mut peers,
-        )
-        .await;
+            now_ms,
+        );
 
         let (datagram_pongs, stream_pongs) =
             count_pongs(&mut browser, drain_edge(&mut refusing_rx));
@@ -1398,8 +1436,8 @@ mod tests {
                 &ping_message(PEER_ID, PeerTransport::Edge),
                 &body,
                 &mut peers,
-            )
-            .await;
+                now_ms,
+            );
         }
 
         let (datagram_pongs, stream_pongs) = count_pongs(&mut browser, drain_edge(&mut edge_rx));
@@ -1435,8 +1473,8 @@ mod tests {
             &ping_message(PEER_ID, PeerTransport::Edge),
             &body,
             &mut peers,
-        )
-        .await;
+            now_ms,
+        );
 
         let paths = peers.get(PEER_ID).expect("peer").paths;
         assert!(
@@ -1792,6 +1830,53 @@ mod tests {
             peer.edge_rebind.map(|window| window.deadline_ms),
             Some(now_ms + 5_000.0)
         );
+    }
+
+    /// A ping that echoes the last pong completes its round trip, less the time
+    /// the browser held it, and spares this end its own ping. One with nothing
+    /// to echo after a pong went out says the pong was lost, so this end asks.
+    #[test]
+    fn an_echoed_pong_is_a_round_trip_and_a_missing_one_is_asked_for() {
+        let ProbingPeer {
+            mut peers, edge_rx, ..
+        } = probing_peer();
+        let _open = edge_rx;
+        let ping = ping_message("probing-browser", PeerTransport::Edge);
+        let edge = |peers: &PeerMap| peers["probing-browser"].paths.edge;
+
+        let bare = PING_TOKEN.to_be_bytes();
+        handle_heartbeat_ping(&ping, &bare, &mut peers, 7_000.0);
+        assert_eq!(edge(&peers).last_ack_at_ms, 5_000.0, "no round trip yet");
+        assert!(!edge(&peers).heartbeat_probe_requested, "nothing was lost");
+
+        // The pong left 250 ms ago and the browser held it for 200.
+        let clock_us =
+            echoed_clock(merkur_graphics::animation::monotonic_us()).wrapping_sub(250_000);
+        let mut echoing = bare.to_vec();
+        echoing.extend_from_slice(&clock_us.to_be_bytes());
+        echoing.extend_from_slice(&200u16.to_be_bytes());
+        handle_heartbeat_ping(&ping, &echoing, &mut peers, 11_000.0);
+        let path = edge(&peers);
+        assert_eq!(path.last_ack_at_ms, 11_000.0);
+        assert!(!path_heartbeat_due(&path, 11_000.0 + 4_000.0));
+        assert!(path_heartbeat_due(&path, 11_000.0 + 5_000.0));
+
+        handle_heartbeat_ping(&ping, &bare, &mut peers, 15_000.0);
+        let path = edge(&peers);
+        assert_eq!(path.last_ack_at_ms, 11_000.0, "the ping proves one way");
+        assert!(path.heartbeat_probe_requested);
+    }
+
+    #[test]
+    fn an_echo_is_timed_across_the_clocks_wrap_and_only_when_it_can_be_true() {
+        let echo = |clock_us, held_ms| PongEcho { clock_us, held_ms };
+        assert_eq!(echo_rtt_ms(echo(1_000, 20), 81_000), Some(60.0));
+        let wrapped = (1u64 << 32) + 40_000;
+        assert_eq!(echo_rtt_ms(echo(u32::MAX - 9_999, 10), wrapped), Some(40.0));
+        // Whole milliseconds: a hold rounded up on a round trip of none.
+        assert_eq!(echo_rtt_ms(echo(0, 5), 4_500), Some(1.0));
+        assert_eq!(echo_rtt_ms(echo(0, 500), 100_000), None, "held for longer");
+        assert_eq!(echo_rtt_ms(echo(2_000, 0), 1_000), None, "from the future");
     }
 
     /// Nothing to rebind is nothing to hold: the caller parks.

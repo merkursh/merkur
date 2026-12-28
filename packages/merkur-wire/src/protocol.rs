@@ -131,7 +131,7 @@ pub fn encode_data_generation_frame(
 
 pub const MSG_TYPE_RESIZE: u8 = 0x01;
 /// The daemon's carries 8 bytes, which the client's pong echoes ahead of 8 more. The client's
-/// carries a [`HEARTBEAT_TOKEN_BYTES`] token.
+/// is a [`HeartbeatPing`].
 pub const MSG_TYPE_HEARTBEAT_PING: u8 = 0x03;
 /// The daemon's echoes the token. Its datagram copy, the one that is timed, also carries the
 /// daemon's monotonic microseconds.
@@ -140,6 +140,56 @@ pub const MSG_TYPE_HEARTBEAT_PONG: u8 = 0x04;
 /// its pings is meant for as long as the clock takes to pass 32 bits, 71 minutes.
 pub const HEARTBEAT_TOKEN_BYTES: usize = 4;
 pub const HEARTBEAT_TIMED_PONG_BYTES: usize = HEARTBEAT_TOKEN_BYTES + 8;
+/// A client's ping that echoes a pong: the token, then [`PongEcho`].
+pub const HEARTBEAT_ECHO_PING_BYTES: usize = HEARTBEAT_TOKEN_BYTES + 6;
+
+/// The newest timed pong the client has on the path a ping takes, said once. It ends the round trip
+/// that pong began, so a daemon whose client pings has nothing to ask itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PongEcho {
+    /// The low bytes of the clock the pong carried.
+    pub clock_us: u32,
+    /// How long the client had held it.
+    pub held_ms: u16,
+}
+
+/// The client's ping: `[token][clock_us:u32][held_ms:u16]`, the last two only with a pong to echo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeartbeatPing {
+    pub token: [u8; HEARTBEAT_TOKEN_BYTES],
+    pub echo: Option<PongEcho>,
+}
+
+impl HeartbeatPing {
+    pub fn parse(body: &[u8]) -> Option<Self> {
+        let (token, rest) = body.split_first_chunk::<HEARTBEAT_TOKEN_BYTES>()?;
+        let echo = if rest.is_empty() {
+            None
+        } else {
+            let &[c0, c1, c2, c3, h0, h1] = rest else {
+                return None;
+            };
+            Some(PongEcho {
+                clock_us: u32::from_be_bytes([c0, c1, c2, c3]),
+                held_ms: u16::from_be_bytes([h0, h1]),
+            })
+        };
+        Some(Self {
+            token: *token,
+            echo,
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut body = Vec::with_capacity(HEARTBEAT_ECHO_PING_BYTES);
+        body.extend_from_slice(&self.token);
+        if let Some(echo) = self.echo {
+            body.extend_from_slice(&echo.clock_us.to_be_bytes());
+            body.extend_from_slice(&echo.held_ms.to_be_bytes());
+        }
+        encode_proto_frame(MSG_TYPE_HEARTBEAT_PING, &body)
+    }
+}
 pub const MSG_TYPE_DISCONNECT: u8 = 0x08;
 pub const MSG_TYPE_TRANSPORT_HINT: u8 = 0x09;
 pub const MSG_TYPE_SEQUENCED_KEYSTROKE: u8 = 0x0F;
@@ -975,6 +1025,26 @@ pub fn encode_probed_input_run_into<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ping_says_its_token_and_the_pong_it_echoes() {
+        let ping = HeartbeatPing {
+            token: [1, 2, 3, 4],
+            echo: Some(PongEcho {
+                clock_us: 0x0506_0708,
+                held_ms: 0x090a,
+            }),
+        };
+        let frame = ping.encode();
+        assert_eq!(frame, [3, 0, 0, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(frame.len(), PROTO_HEADER_BYTES + HEARTBEAT_ECHO_PING_BYTES);
+        assert_eq!(HeartbeatPing::parse(&frame[4..]), Some(ping));
+        let bare = HeartbeatPing { echo: None, ..ping };
+        assert_eq!(HeartbeatPing::parse(&bare.encode()[4..]), Some(bare));
+        for len in [0, 3, 5, 9] {
+            assert_eq!(HeartbeatPing::parse(&frame[4..4 + len]), None);
+        }
+    }
 
     #[test]
     fn a_carrier_announcement_is_its_seventeen_bytes_and_nothing_else() {

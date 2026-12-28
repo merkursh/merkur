@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "4bf4170089122b85b7dbe9d43f26ef361cd40ddb29ddd5ae4a9d32058469d5d3",
-        "basis": "the record layer, its counters and its forms are unchanged; only when a copy of a record's content is sent again moved"
+        "sha256": "cb8f3728d9dd3935b6b3a8ef40f4045198ba8567fc9fbd78f474fa4061a72ca4",
+        "basis": "The heartbeat's body, cadence and lanes changed. No theory models the heartbeat's content: its frames are sealed and counted by the record layer as before, and no key, nonce, counter or authentication rule moved."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "d69f85ce30c58d8a0c4bdf4d19d282b68b3283fd76e6d7ac59580a7d9d6823fa",
-        "basis": "the record layer, its counters and its forms are unchanged; only when a copy of a record's content is sent again moved"
+        "sha256": "28bda0922fd65eab1fda6ea7a222479dc7b9fa8d2d1fb85b32d17e5b877ed7ad",
+        "basis": "The heartbeat's body, cadence and lanes changed. No theory models the heartbeat's content: its frames are sealed and counted by the record layer as before, and no key, nonce, counter or authentication rule moved."
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "b63015441aea4e194bedf80b3152e6707dbbd52168dbe3132543337c507f5669",
-        "basis": "the record layer, its counters and its forms are unchanged; only when a copy of a record's content is sent again moved"
+        "sha256": "2f5de706d61662efc96b5db6c1bbd97c60cb3e0c0e362e35b110a2745c342f3f",
+        "basis": "The heartbeat's body, cadence and lanes changed. No theory models the heartbeat's content: its frames are sealed and counted by the record layer as before, and no key, nonce, counter or authentication rule moved."
       }
     },
     "merkur_box_link.spthy": {

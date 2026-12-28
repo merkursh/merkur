@@ -24,8 +24,8 @@ export const CARRIER_IDLE_DEATH_MS = 4_000;
 /**
  * Wake-detector tick spacing. The detector only acts on visible documents,
  * which are exempt from intensive background-timer throttling, so a 2 s tick
- * fires reliably; it is also one heartbeat interval, so the detector never
- * outpaces the liveness machinery it feeds.
+ * fires reliably; it is half a heartbeat interval, so a wake is noticed before
+ * the next steady ping would be due.
  */
 export const WAKE_TICK_MS = 2_000;
 

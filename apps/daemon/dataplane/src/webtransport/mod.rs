@@ -296,7 +296,7 @@ pub(crate) fn tuned_quic_transport_config() -> wtransport::config::QuicTransport
         .initial_rtt(Duration::from_millis(100))
         .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER_BYTES)
         .datagram_receive_buffer_size(Some(DATAGRAM_RECEIVE_BUFFER_BYTES))
-        .keep_alive_interval(Some(Duration::from_secs(4)))
+        .keep_alive_interval(Some(Duration::from_secs(12)))
         .max_idle_timeout(Some(
             wtransport::quinn::IdleTimeout::try_from(Duration::from_secs(30))
                 .expect("30s is a valid idle timeout"),

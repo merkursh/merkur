@@ -292,7 +292,8 @@ fn main() {
                                     ));
                                 }
                             } else if kind == MSG_TYPE_HEARTBEAT_PING {
-                                let pong = encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, body);
+                                let ping = HeartbeatPing::parse(body).unwrap();
+                                let pong = encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, &ping.token);
                                 responses
                                     .push((CHANNEL_CTRL, peer.seal_stream(lane, &pong).unwrap()));
                             }

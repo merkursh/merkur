@@ -64,21 +64,24 @@ pub(crate) fn note_admitted(admission: crate::display::credit::DisplayAdmission,
 const SEAL: usize = crate::e2e::FRAME_OVERHEAD;
 const CHANNEL_BYTE: usize = 1;
 const RECORD_LENGTH: usize = 4;
-/// `[type][len:u24]` and the body of a ping, a pong.
-const PING: usize = PROTO_HEADER_BYTES + 8;
-/// What the browser's ping costs, and the daemon's answers to it, a datagram and a reliable
-/// twin.
-const fn heartbeat_bytes() -> (usize, usize) {
-    use crate::network::protocol::{HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES};
+/// What the browser's ping costs, and the daemon's answers to it: a datagram each, and on a path
+/// that loses things a record in place of the first and beside the second.
+const fn heartbeat_bytes(loses: bool) -> (usize, usize) {
+    use crate::network::protocol::{
+        HEARTBEAT_ECHO_PING_BYTES, HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES,
+    };
+    let datagram = CHANNEL_BYTE + SEAL + PROTO_HEADER_BYTES;
     let record = RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES;
-    let timed = CHANNEL_BYTE + SEAL + PROTO_HEADER_BYTES + HEARTBEAT_TIMED_PONG_BYTES;
-    (
-        record + HEARTBEAT_TOKEN_BYTES,
-        timed + record + HEARTBEAT_TOKEN_BYTES,
-    )
+    let timed = datagram + HEARTBEAT_TIMED_PONG_BYTES;
+    if loses {
+        (
+            record + HEARTBEAT_ECHO_PING_BYTES,
+            timed + record + HEARTBEAT_TOKEN_BYTES,
+        )
+    } else {
+        (datagram + HEARTBEAT_ECHO_PING_BYTES, timed)
+    }
 }
-/// The browser's answer to a ping of the daemon's.
-const PONG: usize = PROTO_HEADER_BYTES + 16;
 /// The browser's reliable display ACK cadence (`RELIABLE_ACK_MIN_INTERVAL_MS`).
 const RELIABLE_ACK_MS: f64 = 400.0;
 
@@ -365,9 +368,9 @@ impl InputAcks {
             cost.up_input += viewer.seal_run(&input_run(seq, true, newest)).len();
             cost.up_messages += 1;
             if attempt == 0 {
-                cost.key_pong += heartbeat_bytes().1;
+                cost.key_pong += heartbeat_bytes(true).1;
                 cost.key_pongs += 1;
-                cost.up_heartbeat += heartbeat_bytes().0;
+                cost.up_heartbeat += heartbeat_bytes(true).0;
                 cost.up_messages += 1;
             }
             self.pair(again_ms + 2.0 * one_way_ms, seq, cost);
@@ -506,16 +509,12 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     BURSTS.set([(0, 0.0); ADMITTED]);
 
     const TICK_MS: f64 = crate::session::policy::SessionPolicy::HEARTBEAT_TICK_MS as f64;
-    // The daemon looks at its own ping's interval on its tick, so it pings on the first tick
-    // past it. The browser's is `merkur_client::session::HEARTBEAT_INTERVAL_MS`.
-    const DAEMON_PING_MS: f64 = 3.0 * TICK_MS;
+    // `merkur_client::session::HEARTBEAT_INTERVAL_MS`, inside the interval after which the daemon
+    // would ask for itself, so it never does.
+    const BROWSER_PING_MS: f64 = 4_000.0;
     const {
-        assert!(
-            crate::session::policy::SessionPolicy::PATH_HEARTBEAT_INTERVAL_MS == 5_000.0
-                && TICK_MS == 2_000.0
-        )
+        assert!(crate::session::policy::SessionPolicy::PATH_HEARTBEAT_INTERVAL_MS > BROWSER_PING_MS)
     };
-    const BROWSER_PING_MS: f64 = 2_000.0;
     let last_ms = session
         .output
         .last()
@@ -579,8 +578,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let mut state = Vec::new();
     daemon_state(&mut sim, &mut state);
     let mut shown = Shown::new(&state);
-    let (mut next_beat_ms, mut next_ping_ms, mut next_browser_ping_ms) =
-        (TICK_MS, DAEMON_PING_MS, BROWSER_PING_MS);
+    let (mut next_beat_ms, mut next_browser_ping_ms) = (TICK_MS, BROWSER_PING_MS);
     let (mut last_reliable_ack_ms, mut acks_seen, mut ack_bytes_seen) = (f64::NEG_INFINITY, 0, 0);
     let mut unacked: Vec<(f64, Vec<u8>)> = Vec::new();
     let mut input_acks = InputAcks::default();
@@ -656,22 +654,15 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         }
         // The session is over with the last wake; a repair still under way after it owes none.
         let open = now_ms <= last_ms + 2.0 * TICK_MS;
-        if open && now_ms >= next_ping_ms {
-            next_ping_ms += DAEMON_PING_MS;
-            // The daemon's ping datagram gets a reliable pong.
-            cost.heartbeat += CHANNEL_BYTE + SEAL + PING;
-            cost.heartbeat_messages += 1;
-            cost.up_heartbeat += RECORD_LENGTH + SEAL + PONG;
-            cost.up_messages += 1;
-        }
         if open && now_ms >= next_browser_ping_ms {
             next_browser_ping_ms += BROWSER_PING_MS;
-            // The browser's reliable ping gets a pong datagram and its reliable twin.
             if now_ms >= pinged_until_ms {
                 pinged_until_ms = now_ms + 2.0 * link.one_way_ms;
-                cost.heartbeat += heartbeat_bytes().1;
-                cost.heartbeat_messages += 2;
-                cost.up_heartbeat += heartbeat_bytes().0;
+                let loses = link.loss_pct > 0;
+                let (ping, pong) = heartbeat_bytes(loses);
+                cost.heartbeat += pong;
+                cost.heartbeat_messages += 1 + usize::from(loses);
+                cost.up_heartbeat += ping;
                 cost.up_messages += 1;
             }
         }

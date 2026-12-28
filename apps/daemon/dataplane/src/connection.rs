@@ -171,6 +171,8 @@ pub struct PathHealth {
     /// `record_authenticated_activity` — the same event that already means
     /// "this carrier is carrying our frames".
     pub oldest_unanswered_send_ms: f64,
+    /// Whether a pong went out on this path: the ping after it echoes it, or says it was lost.
+    pub pong_sent: bool,
 }
 
 impl PathHealth {
@@ -186,6 +188,7 @@ impl PathHealth {
             heartbeat_probe_requested: false,
             consecutive_send_failures: 0,
             oldest_unanswered_send_ms: 0.0,
+            pong_sent: false,
         }
     }
 
@@ -201,6 +204,7 @@ impl PathHealth {
             heartbeat_probe_requested: false,
             consecutive_send_failures: 0,
             oldest_unanswered_send_ms: 0.0,
+            pong_sent: false,
         }
     }
 
@@ -245,10 +249,11 @@ impl PathHealth {
         self.network_jitter_ewma_ms = self.network_jitter_ewma_ms * 0.8 + jitter_sample_ms * 0.2;
     }
 
-    /// Record a completed ROUND TRIP on this path: a heartbeat PONG, or a
-    /// display ACK naming a sequence this daemon actually sent.
+    /// Record a completed ROUND TRIP on this path: a heartbeat PONG, a browser's
+    /// ping that echoes one of ours, or a display ACK naming a sequence this
+    /// daemon actually sent.
     ///
-    /// Only those two may call this. Inbound traffic in general proves the
+    /// Only those may call this. Inbound traffic in general proves the
     /// downlink and says nothing about whether our own frames still arrive,
     /// which is the question `last_ack_at_ms` exists to answer — see
     /// [`Self::record_inbound_activity`].
@@ -3316,10 +3321,9 @@ pub struct PeerDisplayState {
     pub(crate) sim_datagram_attempts: HashMap<(u32, u64, u8, u8, u8), u32>,
     #[cfg(test)]
     pub(crate) sim_data_ordinals: HashMap<(u32, u32), u64>,
+    /// The next data and the next probe ordinal.
     #[cfg(test)]
-    pub(crate) sim_next_data_ordinal: u64,
-    #[cfg(test)]
-    pub(crate) sim_next_probe_ordinal: u64,
+    pub(crate) sim_next_ordinals: [u64; 2],
 
     /// Per-transport liveness + RTT. The path-selection function reads this
     /// and returns one selected carrier or the two best carriers per flush;
@@ -3855,9 +3859,7 @@ impl PeerDisplayState {
             #[cfg(test)]
             sim_data_ordinals: HashMap::new(),
             #[cfg(test)]
-            sim_next_data_ordinal: 0,
-            #[cfg(test)]
-            sim_next_probe_ordinal: 0,
+            sim_next_ordinals: [0; 2],
             paths,
             carrier_announcement: None,
             display_prepare_in_flight: None,

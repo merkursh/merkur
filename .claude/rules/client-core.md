@@ -63,8 +63,9 @@ WebTransport carrier and the loop.
 - Input proves its own round trip: the emit arms the liveness deadline without a ping, and the
   display frame or input ACK that states it retracts it and samples the RTT, less the hold the
   frame states. A resend pings once per deadline, and a run whose second answer would come after the
-  deadline asks for a reliable one (`Heartbeat::one_answer_only`). These samples never reach a
-  propagation floor. A resend's datagram goes out on both live carriers as one record.
+  deadline asks for a reliable one (`Heartbeat::one_answer_only`). A ping is held to the same rule:
+  a datagram asked again on the stream when its answer is late, or the stream at once. Input
+  samples never reach a propagation floor. A resend's datagram goes out on both live carriers as one record.
 - Every authentication, the first or a rebind's successor, fences the viewer with a new
   lineage. The viewer answers with its resume claim (`Output::Resume`), which the session
   sends as `DISPLAY_RESUME`. A rebound daemon holds its display until that claim arrives,

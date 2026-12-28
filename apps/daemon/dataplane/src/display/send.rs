@@ -3181,9 +3181,8 @@ fn assign_sim_datagram_metadata(
         PhysicalDatagramKind::Probe { seq } => (seq, SimDatagramRole::Probe, 3),
     };
     let logical_ordinal = if role == SimDatagramRole::Probe {
-        let ordinal = peer.sim_next_probe_ordinal;
-        peer.sim_next_probe_ordinal = peer.sim_next_probe_ordinal.wrapping_add(1);
-        ordinal
+        let [_, next] = &mut peer.sim_next_ordinals;
+        std::mem::replace(next, next.wrapping_add(1))
     } else if let Some(ordinal) = peer
         .sim_data_ordinals
         .get(&(peer.generation, wire_seq))
@@ -3191,8 +3190,8 @@ fn assign_sim_datagram_metadata(
     {
         ordinal
     } else {
-        let ordinal = peer.sim_next_data_ordinal;
-        peer.sim_next_data_ordinal = peer.sim_next_data_ordinal.wrapping_add(1);
+        let [next, _] = &mut peer.sim_next_ordinals;
+        let ordinal = std::mem::replace(next, next.wrapping_add(1));
         peer.sim_data_ordinals
             .insert((peer.generation, wire_seq), ordinal);
         ordinal
@@ -7697,7 +7696,7 @@ pub(crate) fn compute_next_flush_delay_ms(
                 now_ms,
             );
             let statement = input_awaits_echo(peer, now_ms)
-                .then(|| (peer.input_statement_due_ms - now_ms).ceil() as u64);
+                .then(|| delay_until(peer.input_statement_due_ms, now_ms));
             match (flush, statement) {
                 (Some(flush), Some(statement)) => Some(flush.min(statement)),
                 (flush, statement) => flush.or(statement),
@@ -7829,7 +7828,7 @@ fn peer_next_flush_delay_ms(
             (Some(resend), Some(state)) => Some(resend.min(state)),
             (resend, state) => resend.or(state),
         }
-        .map(|due_ms| (due_ms - now_ms).max(0.0).ceil() as u64);
+        .map(|due_ms| delay_until(due_ms, now_ms));
     }
     if peer_has_display_emit_reason(
         peer,
@@ -7864,7 +7863,13 @@ fn peer_next_flush_delay_ms(
         return Some(floors);
     }
     next_resend_due_ms(peer, now_ms)
-        .map(|due_ms| ((due_ms - now_ms).max(0.0).ceil() as u64).max(snapshot_backoff_delay))
+        .map(|due_ms| delay_until(due_ms, now_ms).max(snapshot_backoff_delay))
+}
+
+/// Whole milliseconds from `now_ms` until `due_ms`, none once it has passed.
+#[inline]
+fn delay_until(due_ms: f64, now_ms: f64) -> u64 {
+    (due_ms - now_ms).max(0.0).ceil() as u64
 }
 
 /// Input no admitted frame has stated is reason enough for a frame of its own.
