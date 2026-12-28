@@ -36,8 +36,9 @@ use crate::connection::{SimDatagramMetadata, SimDatagramRole};
 use crate::display::clock::FlushClock;
 use crate::display::compressor::{Compressor, MzContext};
 use crate::connection::SentMz;
+use merkur_codec::mz::MzTold;
 use crate::display::mz_peer::{
-    MzFact, MzFold, MzPeerState, SharedPeerMz, one_character_reaches,
+    MzFact, MzPeerState, SharedPeerMz, one_character_reaches,
 };
 
 use crate::DISPLAY_DIAGNOSTIC_LARGE_FRAME_BYTES;
@@ -51,12 +52,11 @@ use crate::display::planner::PlannerWorkspace;
 use crate::display::planner::{
     BatchPartitionPlan, BoundedPlannerWorkspace, CarrierDeliveryQuote, ContentClass,
     ContentEvidence, ExecutionLane, GlobalDisplayPlanningModel, PeerPlanningSnapshot, PlannedRow,
-    PlanningContext, Representation, choose_after_compression, content_class_by_bytes,
+    PlanningContext, Representation, content_class_by_bytes,
     display_repair_wire_len, encoded_record_cost_us, fec_recovery_shard_count, group_close_cost_us,
-    plan_batch_partitions, predicted_packet_bytes,
-    should_attempt_compression as planner_should_attempt_compression,
+    plan_batch_partitions,
 };
-use crate::display::policy::{DisplayPolicy, DisplayWorkload, compute_display_workload};
+use crate::display::policy::{DisplayPolicy, compute_display_workload};
 use crate::network::peer::ReliablePayload;
 use crate::network::protocol::*;
 use crate::perf_timing::{
@@ -128,13 +128,8 @@ pub(crate) struct PreparedDisplayDatagram {
     /// Exact post-encode physical admission, embedded in the pooled prepared
     /// record rather than allocated as a parallel per-burst plan vector.
     physical_plan: PreparedPhysicalDatagramPlan,
-    /// An MZ frame that copied from history. Its loss retires the peer's
-    /// sources.
-    history_copies: bool,
-    /// The frame's part in the peer's session epochs once it is acknowledged.
-    mz_fold: MzFold,
-    /// The session epoch the frame's payload declares.
-    mz_declared: Option<u8>,
+    /// What an MZ frame says of the state it was coded against.
+    mz_told: Option<MzTold>,
 }
 // One complete owner-loop cohort fits without pushing planning/compression
 // back onto that loop. Each peer owns at most one in-flight request.
@@ -149,12 +144,7 @@ fn display_prepare_is_interactive(row_count: usize) -> bool {
 
 #[derive(Clone, Copy)]
 struct DisplayCompressionPolicy {
-    terminal_rows: u16,
-    chunk_target_bytes: usize,
-    snapshot_target_bytes: usize,
-    backpressure_score: u32,
     recently_interactive: bool,
-    fit_relay_critical_datagram: bool,
     /// Service snapshots captured while the owner holds the peer. Preparation
     /// overlays the peer's row entropy estimates. Every span sums its rows'
     /// prices; its dominant class selects sender and receiver service. Class
@@ -162,10 +152,6 @@ struct DisplayCompressionPolicy {
     planning_profiles: [PeerPlanningSnapshot; 3],
     planning_context: PlanningContext,
     execution_lane: ExecutionLane,
-    /// The utility run being packed fits one datagram raw. Either form then
-    /// costs one packet, so the smaller one is sent; the planner's delivery
-    /// times decide only runs whose packet count compression can change.
-    run_fits_datagram: bool,
 }
 
 /// One selected row as captured for a flush: the immutable cells that will go
@@ -376,7 +362,7 @@ struct DisplayPrepareRequest {
     compression: DisplayCompressionPolicy,
     burst_group_max_size: usize,
     summary: DisplayFlushSummary,
-    /// The peer's MZ state: what its frames copy from and code against.
+    /// The peer's MZ state, which its frames are coded against.
     mz: SharedPeerMz,
 }
 
@@ -384,16 +370,13 @@ struct SnapshotPeerPlan {
     peer_id: Arc<str>,
     prepare_epoch: u64,
     prepare_epoch_fence: Arc<AtomicU64>,
-    profile: PeerPlanningSnapshot,
     context: PlanningContext,
-    /// The peer's MZ state: each peer's chunks copy from the rows its own
-    /// history holds and code against its own session epoch.
+    /// The peer's MZ state, which each peer's chunks are coded against.
     mz: crate::display::mz_peer::SharedPeerMz,
-    /// Per chunk, once prepared: the MZ frame when it shrank, whether
-    /// compression was attempted, and the coded frame's symbol trace.
+    /// Per chunk, once prepared: the MZ frame when it shrank.
     compressed_chunks: Vec<Option<Vec<u8>>>,
-    compression_attempted: Vec<bool>,
-    chunk_traces: Vec<Vec<u32>>,
+    /// What those said of the state they were coded against.
+    told: Option<MzTold>,
     /// The peer's MZ trust as the chunks were coded.
     mz_trust: u32,
 }
@@ -403,7 +386,6 @@ impl SnapshotPeerPlan {
         peer_id: Arc<str>,
         prepare_epoch: u64,
         prepare_epoch_fence: Arc<AtomicU64>,
-        profile: PeerPlanningSnapshot,
         context: PlanningContext,
         mz: crate::display::mz_peer::SharedPeerMz,
     ) -> Self {
@@ -411,12 +393,10 @@ impl SnapshotPeerPlan {
             peer_id,
             prepare_epoch,
             prepare_epoch_fence,
-            profile,
             context,
             mz,
             compressed_chunks: Vec::new(),
-            compression_attempted: Vec::new(),
-            chunk_traces: Vec::new(),
+            told: None,
             mz_trust: 0,
         }
     }
@@ -1237,20 +1217,7 @@ fn encoded_row_size(
 /// Encode `rows` into `frame` — a pooled buffer, cleared and grown to the
 /// frame's exact size — and return the rows it carries as ACK provenance,
 /// inline when they fit a datagram batch.
-#[cfg(test)]
 fn encode_captured_rows<'a, I>(header: FrameHeader, rows: I, frame: &mut Vec<u8>) -> SentRows
-where
-    I: Iterator<Item = &'a DisplayPrepareRow> + Clone,
-{
-    encode_captured_rows_with_metadata(header, rows, frame, |_, _| None).0
-}
-
-fn encode_captured_rows_with_metadata<'a, 'mz, I>(
-    header: FrameHeader,
-    rows: I,
-    frame: &mut Vec<u8>,
-    choose_mz: impl FnOnce(usize, u16) -> Option<&'mz mut merkur_codec::mz::MzEncoder>,
-) -> (SentRows, Option<merkur_codec::mz::MzFrameMetadata>)
 where
     I: Iterator<Item = &'a DisplayPrepareRow> + Clone,
 {
@@ -1280,13 +1247,7 @@ where
     });
     let mut header = header;
     header.row_count = encoded_rows.min(u16::MAX as usize) as u16;
-    let metadata = match choose_mz(encoded_bytes, header.row_count) {
-        Some(encoder) => Some(encoder.encode_prepared_frame_into(frame, &header, entries)),
-        None => {
-            encode_prepared_frame_into(frame, &header, entries);
-            None
-        }
-    };
+    encode_prepared_frame_into(frame, &header, entries);
     let mut sent_rows = SentRows::with_capacity(encoded_rows);
     for row in rows.filter(|row| captured_row_encoded_size(row) > 0) {
         sent_rows.push(SentRow {
@@ -1294,25 +1255,7 @@ where
             ..SentRow::from(&row.sent)
         });
     }
-    (sent_rows, metadata)
-}
-
-/// Replace `frame` with the compressed form in `compressed` when `used`,
-/// returning whichever buffer the frame no longer needs to the pool.
-#[inline]
-fn choose_compressed_frame(
-    frame: Vec<u8>,
-    compressed: Vec<u8>,
-    used: bool,
-    frames: &mut BufferPool,
-) -> Vec<u8> {
-    if used {
-        frames.put(frame);
-        compressed
-    } else {
-        frames.put(compressed);
-        frame
-    }
+    sent_rows
 }
 
 fn prepare_captured_frame(
@@ -1335,10 +1278,8 @@ fn prepare_captured_frame(
         mut frame,
         raw_bytes,
         header_reserve,
-        history_copies,
-        fold,
-        declared,
-        trace: _,
+        told,
+        held: _,
     } = payload;
     patch_stream_header(
         &mut frame,
@@ -1376,20 +1317,8 @@ fn prepare_captured_frame(
         rows,
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
-        history_copies,
-        mz_fold: fold,
-        mz_declared: declared,
+        mz_told: told,
     }
-}
-
-/// Datagram `seq` carries `payload`: keep the trace of its MZ frame for the
-/// peer's session fold, and return the buffer to the peer's pool.
-fn keep_mz_trace(state: &mut crate::display::mz_peer::MzPeerState, seq: u32, payload: &mut BatchPayload) {
-    let trace = std::mem::take(&mut payload.trace);
-    if !trace.is_empty() {
-        state.keep_trace(seq, &trace);
-    }
-    state.return_trace_buffer(trace);
 }
 
 /// A batch as it will ride the wire, together with the size it was encoded from.
@@ -1404,15 +1333,10 @@ struct BatchPayload {
     frame: Vec<u8>,
     raw_bytes: usize,
     header_reserve: usize,
-    /// See [`PreparedDisplayDatagram::history_copies`].
-    history_copies: bool,
-    /// See [`PreparedDisplayDatagram::mz_fold`].
-    fold: MzFold,
-    /// See [`PreparedDisplayDatagram::mz_declared`].
-    declared: Option<u8>,
-    /// The symbols the MZ payload coded, from the peer's pool; empty for a
-    /// frame that folds none.
-    trace: Vec<u32>,
+    /// See [`PreparedDisplayDatagram::mz_told`].
+    told: Option<MzTold>,
+    /// Where the peer's MZ state holds its rows until it has a sequence.
+    held: Option<usize>,
 }
 
 impl BatchPayload {
@@ -1425,10 +1349,8 @@ impl BatchPayload {
             raw_bytes: planned_wire_len(frame.len(), header_reserve),
             frame,
             header_reserve,
-            history_copies: false,
-            fold: MzFold::Apart,
-            declared: None,
-            trace: Vec::new(),
+            told: None,
+            held: None,
         }
     }
 
@@ -1439,111 +1361,34 @@ impl BatchPayload {
     }
 }
 
-/// Compress a candidate batch under the same rules the prepare step would use.
-///
-/// An unattempted candidate leaves the frame for preparation's workload and
-/// relay-critical admission rules. Attempted outputs contribute row prices
-/// even when admission rejects the compressed representation.
-fn batch_attempts_compression(
-    raw_bytes: usize,
-    encoded_rows: u16,
-    interactive_compression_allowed: bool,
-    policy: &DisplayCompressionPolicy,
-    presentation_workload: DisplayWorkload,
-    planned_representation: Representation,
-) -> bool {
-    if policy.run_fits_datagram {
-        return true;
-    }
-    if planned_representation == Representation::Raw {
-        return false;
-    }
-    let batch_workload = compute_display_workload(
-        raw_bytes,
-        policy.terminal_rows,
-        encoded_rows,
-        policy.chunk_target_bytes,
-        policy.snapshot_target_bytes,
-        policy.recently_interactive,
-        policy.backpressure_score > 0,
-    );
-    // Workload is a property of the logical terminal mutation, not of the
-    // datagram-sized piece currently being evaluated. Without this promotion a
-    // cold full-screen redraw is split into one-row candidates first; every
-    // candidate then looks "interactive", compression never sees the rows together,
-    // and an initial QUIC congestion window visibly delivers the screen in RTT-
-    // separated flights. Packetization must not reclassify a bulk presentation
-    // as interaction.
-    let workload = if presentation_workload != DisplayWorkload::Interactive
-        && batch_workload == DisplayWorkload::Interactive
-    {
-        presentation_workload
-    } else {
-        batch_workload
-    };
-    workload != DisplayWorkload::Interactive || interactive_compression_allowed
-}
-
+/// Compress a candidate batch: MZ is used whenever it is smaller. Its row prices are learned
+/// either way.
 fn compress_batch_candidate(
     planner: &mut GlobalDisplayPlanningModel,
     compressor: &mut Compressor,
     frame: &[u8],
-    metadata: Option<merkur_codec::mz::MzFrameMetadata>,
-    attempted: bool,
     policy: &DisplayCompressionPolicy,
     mz: Option<&mut MzContext<'_>>,
     content_class: ContentClass,
-    profile: PeerPlanningSnapshot,
     header_reserve: usize,
     out: &mut Vec<u8>,
-) -> DisplayCompressionOutcome {
+) -> Option<MzTold> {
     let raw_bytes = planned_wire_len(frame.len(), header_reserve);
-    if !attempted {
-        return DisplayCompressionOutcome::NOTHING;
-    }
     let started = Instant::now();
-    let Some(compressed) = compressor.compress_prepared_display_rows_into(frame, metadata, mz, out)
-    else {
-        let service_us = started.elapsed().as_secs_f64() * 1_000_000.0;
-        planner.observe_sender_service(
-            policy.execution_lane,
-            raw_bytes,
-            content_class,
-            service_us,
-        );
-        return DisplayCompressionOutcome {
-            used: false,
-            attempted: true,
-            history: false,
-            declared: None,
-        };
-    };
-    let saved_bytes = compressed.saved_bytes;
-    let service_us = started.elapsed().as_secs_f64() * 1_000_000.0;
+    let compressed = compressor.compress_display_rows_into(frame, mz, out);
     planner.observe_sender_service(
         policy.execution_lane,
         raw_bytes,
         content_class,
-        service_us,
+        started.elapsed().as_secs_f64() * 1_000_000.0,
     );
-    DisplayCompressionOutcome {
-        used: policy.run_fits_datagram
-            || choose_after_compression(
-                profile,
-                raw_bytes,
-                raw_bytes - saved_bytes,
-                policy.planning_context,
-            ) == Representation::Compressed,
-        attempted: true,
-        history: compressed.history,
-        declared: compressed.declared,
-    }
+    compressed.map(|compressed| compressed.told)
 }
 
 /// Encode one candidate batch, compress it, and split until every piece fits a
 /// datagram.
 ///
-/// Returns whether compression ran, so the caller refreshes its row prices
+/// Returns whether anything was compressed, so the caller refreshes its row prices
 /// before replanning the suffix. Each attempt contributes individual row costs,
 /// including an oversized candidate and a non-shrinking output.
 ///
@@ -1551,49 +1396,28 @@ fn compress_batch_candidate(
 /// blind halving, so a mispredicted budget normally costs exactly one
 /// correction. In the steady state the estimate is right and this emits one
 /// batch per call with no re-encode at all.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one fitting attempt keeps metadata emission, admission and split feedback together"
-)]
 fn emit_fitted_batches(
     header: FrameHeader,
     rows: &[DisplayPrepareRow],
     utility: DisplayUtility,
     policy: &DisplayCompressionPolicy,
-    profiles: &[PeerPlanningSnapshot; 3],
-    presentation_workload: DisplayWorkload,
     compressor: &mut Compressor,
     planner: &mut GlobalDisplayPlanningModel,
     frames: &mut BufferPool,
     out: &mut Vec<PackedBatch>,
     wire_cap: usize,
     header_reserve: usize,
-    planned_representation: Representation,
     mut mz: Option<&mut MzContext<'_>>,
 ) -> bool {
     if rows.is_empty() {
         return false;
     }
-    // The span's dominant class prices sender and receiver service. Entropy
+    // The span's dominant class prices sender service. Entropy
     // observations keep each row's own census, including when fitting rejects
-    // the span. The post-attempt decision uses the solve's receiver profile.
+    // the span.
     let content_class = classify_captured_content(rows);
-    let profile = profiles[content_class.index()];
     let mut frame = frames.take(0);
-    let mut attempted = false;
-    let (sent_rows, metadata) =
-        encode_captured_rows_with_metadata(header, rows.iter(), &mut frame, |bytes, count| {
-            attempted = batch_attempts_compression(
-                planned_wire_len(bytes, header_reserve),
-                count,
-                policy.fit_relay_critical_datagram && utility == DisplayUtility::Critical,
-                policy,
-                presentation_workload,
-                planned_representation,
-            );
-            (attempted && bytes <= merkur_codec::MAX_DISPLAY_FRAME_BYTES)
-                .then(|| compressor.mz_encoder())
-        });
+    let sent_rows = encode_captured_rows(header, rows.iter(), &mut frame);
     if frame.is_empty() {
         frames.put(frame);
         return false;
@@ -1606,64 +1430,32 @@ fn emit_fitted_batches(
     let raw_bytes = planned_wire_len(frame.len(), header_reserve);
     let encoded_rows = sent_rows.len().min(u16::MAX as usize) as u16;
     let mut compressed = frames.take(0);
-    let outcome = compress_batch_candidate(
+    let told = compress_batch_candidate(
         planner,
         compressor,
         &frame,
-        metadata,
-        attempted,
         policy,
         mz.as_deref_mut(),
         content_class,
-        profile,
         header_reserve,
         &mut compressed,
     );
     let wire_bytes =
-        if outcome.used { planned_wire_len(compressed.len(), header_reserve) } else { raw_bytes };
+        if told.is_some() { planned_wire_len(compressed.len(), header_reserve) } else { raw_bytes };
 
-    if outcome.attempted
-        && let Some(peer) = mz.as_deref_mut()
-    {
+    if let Some(peer) = mz.as_deref_mut() {
         let regime = peer.state.row_regime();
         for (index, (cost, row)) in compressor.row_costs().iter().zip(rows).enumerate() {
             peer.state.row_cost_model.observe(regime, index == 0, row.content, *cost);
         }
     }
     if wire_bytes <= wire_cap || rows.len() == 1 {
-        #[cfg(test)]
-        if outcome.used
-            && let Some(trainer) = super::compressor::MZ_TRAINER
-                .lock()
-                .expect("trainer")
-                .as_mut()
-        {
-            trainer.add_trace(compressor.trace());
-        }
-        let fold = match (mz.as_deref().is_none_or(|peer| peer.apart), outcome.used) {
-            (true, _) => MzFold::Apart,
-            (false, false) => MzFold::Raw,
-            (false, true) => MzFold::Coded,
-        };
-        let trace = match mz.as_deref_mut() {
-            Some(peer) if fold == MzFold::Coded => {
-                let mut trace = peer.state.take_trace_buffer(compressor.trace().len());
-                trace.extend_from_slice(compressor.trace());
-                trace
-            }
-            _ => Vec::new(),
-        };
-        let payload = BatchPayload {
-            frame: choose_compressed_frame(frame, compressed, outcome.used, frames),
-            raw_bytes,
-            header_reserve,
-            history_copies: outcome.used && outcome.history,
-            fold,
-            declared: outcome.declared.filter(|_| outcome.used),
-            trace,
-        };
+        let held = mz.map(|peer| peer.state.hold(&frame, told.is_none(), peer.apart));
+        let (frame, spare) = if told.is_some() { (compressed, frame) } else { (frame, compressed) };
+        frames.put(spare);
+        let payload = BatchPayload { frame, raw_bytes, header_reserve, told, held };
         out.push((payload, sent_rows, encoded_rows, utility));
-        return outcome.attempted;
+        return told.is_some();
     }
     // Too big for one datagram: both buffers go back and the halves re-encode.
     frames.put(frame);
@@ -1675,15 +1467,12 @@ fn emit_fitted_batches(
         &rows[..keep],
         utility,
         policy,
-        profiles,
-        presentation_workload,
         compressor,
         planner,
         frames,
         out,
         wire_cap,
         header_reserve,
-        planned_representation,
         mz.as_deref_mut(),
     );
     let second = emit_fitted_batches(
@@ -1691,42 +1480,15 @@ fn emit_fitted_batches(
         &rows[keep..],
         utility,
         policy,
-        profiles,
-        presentation_workload,
         compressor,
         planner,
         frames,
         out,
         wire_cap,
         header_reserve,
-        planned_representation,
         mz,
     );
-    second || first || outcome.attempted
-}
-
-/// Classify the complete captured terminal mutation before it is divided into
-/// transport units. Packet-sized classification creates a bootstrap trap: a
-/// cold redraw whose individual rows fit the MTU is mistaken for a sequence of
-/// latency-sensitive one-row interactions, so no batch ever attempts the
-/// cross-row compression that would put the redraw in one QUIC flight.
-fn captured_presentation_workload(
-    rows: &[DisplayPrepareRow],
-    policy: &DisplayCompressionPolicy,
-    header_reserve: usize,
-) -> DisplayWorkload {
-    let raw_bytes = rows.iter().fold(header_reserve, |total, row| {
-        total.saturating_add(captured_row_encoded_size(row))
-    });
-    compute_display_workload(
-        raw_bytes,
-        policy.terminal_rows,
-        rows.len().min(u16::MAX as usize) as u16,
-        policy.chunk_target_bytes,
-        policy.snapshot_target_bytes,
-        policy.recently_interactive,
-        policy.backpressure_score > 0,
-    )
+    second || first || told.is_some()
 }
 
 /// Open FEC group already emitted by adaptive sizing. `pack_captured_rows`
@@ -1889,7 +1651,6 @@ fn pack_captured_rows<const ROW_STORAGE: usize>(
     mut mz: Option<&mut MzContext<'_>>,
 ) {
     let header_reserve = packed_header_reserve(&header, input_seq, rows.len());
-    let presentation_workload = captured_presentation_workload(rows, policy, header_reserve);
     let BoundedPrepareScratch {
         batches,
         planner,
@@ -1930,7 +1691,7 @@ fn pack_captured_rows<const ROW_STORAGE: usize>(
     let mut batch_start = 0usize;
     #[cfg(test)]
     if *experiment == PackingExperiment::WholeSpan
-        && presentation_workload != DisplayWorkload::Interactive
+        && rows.len() > 1
     {
         pack_whole_span_candidate(
             rows,
@@ -1946,18 +1707,10 @@ fn pack_captured_rows<const ROW_STORAGE: usize>(
     }
     let cap = DisplayPolicy::FEC_PROTECTED_DATAGRAM_PAYLOAD_BYTES;
     let mut local_profiles = policy.planning_profiles;
-    let declaration_bytes = if let Some(peer) = mz.as_deref_mut() {
+    if let Some(peer) = mz.as_deref_mut() {
+        peer.state.sender.drop_held();
         peer.state.row_profiles(&mut local_profiles);
-        if peer.snapshot || peer.apart {
-            0
-        } else {
-            peer.state
-                .declaration(peer.presentation_id)
-                .map_or(0, |_| merkur_codec::mz::MzEpochDeclaration::BYTES)
-        }
-    } else {
-        0
-    };
+    }
     while batch_start < rows.len() {
         // A domain is one utility run. Content class is a property of each
         // planned span, never of a boundary between rows: the planner
@@ -1985,17 +1738,12 @@ fn pack_captured_rows<const ROW_STORAGE: usize>(
                 price_scale: [1.0; 2],
             };
         }
-        let run_bytes = planned_rows[..domain.len()]
-            .iter()
-            .fold(header_reserve, |total, row| total.saturating_add(row.bytes));
-        domain_policy.run_fits_datagram = run_bytes <= cap;
         let mut planned_start = 0usize;
         let mut partition_origin = 0usize;
         let mut partition_cursor = 0usize;
         let mut partition_valid = false;
         while planned_start < domain.len() {
             let mut planning_context = domain_policy.planning_context;
-            planning_context.mz_declaration_bytes = declaration_bytes;
             let (open_group_len, open_group_max) =
                 pending_packed_fec_group(batches, utility, planning_context.fec_group_size);
             planning_context.initial_fec_group_len = open_group_len;
@@ -2052,15 +1800,12 @@ fn pack_captured_rows<const ROW_STORAGE: usize>(
                 &domain[planned_start..planned_end],
                 utility,
                 &domain_policy,
-                &local_profiles,
-                presentation_workload,
                 compressor,
                 planner,
                 frames,
                 batches,
                 cap,
                 header_reserve,
-                planned_representation,
                 mz.as_deref_mut(),
             );
             let predicted_raw_bytes = header_reserve
@@ -2077,7 +1822,7 @@ fn pack_captured_rows<const ROW_STORAGE: usize>(
             // An exact raw record changes neither representation evidence nor
             // the planned FEC width. Consume the already-optimal suffix rather
             // than re-solving it after every singleton (cubic work on jumbo
-            // color rows). Any compression attempt, split or size discrepancy
+            // color rows). Any compressed record, split or size discrepancy
             // invalidates the suffix and triggers the full measured replan.
             partition_cursor += 1;
             partition_valid = planned_representation == Representation::Raw
@@ -2143,30 +1888,18 @@ fn pack_whole_span_candidate(
         }
         assert!(end > start, "a legitimate single row fits a display body");
         let mut raw = frames.take(STREAM_HEADER_BYTES + body_bytes);
-        let (sent, metadata) = encode_captured_rows_with_metadata(
-            header,
-            rows[start..end].iter(),
-            &mut raw,
-            |_, _| Some(compressor.mz_encoder()),
-        );
+        let sent = encode_captured_rows(header, rows[start..end].iter(), &mut raw);
         assert_eq!(raw.len(), STREAM_HEADER_BYTES + body_bytes);
         raw[merkur_codec::DISPLAY_MSG_TYPE_OFFSET] = merkur_codec::MSG_TYPE_DISPLAY_PATCH;
         let raw_bytes = planned_wire_len(raw.len(), header_reserve);
         let mut compressed = frames.take(0);
-        let used = compressor
-            .compress_prepared_display_rows_into(&raw, metadata, None, &mut compressed)
-            .is_some();
-        let frame = choose_compressed_frame(raw, compressed, used, frames);
+        let told = compressor
+            .compress_display_rows_into(&raw, None, &mut compressed)
+            .map(|compressed| compressed.told);
+        let (frame, spare) = if told.is_some() { (compressed, raw) } else { (raw, compressed) };
+        frames.put(spare);
         out.push((
-            BatchPayload {
-                frame,
-                raw_bytes,
-                header_reserve,
-                history_copies: false,
-                fold: MzFold::Apart,
-                declared: None,
-                trace: Vec::new(),
-            },
+            BatchPayload { frame, raw_bytes, header_reserve, told, held: None },
             sent,
             (end - start) as u16,
             utility,
@@ -2222,7 +1955,7 @@ fn prepare_display_off_loop(
     let mut compression = compression;
     compression.planning_context.successor_waiting = mz.successor_waiting();
     let mut mz_state = mz.lock();
-    let mut mz_context = MzContext::of_flush(&mut mz_state, presentation_id, answerable_inputs);
+    let mut mz_context = MzContext::of_flush(&mut mz_state, answerable_inputs);
     let pack_span = merkur_trace::span!("display.pack");
     pack_captured_rows(
         rows,
@@ -2250,9 +1983,11 @@ fn prepare_display_off_loop(
             causal_input_advanced,
             presentation_continues,
         );
-    for (index, (mut payload, sent_rows, _, utility)) in scratch.batches.drain(..).enumerate() {
+    for (index, (payload, sent_rows, _, utility)) in scratch.batches.drain(..).enumerate() {
         let seq = take_wrapping_nonzero(&mut next_seq);
-        keep_mz_trace(mz_context.state, seq, &mut payload);
+        if let Some(held) = payload.held {
+            mz_context.state.sender.sent(seq, held);
+        }
         datagrams.push(prepare_captured_frame(
             payload,
             sent_rows,
@@ -2368,36 +2103,6 @@ fn cancelled_display_prepare(request: DisplayPrepareRequest) -> DisplayPrepareCo
     }
 }
 
-/// What MZ is predicted to make of one snapshot chunk, in plaintext bytes,
-/// from each row's learned price.
-fn predict_snapshot_chunk(
-    raw: &[u8],
-    grid: &[CellRepr],
-    cols: u16,
-    state: &MzPeerState,
-    profile: PeerPlanningSnapshot,
-) -> usize {
-    let mut profiles = [profile; 3];
-    state.row_profiles(&mut profiles);
-    let regime = state.row_regime();
-    let (header, offset) = merkur_codec::parse_frame_header_and_rows_start(raw)
-        .expect("owner-produced snapshot header");
-    let mut predicted_rows = 0.0;
-    let mut row_bytes = 0;
-    for (position, entry) in merkur_codec::iter_rows_at(raw, offset, header.row_count).enumerate() {
-        let entry = entry.expect("owner-produced snapshot row");
-        let start = usize::from(entry.row_index) * usize::from(cols);
-        let mut evidence = ContentEvidence::default();
-        evidence.observe(&grid[start..start + usize::from(cols)]);
-        let profile = profiles[evidence.class().index()];
-        let first = position == 0;
-        let scale = state.row_cost_model.price_scale(regime, evidence, entry.len, profile);
-        predicted_rows += profile.row_price(entry.len, first) * scale[usize::from(first)];
-        row_bytes += entry.len;
-    }
-    predicted_packet_bytes(predicted_rows, wire_len(raw) - row_bytes, 0, row_bytes)
-}
-
 /// Teach the peer's row cost model what each row of the chunk just encoded cost.
 fn observe_snapshot_row_costs(
     state: &mut MzPeerState,
@@ -2465,23 +2170,6 @@ fn prepare_snapshot_off_loop(
         peer.mz_trust = mz_state.trust();
         let mut mz_context = MzContext::of_snapshot(&mut mz_state);
         for raw in &raw_chunks {
-            let predicted =
-                predict_snapshot_chunk(raw, &snapshot_grid, cols, mz_context.state, peer.profile);
-            let should_attempt = planner_should_attempt_compression(
-                planner,
-                peer.profile,
-                ExecutionLane::Bulk,
-                wire_len(raw),
-                content_class,
-                peer.context,
-                predicted,
-            );
-            peer.compression_attempted.push(should_attempt);
-            if !should_attempt {
-                peer.compressed_chunks.push(None);
-                peer.chunk_traces.push(Vec::new());
-                continue;
-            }
             let started = Instant::now();
             let mut compressed = Vec::new();
             let coded =
@@ -2493,8 +2181,7 @@ fn prepare_snapshot_off_loop(
                 content_class,
                 started.elapsed().as_secs_f64() * 1_000_000.0,
             );
-            peer.chunk_traces
-                .push(coded.map_or_else(Vec::new, |_| compressor.trace().to_vec()));
+            peer.told = peer.told.or(coded.map(|coded| coded.told));
             peer.compressed_chunks.push(coded.map(|_| compressed));
         }
     }
@@ -3952,7 +3639,6 @@ fn build_captured_datagram_batches<const ROW_STORAGE: usize>(
     // Freeze only the compression decision at encode time. Carrier admission
     // remains dynamic, while the resulting frame is always valid on either
     // path and never exceeds the ordinary datagram cap.
-    let fit_relay_critical_datagram = display_primary_is_edge(peer, now_ms);
     if captured_rows.is_empty() {
         if !emit_header_only {
             return;
@@ -3967,6 +3653,7 @@ fn build_captured_datagram_batches<const ROW_STORAGE: usize>(
             return;
         }
         let seq = peer.next_datagram_seq();
+        peer.display_cache.references.note_sent_empty(seq, &payload);
         out.push(prepare_display_datagram(
             BatchPayload::plain(payload),
             SentRows::default(),
@@ -3992,7 +3679,6 @@ fn build_captured_datagram_batches<const ROW_STORAGE: usize>(
     let policy = display_compression_policy(
         peer,
         now_ms,
-        fit_relay_critical_datagram,
         ExecutionLane::Inline,
         0,
     );
@@ -4003,7 +3689,7 @@ fn build_captured_datagram_batches<const ROW_STORAGE: usize>(
     let mz = peer.display_cache.references.shared();
     let mut mz_state = mz.lock();
     let inputs = terminal.answerable_inputs();
-    let mut mz_context = MzContext::of_flush(&mut mz_state, presentation_id, inputs);
+    let mut mz_context = MzContext::of_flush(&mut mz_state, inputs);
     pack_captured_rows(
         captured_rows,
         header,
@@ -4043,11 +3729,13 @@ fn build_captured_datagram_batches<const ROW_STORAGE: usize>(
             causal_input_advanced,
             presentation_continues,
         );
-    for (index, (mut payload, sent_rows, encoded_rows, utility)) in
+    for (index, (payload, sent_rows, encoded_rows, utility)) in
         scratch.batches.drain(..).enumerate()
     {
         let seq = peer.next_datagram_seq();
-        keep_mz_trace(mz_context.state, seq, &mut payload);
+        if let Some(held) = payload.held {
+            mz_context.state.sender.sent(seq, held);
+        }
         out.push(prepare_display_datagram(
             payload,
             sent_rows,
@@ -4205,7 +3893,6 @@ fn display_planning_context(
         )
     });
     PlanningContext {
-        earliest_uncompressed_send_us: carrier.preparation_slack_us(),
         carrier,
         alternate_carrier,
         datagram_max_payload_bytes: DisplayPolicy::DATAGRAM_MAX_PAYLOAD_BYTES,
@@ -4214,7 +3901,6 @@ fn display_planning_context(
         initial_fec_group_len: 0,
         initial_fec_group_max_bytes: 0,
         receiver_service_debt_us: peer.display_planning.receiver_service_debt_us(),
-        mz_declaration_bytes: 0,
         higher_priority_preparation_jobs: 0,
         successor_waiting: false,
     }
@@ -4239,17 +3925,11 @@ fn classify_snapshot_content(cells: &[CellRepr]) -> ContentClass {
 fn display_compression_policy(
     peer: &PeerDisplayState,
     now_ms: f64,
-    fit_relay_critical_datagram: bool,
     execution_lane: ExecutionLane,
     send_buffer_occupied_bytes: usize,
 ) -> DisplayCompressionPolicy {
     DisplayCompressionPolicy {
-        terminal_rows: peer.display_cache.rows,
-        chunk_target_bytes: peer.adaptive.chunk_target_bytes,
-        snapshot_target_bytes: peer.adaptive.snapshot_target_bytes,
-        backpressure_score: peer.backpressure_score,
         recently_interactive: peer.is_recently_interactive(now_ms),
-        fit_relay_critical_datagram,
         planning_profiles: [
             peer.display_planning.snapshot(),
             peer.display_planning.snapshot(),
@@ -4257,7 +3937,6 @@ fn display_compression_policy(
         ],
         planning_context: display_planning_context(peer, now_ms, send_buffer_occupied_bytes),
         execution_lane,
-        run_fits_datagram: false,
     }
 }
 
@@ -5462,9 +5141,6 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
         peer.needs_full_diff = true;
         return;
     }
-    // Relay-specific datagram sizing follows the selected primary carrier, not
-    // the mere existence of a standby Edge handle.
-    let relayed = display_primary_is_edge(peer, now_ms);
     classify_flush_rows(
         &peer.display_cache,
         current_row_hashes,
@@ -5649,7 +5325,7 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
         } else {
             ExecutionLane::Bulk
         };
-        let compression = display_compression_policy(peer, now_ms, relayed, execution_lane, 0);
+        let compression = display_compression_policy(peer, now_ms, execution_lane, 0);
         let mut header = head.header;
         header.closure_digest = closure_digest;
         header.echo_horizon = peer.echo_horizon;
@@ -6734,10 +6410,8 @@ fn prepare_display_datagram(
         mut frame,
         raw_bytes,
         header_reserve,
-        history_copies,
-        fold,
-        declared,
-        trace: _,
+        told,
+        held: _,
     } = payload;
     patch_stream_header(
         &mut frame,
@@ -6813,9 +6487,7 @@ fn prepare_display_datagram(
         rows,
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
-        history_copies,
-        mz_fold: fold,
-        mz_declared: declared,
+        mz_told: told,
     }
 }
 
@@ -6964,6 +6636,7 @@ fn build_k1_probe_frame(
     };
     let mut probe = frames.take(0);
     encode_frame_into(&mut probe, &header, std::iter::empty());
+    peer.display_cache.references.note_sent_empty(seq, &probe);
     patch_stream_header(
         &mut probe,
         seq,
@@ -7449,7 +7122,6 @@ fn record_reliable_display_send(
     now_ms: f64,
 ) {
     let resend_interval_ms = peer_row_resend_interval_ms(peer, now_ms);
-    peer.display_cache.references.note_sent(seq, &sent_rows);
     peer.display_cache.record_reliable_sent_rows_on_path(
         seq,
         &sent_rows,
@@ -7598,16 +7270,10 @@ fn record_display_datagram_snapshot(
 ) {
     let resend_interval_ms = peer_row_resend_interval_ms(peer, now_ms);
     let header_only = datagram.rows.is_empty();
-    if datagram.history_copies {
-        peer.display_cache
-            .references
-            .note_referencing(datagram.seq);
-    }
     // The rows move into the record as they are — inline for a datagram
     // batch — so the send side allocates nothing for them and the ACK side
     // frees nothing.
     let rows = std::mem::take(&mut datagram.rows);
-    peer.display_cache.references.note_sent(datagram.seq, &rows);
     peer.display_cache.record_sent_rows_on_paths(
         datagram.seq,
         &rows,
@@ -7622,32 +7288,11 @@ fn record_display_datagram_snapshot(
             header_only,
             rows,
             sent_via,
-            mz: SentMz {
-                fold: datagram.mz_fold,
-                declared: datagram.mz_declared,
-            },
+            mz: SentMz { told: datagram.mz_told },
             reliable: false,
             protection,
         },
     );
-}
-
-/// What one compression attempt produced. The compressed frame itself lives in
-/// the `out` buffer the attempt was given.
-struct DisplayCompressionOutcome {
-    /// Whether the admission policy decided to use the compressed frame.
-    used: bool,
-    /// MZ ran, including when its output was rejected or did not shrink.
-    attempted: bool,
-    /// The compressed frame is MZ and copied from history.
-    history: bool,
-    /// The session epoch the compressed frame declares.
-    declared: Option<u8>,
-}
-
-impl DisplayCompressionOutcome {
-    /// Compression did not run: nothing to use, nothing learned.
-    const NOTHING: Self = Self { used: false, attempted: false, history: false, declared: None };
 }
 
 pub(crate) fn schedule_pending_snapshots(
@@ -7699,7 +7344,6 @@ pub(crate) fn schedule_pending_snapshots(
             Arc::clone(peer_id),
             peer.display_prepare_epoch.load(Ordering::Acquire),
             Arc::clone(&peer.display_prepare_epoch),
-            peer.display_planning.snapshot(),
             context,
             peer.display_cache.references.shared(),
         ));
@@ -7816,24 +7460,10 @@ pub(crate) async fn finish_snapshot_prepare(
         }
 
         let mut selected_bytes = 0usize;
-        let mut selected = Vec::with_capacity(raw_chunks.len());
         for (index, raw) in raw_chunks.iter().enumerate() {
             let compressed = plan.compressed_chunks.get(index).and_then(Option::as_ref);
             let raw_wire = wire_len(raw);
-            let use_compressed = compressed.is_some_and(|frame| {
-                choose_after_compression(
-                    plan.profile,
-                    raw_wire,
-                    wire_len(frame),
-                    plan.context,
-                ) == Representation::Compressed
-            });
-            selected.push(use_compressed);
-            selected_bytes = selected_bytes.saturating_add(if use_compressed {
-                compressed.map_or(raw_wire, |frame| wire_len(frame))
-            } else {
-                raw_wire
-            });
+            selected_bytes = selected_bytes.saturating_add(compressed.map_or(raw_wire, |frame| wire_len(frame)));
         }
 
         let input_seq = peer.latest_input_seq;
@@ -7857,7 +7487,6 @@ pub(crate) async fn finish_snapshot_prepare(
                 .compressed_chunks
                 .get(chunk_index)
                 .and_then(Option::as_ref)
-                .filter(|_| selected.get(chunk_index).copied().unwrap_or(false))
                 .unwrap_or(raw);
             plaintext.clear();
             plaintext.extend_from_slice(chosen);
@@ -7910,20 +7539,16 @@ pub(crate) async fn finish_snapshot_prepare(
             peer.snapshot_retry_at_ms = 0.0;
             peer.display_cache
                 .prime_from_snapshot(&snapshot_grid, &row_hashes, &snapshot_graphics);
-            // The snapshot is datagram 0 of the generation it opened: its MZ
-            // chunks' traces fold as one, in chunk order, and its rows are
-            // sources once the browser acknowledges the generation.
-            let mut coded = false;
+            // The snapshot is datagram 0 of the generation it opened, learnt
+            // from as one, in chunk order, once the browser acknowledges the
+            // generation.
             {
                 let mut mz = plan.mz.lock();
-                for (trace, _) in plan.chunk_traces.iter().zip(&selected).filter(|(_, chosen)| **chosen) {
-                    coded = true;
-                    mz.keep_snapshot_trace(trace);
+                for (raw, coded) in raw_chunks.iter().zip(&plan.compressed_chunks) {
+                    mz.sent_snapshot(raw, coded.is_none());
                 }
             }
-            peer.display_cache
-                .references
-                .note_snapshot_sent(&snapshot_grid, cols, &snapshot_graphics, coded);
+            peer.display_cache.references.note_snapshot_sent(plan.told);
             peer.last_admitted_critical_header_signal = header_signal;
             peer.header_only_unconfirmed = None;
             peer.last_admitted_sync_epoch = peer

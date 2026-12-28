@@ -562,17 +562,12 @@ pub struct PlanningContext {
     pub initial_fec_group_len: usize,
     pub initial_fec_group_max_bytes: usize,
     pub receiver_service_debt_us: f64,
-    /// Earliest raw send relative to now. Compression service before this is
-    /// hidden under work/pacing that had to happen anyway.
-    pub earliest_uncompressed_send_us: f64,
     /// Higher-priority preparation jobs delayed by occupying the selected
     /// lane. The planner multiplies this by the candidate's own compression
     /// service, so a multi-batch request neither prices every candidate as the
     /// whole request nor charges an opportunity cost when compression is not
     /// selected.
     pub higher_priority_preparation_jobs: usize,
-    /// Exact epoch-declaration length added to each predicted MZ packet.
-    pub mz_declaration_bytes: usize,
     /// A changed grid/header after this capture has permission to send.
     pub successor_waiting: bool,
 }
@@ -588,8 +583,6 @@ impl Default for PlanningContext {
             initial_fec_group_len: 0,
             initial_fec_group_max_bytes: 0,
             receiver_service_debt_us: 0.0,
-            earliest_uncompressed_send_us: 0.0,
-            mz_declaration_bytes: 0,
             successor_waiting: false,
             higher_priority_preparation_jobs: 0,
         }
@@ -601,7 +594,6 @@ impl PlanningContext {
         self.alternate_carrier.map(|carrier| Self {
             carrier,
             alternate_carrier: None,
-            earliest_uncompressed_send_us: carrier.preparation_slack_us(),
             ..self
         })
     }
@@ -619,6 +611,7 @@ enum DeliveryLane {
     Reliable,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub struct PacketPlan {
     #[cfg(test)]
@@ -632,6 +625,7 @@ pub struct PacketPlan {
     successor_delay_us: f64,
 }
 
+#[cfg(test)]
 impl PacketPlan {
     /// Price the current frame and its confirmed successor together.
     fn score_us(self) -> f64 {
@@ -742,6 +736,7 @@ fn datagram_group_failure_probability(group_len: usize, recovery: usize, loss: f
     (p * any_data_loss + (1.0 - p) * too_many_data_losses).clamp(0.0, 1.0)
 }
 
+#[cfg(test)]
 fn single_record_plan(
     plaintext_bytes: usize,
     receiver_incremental_us: f64,
@@ -802,23 +797,6 @@ fn single_record_plan(
         } else {
             0.0
         },
-    }
-}
-
-fn best_single_record_plan(
-    plaintext_bytes: usize,
-    receiver_incremental_us: f64,
-    context: PlanningContext,
-) -> PacketPlan {
-    let primary = single_record_plan(plaintext_bytes, receiver_incremental_us, context);
-    let Some(alternate) = context.alternate() else {
-        return primary;
-    };
-    let alternate = single_record_plan(plaintext_bytes, receiver_incremental_us, alternate);
-    if alternate.score_us() < primary.score_us() {
-        alternate
-    } else {
-        primary
     }
 }
 
@@ -1513,21 +1491,14 @@ fn visit_distinct_predecessors(
 }
 
 /// The MZ packet a row-cost prediction implies, in plaintext bytes: the rows'
-/// predicted prices plus the header bytes the codec carries, its packet framing,
-/// any epoch declaration and the rANS states.
+/// predicted prices plus the header bytes the codec carries and what the
+/// payload adds around the rows.
 pub(crate) fn predicted_packet_bytes(
     predicted_rows_bytes: f64,
     header_bytes: usize,
-    declaration_bytes: usize,
-    row_bytes: usize,
 ) -> usize {
-    // One state alone starts from nothing, so it adds only the byte its end rounds up to.
-    let states = if row_bytes >= merkur_codec::mz::MZ_TWO_STATE_MIN_ROW_BYTES {
-        8
-    } else {
-        1
-    };
-    (predicted_rows_bytes + (header_bytes + 4 + 1 + declaration_bytes + states) as f64)
+    // What it says of its state shares a byte with the rounding of the stream's end.
+    (predicted_rows_bytes + (header_bytes + 1) as f64)
         .ceil()
         .max(1.0) as usize
 }
@@ -1550,7 +1521,6 @@ fn row_batch_candidates(
     class_bytes: [usize; CONTENT_CLASSES],
     raw_bytes: usize,
     predicted_rows_bytes: f64,
-    declaration_bytes: usize,
     singleton: bool,
     wire_cap: usize,
     datagram_max_payload_bytes: usize,
@@ -1576,7 +1546,7 @@ fn row_batch_candidates(
         receiver_service_us: 0.0,
     });
     let predicted_bytes =
-        predicted_packet_bytes(predicted_rows_bytes, header_bytes, declaration_bytes, row_bytes);
+        predicted_packet_bytes(predicted_rows_bytes, header_bytes);
     let compressed_lane = if predicted_bytes < raw_bytes
         && (predicted_bytes <= wire_cap
             || (singleton && predicted_bytes <= datagram_max_payload_bytes))
@@ -1683,7 +1653,6 @@ fn plan_for_carrier<const ROW_STORAGE: usize>(
             class_bytes,
             raw_bytes,
             predicted_rows_bytes,
-            context.mz_declaration_bytes,
             end == start + 1,
             wire_cap,
             context.datagram_max_payload_bytes,
@@ -2121,19 +2090,19 @@ impl RowTotals {
     }
 }
 
-/// Known encoding regimes: history present/absent and usable epoch present/absent.
+/// Known encoding regimes: nothing learnt of the session yet, and something.
 /// Each regime keeps content, row-size and first/continuation observations apart.
 pub(crate) struct RowCostModel {
     /// Parent observations indexed by encoding regime, position, size and class.
-    regimes: [[RowTotals; SIZE_CLASSES * CONTENT_CLASSES * 2]; 4],
+    regimes: [[RowTotals; SIZE_CLASSES * CONTENT_CLASSES * 2]; 2],
     /// Exact content census and raw-size observations for each regime/position.
-    exact: std::collections::HashMap<(ContentEvidence, usize), [RowTotals; 8]>,
+    exact: std::collections::HashMap<(ContentEvidence, usize), [RowTotals; 4]>,
 }
 
 impl Default for RowCostModel {
     fn default() -> Self {
         Self {
-            regimes: [[RowTotals::default(); SIZE_CLASSES * CONTENT_CLASSES * 2]; 4],
+            regimes: [[RowTotals::default(); SIZE_CLASSES * CONTENT_CLASSES * 2]; 2],
             exact: std::collections::HashMap::new(),
         }
     }
@@ -2195,9 +2164,8 @@ impl RowCostModel {
     }
 
     /// Fill every class profile from the observed regime and row position. A
-    /// key this regime has not coded yet takes the nearest regime that has:
-    /// rows cost much the same once a first epoch or copy source is in use,
-    /// and nothing like the cold ratio.
+    /// key this regime has not coded yet takes the other's price, which is
+    /// nearer than the cold ratio.
     pub(crate) fn apply(
         &self,
         regime: usize,
@@ -2206,7 +2174,7 @@ impl RowCostModel {
         for (content, profile) in profiles.iter_mut().enumerate() {
             for size in 0..SIZE_CLASSES {
                 for first in [false, true] {
-                    let ratio = [0, 1, 2, 3]
+                    let ratio = [0, 1]
                         .into_iter()
                         .flat_map(|other| [(regime ^ other, first), (regime ^ other, !first)])
                         .map(|(regime, first)| {
@@ -2270,7 +2238,6 @@ pub struct PeerPlanningSnapshot {
     /// Row entropy per raw byte, by continuation/first position and size.
     row_price_per_byte: [[f64; SIZE_CLASSES]; 2],
     receiver_upper_by_surface: [f64; SIZE_CLASSES * RATIO_CLASSES],
-    receiver_service_debt_us: f64,
 }
 
 impl PeerPlanningSnapshot {
@@ -2313,12 +2280,10 @@ impl PeerPlanningSnapshot {
         first: f64,
         continuation: f64,
         receiver: [f64; SIZE_CLASSES * RATIO_CLASSES],
-        debt: f64,
     ) -> Self {
         Self {
             row_price_per_byte: [[COLD_RATIO_UPPER; SIZE_CLASSES]; 2],
             receiver_upper_by_surface: receiver,
-            receiver_service_debt_us: debt,
         }
         .with_row_observations(ContentClass::Text, first, continuation)
     }
@@ -2451,7 +2416,6 @@ impl PeerDisplayPlanningModel {
         PeerPlanningSnapshot {
             row_price_per_byte: [[COLD_RATIO_UPPER; SIZE_CLASSES]; 2],
             receiver_upper_by_surface,
-            receiver_service_debt_us: self.receiver_service_debt_us,
         }
     }
 }
@@ -2465,59 +2429,6 @@ pub struct ReceiverProfileBucket {
     pub mean_us: u32,
     pub variance_us2: u32,
     pub upper_us: u32,
-}
-
-pub fn should_attempt_compression(
-    global: &GlobalDisplayPlanningModel,
-    peer: PeerPlanningSnapshot,
-    lane: ExecutionLane,
-    raw_bytes: usize,
-    content: ContentClass,
-    mut context: PlanningContext,
-    predicted_bytes: usize,
-) -> bool {
-    if predicted_bytes >= raw_bytes {
-        return false;
-    }
-    context.receiver_service_debt_us = peer.receiver_service_debt_us;
-    let raw = best_single_record_plan(raw_bytes, 0.0, context);
-    let receiver_us =
-        peer.receiver_upper_us(raw_bytes, predicted_bytes as f64 / raw_bytes.max(1) as f64);
-    let sender_service = global.sender_service_upper_us(lane, raw_bytes, content);
-    let compressed_finish = |context: PlanningContext| {
-        let compressed = single_record_plan(predicted_bytes, receiver_us, context);
-        let critical_path = (sender_service - context.earliest_uncompressed_send_us).max(0.0)
-            + sender_service * context.higher_priority_preparation_jobs as f64;
-        compressed.score_us() + critical_path
-    };
-    let primary_finish = compressed_finish(context);
-    let best_finish = context
-        .alternate()
-        .map_or(primary_finish, |alternate| primary_finish.min(compressed_finish(alternate)));
-    best_finish < raw.score_us()
-}
-
-pub fn choose_after_compression(
-    peer: PeerPlanningSnapshot,
-    raw_bytes: usize,
-    compressed_bytes: usize,
-    mut context: PlanningContext,
-) -> Representation {
-    if compressed_bytes >= raw_bytes {
-        return Representation::Raw;
-    }
-    context.receiver_service_debt_us = peer.receiver_service_debt_us;
-    let raw = best_single_record_plan(raw_bytes, 0.0, context);
-    let compressed = best_single_record_plan(
-        compressed_bytes,
-        peer.receiver_upper_us(raw_bytes, compressed_bytes as f64 / raw_bytes.max(1) as f64),
-        context,
-    );
-    if compressed.score_us() < raw.score_us() {
-        Representation::Compressed
-    } else {
-        Representation::Raw
-    }
 }
 
 #[cfg(test)]
@@ -2880,7 +2791,6 @@ mod tests {
                         class_bytes,
                         raw_bytes,
                         predicted,
-                        self.context.mz_declaration_bytes,
                         end == start + 1,
                         self.wire_cap,
                         self.context.datagram_max_payload_bytes,
@@ -2984,8 +2894,6 @@ mod tests {
             initial_fec_group_len: 0,
             initial_fec_group_max_bytes: 0,
             receiver_service_debt_us: 0.0,
-            earliest_uncompressed_send_us: 0.0,
-            mz_declaration_bytes: 0,
             higher_priority_preparation_jobs: 0,
             successor_waiting: false,
         }
@@ -2997,9 +2905,7 @@ mod tests {
         let peer = PeerPlanningSnapshot::from_row_observations(
             COLD_RATIO_UPPER,
             0.75,
-            [0.0; SIZE_CLASSES * RATIO_CLASSES],
-            0.0,
-        );
+            [0.0; SIZE_CLASSES * RATIO_CLASSES]);
         let rows =
             [4_000, 5_000, 6_000, 7_000].map(|bytes| PlannedRow::of(bytes, ContentClass::Color));
         for initial_fec_group_len in [0, 1, 2, 3] {
@@ -3043,17 +2949,10 @@ mod tests {
     /// A confirmed successor pays exactly the measured bottleneck occupancy.
     #[test]
     fn a_confirmed_successor_pays_its_exact_bottleneck_delay() {
-        let peer = PeerPlanningSnapshot::from_row_observations(
-            0.5,
-            0.5,
-            [150.0; SIZE_CLASSES * RATIO_CLASSES],
-            0.0,
-        );
         let mut context = context();
         context.fec_enabled = false;
         context.carrier.pacing_rate_bps = 8_000_000;
         context.carrier.loss_upper = 0.0;
-        assert_eq!(choose_after_compression(peer, 1_000, 900, context), Representation::Raw);
         let idle = single_record_plan(1_000, 0.0, context);
         assert_eq!(idle.successor_delay_us, 0.0);
         context.successor_waiting = true;
@@ -3062,93 +2961,11 @@ mod tests {
         assert_eq!(raw.successor_delay_us, display_datagram_wire_len(1_000) as f64);
         assert_eq!(coded.tail_latency_us - raw.tail_latency_us, 50.0);
         assert_eq!(raw.score_us() - coded.score_us(), 50.0);
-        assert_eq!(choose_after_compression(peer, 1_000, 900, context), Representation::Compressed);
         context.carrier.pacing_rate_bps = 0;
         let window_rate =
             context.carrier.congestion_window_bytes.max(context.carrier.mtu_bytes as u64) as f64
                 / (context.carrier.one_way_us * 2.0).max(1.0);
         assert_eq!(context.carrier.successor_delay_us(1_000), 1_000.0 / window_rate);
-    }
-
-    #[test]
-    fn packet_boundary_can_decide_a_post_attempt_plan() {
-        let mut peer = PeerDisplayPlanningModel::default();
-        peer.apply_receiver_profile(
-            1,
-            0,
-            0,
-            &[ReceiverProfileBucket {
-                size_class: size_class(1_101),
-                ratio_class: ratio_class(0.999),
-                sample_count: 32,
-                wire_ratio_ppm: 999_000,
-                mean_us: 1,
-                variance_us2: 0,
-                upper_us: 1,
-            }],
-        );
-        assert_eq!(
-            choose_after_compression(peer.snapshot(), 1_101, 1_100, context(),),
-            Representation::Compressed,
-        );
-    }
-
-    #[test]
-    fn sender_cost_is_only_charged_past_the_raw_send_time() {
-        let mut global = GlobalDisplayPlanningModel::default();
-        let peer = PeerDisplayPlanningModel::default();
-        for _ in 0..8 {
-            global.observe_sender_service(ExecutionLane::Bulk, 4_000, ContentClass::Text, 100.0);
-        }
-        let mut hidden = context();
-        hidden.earliest_uncompressed_send_us = 200.0;
-        assert!(should_attempt_compression(
-            &global,
-            peer.snapshot().with_row_observations(ContentClass::Text, 0.2, 0.2),
-            ExecutionLane::Bulk,
-            4_000,
-            ContentClass::Text,
-            hidden,
-            800,
-        ));
-    }
-
-    #[test]
-    fn opportunity_cost_is_the_candidates_service_per_waiting_higher_priority_job() {
-        let mut global = GlobalDisplayPlanningModel::default();
-        let peer = PeerDisplayPlanningModel::default();
-        for _ in 0..8 {
-            global.observe_sender_service(ExecutionLane::Bulk, 4_000, ContentClass::Text, 100.0);
-        }
-        let profile = peer.snapshot().with_row_observations(ContentClass::Text, 0.2, 0.2);
-        let mut unopposed = context();
-        unopposed.carrier.pacing_rate_bps = 50_000_000;
-        unopposed.carrier.one_way_us = 100.0;
-        unopposed.carrier.jitter_upper_us = 0.0;
-        unopposed.carrier.loss_upper = 0.0;
-        assert!(should_attempt_compression(
-            &global,
-            profile,
-            ExecutionLane::Bulk,
-            4_000,
-            ContentClass::Text,
-            unopposed,
-            800,
-        ));
-        let opposed = PlanningContext {
-            mz_declaration_bytes: 0,
-            higher_priority_preparation_jobs: 100,
-            ..unopposed
-        };
-        assert!(!should_attempt_compression(
-            &global,
-            profile,
-            ExecutionLane::Bulk,
-            4_000,
-            ContentClass::Text,
-            opposed,
-            800,
-        ));
     }
 
     #[test]
@@ -3390,44 +3207,6 @@ mod tests {
     }
 
     #[test]
-    fn raw_on_the_other_carrier_beats_compression_on_the_small_packet_winner() {
-        let context = crossing_carrier_context();
-        let peer = PeerPlanningSnapshot::from_row_observations(
-            COLD_RATIO_UPPER,
-            0.2,
-            [2_000.0; SIZE_CLASSES * RATIO_CLASSES],
-            0.0,
-        );
-        let small_packet_winner_only = PlanningContext { alternate_carrier: None, ..context };
-        assert_eq!(
-            choose_after_compression(
-                peer,
-                5_000,
-                1_000,
-                small_packet_winner_only
-            ),
-            Representation::Compressed,
-        );
-        assert_eq!(
-            choose_after_compression(peer, 5_000, 1_000, context),
-            Representation::Raw,
-        );
-        let global = GlobalDisplayPlanningModel::default();
-        assert!(!should_attempt_compression(
-            &global,
-            peer,
-            ExecutionLane::Bulk,
-            5_000,
-            ContentClass::Text,
-            context,
-            1_000,
-        ));
-        let raw_edge = single_record_plan(5_000, 0.0, context.alternate().unwrap());
-        let compressed_direct = single_record_plan(1_000, 2_000.0, context);
-        assert!(raw_edge.tail_latency_us + 900.0 < compressed_direct.tail_latency_us);
-    }
-
-    #[test]
     fn crossing_carrier_partition_choice_matches_both_complete_single_carrier_optima() {
         let context = crossing_carrier_context();
         let global = GlobalDisplayPlanningModel::default();
@@ -3441,9 +3220,7 @@ mod tests {
             let peer = PeerPlanningSnapshot::from_row_observations(
                 0.2,
                 0.2,
-                [receiver_us; SIZE_CLASSES * RATIO_CLASSES],
-                0.0,
-            );
+                [receiver_us; SIZE_CLASSES * RATIO_CLASSES]);
             let mut primary = BatchPartitionPlan::default();
             let mut alternate = BatchPartitionPlan::default();
             let mut combined = BatchPartitionPlan::default();
@@ -3890,7 +3667,6 @@ mod tests {
                                     class_bytes,
                                     raw_bytes,
                                     predicted,
-                                    planning.mz_declaration_bytes,
                                     end == start + 1,
                                     DisplayPolicy::FEC_PROTECTED_DATAGRAM_PAYLOAD_BYTES,
                                     planning.datagram_max_payload_bytes,
@@ -3939,13 +3715,11 @@ mod tests {
             model.apply(regime, &mut profiles);
             profiles[class].row_price(400, true)
         };
-        assert_eq!(price(&model, 3), 400.0 * COLD_RATIO_UPPER);
+        assert_eq!(price(&model, 1), 400.0 * COLD_RATIO_UPPER);
         model.observe(0, false, content, row(40 * 2048));
-        assert_eq!(price(&model, 3), 40.0);
-        model.observe(2, true, content, row(30 * 2048));
-        assert_eq!(price(&model, 3), 30.0);
-        model.observe(3, true, content, row(20 * 2048));
-        assert_eq!(price(&model, 3), 20.0);
+        assert_eq!(price(&model, 1), 40.0);
+        model.observe(1, true, content, row(20 * 2048));
+        assert_eq!(price(&model, 1), 20.0);
     }
 
     /// Cached row prices preserve the cumulative arithmetic in every key.
@@ -3957,7 +3731,7 @@ mod tests {
         let sizes = [512, 768, 1_536, 3_072, 6_144, 12_288];
         let seed = PeerDisplayPlanningModel::default().snapshot();
         for step in 0..512usize {
-            let regime = (step / 3) % 4;
+            let regime = (step / 3) % 2;
             let first = step % 2 == 0;
             let content = ContentEvidence {
                 cells: 40,
@@ -3989,7 +3763,7 @@ mod tests {
                 for position in [false, true] {
                     let prices = &profile.row_price_per_byte[usize::from(position)];
                     for (size, actual) in prices.iter().enumerate() {
-                        let totals = (0..4).find_map(|other| {
+                        let totals = (0..2).find_map(|other| {
                             let held =
                                 |position| population.get(&(regime ^ other, position, class, size));
                             held(position).or_else(|| held(!position))

@@ -39,14 +39,6 @@ interface Target {
 const targets: readonly Target[] = [
   // The GF(256) lanes: every load and store of a shard is a raw pointer, per architecture.
   { package: 'merkur-fec', select: ['--lib'] },
-  // The MZ model's unchecked tables and its nibble lane, by their own tests: a whole-frame
-  // test takes Miri longer than the job has. The NEON lane shifts with `vshlq_s16`, an LLVM
-  // intrinsic Miri has no model of; the SSE2 lane runs.
-  {
-    package: 'merkur-codec',
-    select: ['--lib', '--', 'mz::nibble::', 'mz::model::'],
-    architectures: ['x64'],
-  },
   // The terminal client's input storage reads a retired allocation whole before freeing it.
   { package: 'merkur-tui', select: ['--lib', 'sensitive::'] },
 ];

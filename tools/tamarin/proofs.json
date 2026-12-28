@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "2cb12225ec6b006a1854467b4458ced58f71b06ed32bb100991a04892ba6b77b",
-        "basis": "Display bookkeeping only: when a state is admitted, that a cancelled preparation is refunded, and which of three parts a sent datagram takes in the compression epochs once it is acknowledged; no message, key, nonce, associated data, counter, replay or acknowledgement rule of the modelled protocol changes"
+        "sha256": "9f952aa68b0c29649c2252b8dd9c9cd706ab1c018ecd70cdc2b4693c1ddfd401",
+        "basis": "The codec of a display frame's rows changed, and how the coded length is levelled. Rows are part of the abstract body of a record. The keys, lanes, counters, associated data, replay set, the reference a short datagram names and the statement it rests on are as they were."
       }
     },
     "merkur_box_link.spthy": {

@@ -403,7 +403,7 @@ impl UpSender {
         }
         push_level(
             &self.ranges,
-            Some(&self.longest),
+            Some((&self.longest, state)),
             state,
             LEAST_RUN_BYTES,
             &mut self.scratch,

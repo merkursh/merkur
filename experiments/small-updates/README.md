@@ -1,6 +1,7 @@
 # Small display updates: harness
 
-`REPORT.md` holds the result, and `BURSTS.md` that of sending fewer screens at the start of a burst. This directory holds what produced it.
+`REPORT.md` holds the result, `BURSTS.md` that of sending fewer screens at the start of a burst, and `CODEC.md` that of
+the coder that now prices what a screen holds. This directory holds what produced it.
 
 - `harness/record.py`, `harness/screens.py`, `harness/record-all.sh`: record real programs under a
   PTY, with the time and bytes of every key. Output is `MZPTY1`; keys are `MZKEY1`, the same shape.

@@ -789,9 +789,13 @@ long as a letter would. An input run's length therefore follows from how many re
 holds and how long they are, and a display frame's, where it writes a few cells, from how many it
 writes, where and in what style. What stays visible: whether a character is ASCII, of the
 script block last written, or of another; a run of equal cells, which is written once; and what the
-length of a compressed row says about its text. A row goes compressed and whole while the key before
-is unacknowledged, and for the first key of a line, and a space there can shorten it by up to five
-bytes. Parity is as long as the datagrams it covers. Nothing is parsed before
+length of a compressed row says about its text. In a frame that may be a key's echo it says little:
+which form it takes follows from how many cells it writes and where, the cells up to the cursor and in the
+row above cost the same bits for any ASCII text, with no context that learnt from the session read for them,
+and zeros level the stream ([display invariants](display-invariants.md#compression), which names the
+cases left). A key typed over an erased one or before another does not show whether it is the same
+one. A space that ends such a row can still shorten it by a byte. A frame that is no echo is coded in full by what the session has
+shown, so its length does depend on its text and on whether that text was shown before. Parity is as long as the datagrams it covers. Nothing is parsed before
 the tag holds, and a datagram told against something the receiver does not hold is dropped as if lost.
 Either end retires a session whose lane has sealed its last counter, and its replacement carrier
 runs fresh key agreement.
@@ -1771,14 +1775,13 @@ Run `bun run test:ownership`, `bun run test:ownership:kani` and
 `bun run test:miri` (`scripts/miri-tests.ts`) interprets, under
 [Miri](https://github.com/rust-lang/miri) on a pinned nightly that `bun run setup:miri`
 installs, the tests of the modules whose unsafe code is arithmetic on memory: the FEC lanes,
-the MZ model's unchecked tables and nibble lane, and the terminal client's input storage. Miri
+and the terminal client's input storage. Miri
 checks every load, store and borrow those tests perform against Rust's rules, including
 Stacked Borrows, and Assurance runs it on x86_64 and arm64, so each SIMD lane is checked on
 the architecture that compiles it. A selection that names no test fails. It covers the paths
 those tests execute, not every input, and it models no call into the operating system: the
 dataplane's PTY, sockets and process handoff, the page locking of keyd and the identity seal,
-and the image worker's sandbox and libdeflate are outside it. The MZ NEON lane shifts with an
-intrinsic Miri does not model, so that module runs on x86_64 only. Two pieces of
+and the image worker's sandbox and libdeflate are outside it. Two pieces of
 memory-arithmetic code are outside it as well. The image worker's fixed heap is the `dlmalloc`
 crate, whose own bookkeeping Stacked Borrows rejects before any of Merkur's tests run. The
 span recorder's rings pass Miri in their single-threaded tests on Linux, but the test of four

@@ -556,8 +556,6 @@ mod ack_route_invariance {
 
     #[derive(Debug, PartialEq)]
     struct PackingDecision {
-        attempt_compression: bool,
-        fitted_representation: Representation,
         partitions: Vec<(usize, Representation)>,
     }
 
@@ -579,16 +577,6 @@ mod ack_route_invariance {
             &mut partitions,
         );
         PackingDecision {
-            attempt_compression: planner_should_attempt_compression(
-                &global,
-                snapshot,
-                ExecutionLane::Bulk,
-                5_000,
-                ContentClass::Text,
-                context,
-                1_000,
-            ),
-            fitted_representation: choose_after_compression(snapshot, 5_000, 1_000, context),
             partitions: (0..8).filter_map(|index| partitions.get(index)).collect(),
         }
     }
@@ -801,22 +789,15 @@ mod ack_route_invariance {
 }
 
 fn compression_policy_for_test(
-    terminal_rows: u16,
     recently_interactive: bool,
     execution_lane: ExecutionLane,
 ) -> DisplayCompressionPolicy {
     let peer = crate::display::planner::PeerDisplayPlanningModel::default();
     DisplayCompressionPolicy {
-        terminal_rows,
-        chunk_target_bytes: 1_100,
-        snapshot_target_bytes: 64 * 1024,
-        backpressure_score: 0,
         recently_interactive,
-        fit_relay_critical_datagram: false,
         planning_profiles: [peer.snapshot(), peer.snapshot(), peer.snapshot()],
         planning_context: PlanningContext::default(),
         execution_lane,
-        run_fits_datagram: false,
     }
 }
 
@@ -2159,9 +2140,7 @@ fn prepared_with_utility_for_test(
         rows: SentRows::default(),
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
-        history_copies: false,
-        mz_fold: MzFold::Apart,
-        mz_declared: None,
+        mz_told: None,
     }
 }
 
@@ -2235,9 +2214,7 @@ pub(super) fn valid_header_only_prepared_with_presentation_for_test(
         rows: SentRows::default(),
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
-        history_copies: false,
-        mz_fold: MzFold::Apart,
-        mz_declared: None,
+        mz_told: None,
     }
 }
 
@@ -4172,7 +4149,7 @@ fn selected_repair_width_produces_the_exact_plaintext_wire_size() {
 
 fn build_large_interactive_row_for_test(
     transport: PeerTransport,
-    critical: bool,
+    line: &[u8],
 ) -> PreparedDisplayDatagram {
     // Sized so one unstyled row still exceeds `DATAGRAM_MAX_PAYLOAD_BYTES`.
     // A default-colored cell costs two bytes (tag + varint codepoint), so
@@ -4183,21 +4160,8 @@ fn build_large_interactive_row_for_test(
     let mut peer = PeerDisplayState::new("browser-1".into(), transport);
     peer.display_cache.resize(COLS, 4);
     peer.last_input_at_ms = 100.0;
-    let line = (0..690)
-        .map(|index| b'a' + (index % 26) as u8)
-        .collect::<Vec<_>>();
-
-    let row = if critical {
-        terminal.apply_bytes(&line);
-        0
-    } else {
-        terminal.apply_bytes(b"\x1b[2;1H");
-        terminal.apply_bytes(&line);
-        terminal.apply_bytes(b"\x1b[1;1H");
-        peer.last_admitted_critical_header_signal = terminal.current_display_header_signal();
-        1
-    };
-    let mut selected_rows = vec![DisplayRowRequest::literal(row, false)];
+    terminal.apply_bytes(line);
+    let mut selected_rows = vec![DisplayRowRequest::literal(0, false)];
     let mut compressor = Compressor::new();
     let mut row_capture_scratch = RowCaptureScratch::default();
     let mut flush_row_cache = HashMap::new();
@@ -4217,7 +4181,8 @@ fn build_large_interactive_row_for_test(
 
 #[test]
 fn relayed_large_interactive_critical_row_is_compressed_into_a_datagram() {
-    let prepared = build_large_interactive_row_for_test(PeerTransport::Edge, true);
+    let line: Vec<u8> = (0..690).map(|index| b'a' + (index % 26) as u8).collect();
+    let prepared = build_large_interactive_row_for_test(PeerTransport::Edge, &line);
 
     assert!(
         prepared.raw_bytes > DisplayPolicy::DATAGRAM_MAX_PAYLOAD_BYTES,
@@ -4231,30 +4196,6 @@ fn relayed_large_interactive_critical_row_is_compressed_into_a_datagram() {
         0
     );
     assert!(uses_display_datagram(&prepared));
-}
-
-#[test]
-fn direct_critical_and_relayed_noncritical_interactive_rows_stay_uncompressed() {
-    for prepared in [
-        build_large_interactive_row_for_test(PeerTransport::WebTransport, true),
-        build_large_interactive_row_for_test(PeerTransport::Edge, false),
-    ] {
-        assert!(
-            prepared.raw_bytes > DisplayPolicy::DATAGRAM_MAX_PAYLOAD_BYTES,
-            "raw_bytes={}",
-            prepared.raw_bytes
-        );
-        assert_eq!(
-            prepared.frame.planned_wire_len(prepared.header_reserve),
-            prepared.raw_bytes
-        );
-        assert_eq!(
-            prepared.frame[merkur_codec::DISPLAY_HEADER_FLAGS_OFFSET]
-                & merkur_codec::DISPLAY_HEADER_FLAG_COMPRESSED_MZ,
-            0
-        );
-        assert!(!uses_display_datagram(&prepared));
-    }
 }
 
 /// One packet either way, so bytes decide: an agent's coloured status row is
@@ -4447,14 +4388,14 @@ fn pack_heterogeneous_order(compressible_prefix: bool) -> (usize, usize, Vec<(u1
         .collect::<Vec<_>>();
     let (event_tx, _event_rx) = crossbeam_channel::unbounded();
     let terminal = TerminalState::new(120, ROWS, event_tx);
-    let policy = compression_policy_for_test(ROWS, false, ExecutionLane::Bulk);
+    let policy = compression_policy_for_test(false, ExecutionLane::Bulk);
     let mut compressor = Compressor::new();
     let mut scratch = PrepareScratch::default();
     // Test packet choices against an exact CPU cost, independently of runner contention.
     scratch.planner.sender_service_us_for_test = Some(20.0);
     let mut frames = BufferPool::new(DISPLAY_FRAME_POOL_DEPTH);
     let mut mz = crate::display::mz_peer::MzPeerState::default();
-    let mut context = MzContext::of_flush(&mut mz, 1, 0);
+    let mut context = MzContext::of_flush(&mut mz, 0);
     pack_captured_rows(
         &rows,
         terminal.current_display_header(merkur_codec::FrameKind::Delta),
@@ -4488,9 +4429,8 @@ fn heterogeneous_ratio_feedback_is_bounded_in_both_row_orders() {
         "heterogeneous planner: compressible-prefix attempts={prefix_attempts} raw={prefix_raw_bytes} partition={prefix_partition:?}; random-prefix attempts={tail_attempts} raw={tail_raw_bytes} partition={tail_partition:?}"
     );
     // Rejected candidates teach their individual row keys before suffix
-    // replanning. This takes four attempts, versus five with packet feedback,
-    // while retaining the same five packets and encoded lengths.
-    assert_eq!((prefix_attempts, tail_attempts), (4, 4));
+    // replanning: six attempts for five packets.
+    assert_eq!((prefix_attempts, tail_attempts), (6, 6));
     let (event_tx, _event_rx) = crossbeam_channel::unbounded();
     let header =
         TerminalState::new(120, 8, event_tx).current_display_header(merkur_codec::FrameKind::Delta);
@@ -4819,7 +4759,6 @@ fn prepared_snapshot_for_test(
                 Arc::clone(&peer.peer_id),
                 peer.display_prepare_epoch.load(Ordering::Acquire),
                 Arc::clone(&peer.display_prepare_epoch),
-                peer.display_planning.snapshot(),
                 PlanningContext { fec_enabled: false, ..PlanningContext::default() },
                 peer.display_cache.references.shared(),
             )
@@ -5432,9 +5371,7 @@ fn fence_horizon_tracks_only_datagram_sends() {
         rows: SentRows::default(),
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
-        history_copies: false,
-        mz_fold: MzFold::Apart,
-        mz_declared: None,
+        mz_told: None,
     };
     record_sent_datagram(
         &mut peer,
@@ -5925,7 +5862,6 @@ fn a_full_size_snapshot_is_compressed_once_shared_and_round_trips() {
     terminal.current_grid_into(&mut snapshot_grid);
 
     let mut planner = GlobalDisplayPlanningModel::default();
-    let profile = crate::display::planner::PeerDisplayPlanningModel::default().snapshot();
     let context = PlanningContext {
         fec_enabled: false,
         carrier: CarrierDeliveryQuote {
@@ -5953,7 +5889,6 @@ fn a_full_size_snapshot_is_compressed_once_shared_and_round_trips() {
                     Arc::from("browser-1"),
                     1,
                     Arc::new(AtomicU64::new(1)),
-                    profile,
                     context,
                     Default::default(),
                 ),
@@ -5961,7 +5896,6 @@ fn a_full_size_snapshot_is_compressed_once_shared_and_round_trips() {
                     Arc::from("browser-2"),
                     1,
                     Arc::new(AtomicU64::new(1)),
-                    profile,
                     context,
                     Default::default(),
                 ),
@@ -5975,17 +5909,9 @@ fn a_full_size_snapshot_is_compressed_once_shared_and_round_trips() {
     // Each peer's chunks are coded for that peer's MZ state.
     assert!(completion.peers.iter().all(|peer| peer.compressed_chunks.len() == 1));
     let raw = &completion.raw_chunks[0];
-    assert!(
-        completion.peers[0].compression_attempted[0],
-        "full snapshot must be selected for a compression attempt"
-    );
     let compressed = completion.peers[0].compressed_chunks[0]
         .as_ref()
         .expect("full snapshot compression must shrink");
-    assert_eq!(
-        choose_after_compression(profile, raw.len(), compressed.len(), context,),
-        Representation::Compressed,
-    );
     let mut frame = compressed.clone();
     patch_stream_header(&mut frame, 0, 7, 13, 53, 53, false, true, 0, 1, 0, 0).unwrap();
 
@@ -6179,7 +6105,7 @@ fn scroll_datagram_independence_oracle(first_partition_only: bool) {
         request.header_changed = true;
         request.burst_group_max_size = DisplayPolicy::FEC_GROUP_MAX_SIZE;
         request.compression =
-            display_compression_policy(&peer, 100.0, true, ExecutionLane::Bulk, 0);
+            display_compression_policy(&peer, 100.0, ExecutionLane::Bulk, 0);
         let domains = usize::from(!request.buffers.rows.is_empty())
             + request
                 .buffers
@@ -6365,7 +6291,7 @@ fn production_scroll_literal_benchmark() {
                         &mut buffers.rows,
                     );
                     let compression =
-                        display_compression_policy(&peer, 100.0, true, ExecutionLane::Bulk, 0);
+                        display_compression_policy(&peer, 100.0, ExecutionLane::Bulk, 0);
                     let completion = prepare_display_off_loop(
                         DisplayPrepareRequest {
                             mz: Default::default(),
@@ -6564,7 +6490,7 @@ fn display_partition_domain_diagnostic() {
                     &mut buffers.rows,
                 );
                 let compression =
-                    display_compression_policy(&peer, 100.0, true, ExecutionLane::Bulk, 0);
+                    display_compression_policy(&peer, 100.0, ExecutionLane::Bulk, 0);
                 let completion = prepare_display_off_loop(
                     DisplayPrepareRequest {
                         mz: Default::default(),
@@ -8182,10 +8108,19 @@ async fn reliable_jumbo_admission_reports_presentation_end() {
     peer.edge_tunnel = Some(Arc::new(crate::edge_tunnel::EdgeTunnel::new_capture(
         capture_tx,
     )));
-    let mut prepared = vec![build_large_interactive_row_for_test(
-        PeerTransport::WebTransport,
-        true,
-    )];
+    // Colours drawn at random are what no coder shortens into a datagram.
+    let mut random = 0x243f_6a88u32;
+    let mut line = Vec::new();
+    for _ in 0..690 {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        let [red, green, blue, letter] = random.to_le_bytes();
+        let letter = char::from(b'a' + letter % 26);
+        line.extend_from_slice(format!("\x1b[38;2;{red};{green};{blue}m{letter}").as_bytes());
+    }
+    let mut prepared =
+        vec![build_large_interactive_row_for_test(PeerTransport::WebTransport, &line)];
     assert!(!uses_display_datagram(&prepared[0]));
     assert!(prepared_frame_ends_presentation(&prepared[0]));
     let mut pool = frame_pool_for_test();
@@ -9401,7 +9336,7 @@ fn production_display_pipeline_benchmark() {
             rows: interactive_rows[..row_count].to_vec(),
             ..Default::default()
         },
-        compression: compression_policy_for_test(ROWS, true, ExecutionLane::Interactive),
+        compression: compression_policy_for_test(true, ExecutionLane::Interactive),
         burst_group_max_size: 1,
         summary: flush_summary_for_test(1),
     };
@@ -10623,7 +10558,7 @@ fn interactive_request_for_test(
         header_changed: false,
         header: terminal.current_display_header(merkur_codec::FrameKind::Delta),
         buffers,
-        compression: compression_policy_for_test(terminal.rows, true, ExecutionLane::Interactive),
+        compression: compression_policy_for_test(true, ExecutionLane::Interactive),
         burst_group_max_size: 1,
         summary: flush_summary_for_test(u32::from(row_count)),
     }
@@ -10912,31 +10847,6 @@ fn maximum_prepare_fixture(cols: u16, rows: u16, entropy: bool, variant: u8) -> 
     bytes
 }
 
-/// Random printable text in one truecolor style: as dense as
-/// `maximum_prepare_fixture`'s entropy grid on the reliable lane, but text MZ
-/// codes smaller than raw. No cell repeats its predecessor, so no row codes a
-/// run and every row's raw frame is the same length.
-fn dense_text_fixture(cols: u16, rows: u16) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut random = 0x243f6a88u32;
-    for row in 0..rows {
-        bytes.extend_from_slice(format!("\x1b[{};1H\x1b[38;2;86;52;18m", row + 1).as_bytes());
-        let mut previous = 0;
-        for _ in 0..cols {
-            random ^= random << 13;
-            random ^= random >> 17;
-            random ^= random << 5;
-            let mut byte = b'!' + (random % 90) as u8;
-            if byte == previous {
-                byte = if byte == b'z' { b'!' } else { byte + 1 };
-            }
-            bytes.push(byte);
-            previous = byte;
-        }
-    }
-    bytes
-}
-
 fn with_packing_experiment<T>(experiment: PackingExperiment, run: impl FnOnce() -> T) -> T {
     struct Restore(PackingExperiment);
     impl Drop for Restore {
@@ -11060,7 +10970,7 @@ fn first_partition_candidate_fits_actual_sizes_without_crossing_planned_spans() 
                 .all(|pair| pair[0].content.class() == pair[1].content.class())
         );
         request.compression =
-            display_compression_policy(&peer, 100.0, true, ExecutionLane::Bulk, 0);
+            display_compression_policy(&peer, 100.0, ExecutionLane::Bulk, 0);
         if entropy {
             // Deliberately stale but legitimate historical evidence: the
             // actual fitter must split a newly incompressible selected
@@ -11207,7 +11117,7 @@ fn whole_span_fixture_for_test(
         &mut HashMap::new(),
     );
     request.header_changed = true;
-    request.compression = display_compression_policy(&peer, 100.0, true, ExecutionLane::Bulk, 0);
+    request.compression = display_compression_policy(&peer, 100.0, ExecutionLane::Bulk, 0);
     request.burst_group_max_size = DisplayPolicy::FEC_GROUP_MAX_SIZE;
     let mut scratch = PrepareScratch {
         experiment: PackingExperiment::WholeSpan,
@@ -11234,7 +11144,7 @@ fn whole_span_candidate_preserves_shared_header_promotion() {
     }
     let header =
         merkur_codec::parse_frame_header(prepared.buffers.datagrams[0].frame.bytes()).unwrap();
-    let policy = display_compression_policy(&peer, 100.0, true, ExecutionLane::Bulk, 0);
+    let policy = display_compression_policy(&peer, 100.0, ExecutionLane::Bulk, 0);
     for header_changed in [false, true] {
         let mut scratch = PrepareScratch {
             experiment: PackingExperiment::WholeSpan,
@@ -11293,18 +11203,6 @@ fn whole_span_candidate_preserves_interactive_bytes() {
         );
         request.header_changed = true;
         request.causal_input_advanced = true;
-        assert_eq!(
-            captured_presentation_workload(
-                &request.buffers.rows,
-                &request.compression,
-                packed_header_reserve(
-                    &request.header,
-                    request.input_seq,
-                    request.buffers.rows.len()
-                ),
-            ),
-            DisplayWorkload::Interactive
-        );
         let prepared = prepare_display_off_loop(
             request,
             &mut Compressor::new(),
@@ -11625,22 +11523,13 @@ const PINNED_SENDER_SERVICE_US: Option<f64> = Some(20.0);
 #[test]
 fn maximum_dense_prepare_reuses_frame_storage() {
     assert_eq!(
-        prepare_allocation_case::<false>(384, 256, true, 2, PINNED_SENDER_SERVICE_US),
+        prepare_allocation_case(384, 256, true, 2, PINNED_SENDER_SERVICE_US),
         0
     );
     assert_eq!(
-        prepare_allocation_case::<false>(512, 192, true, 2, PINNED_SENDER_SERVICE_US),
+        prepare_allocation_case(512, 192, true, 2, PINNED_SENDER_SERVICE_US),
         0
     );
-}
-
-#[test]
-fn maximum_dense_prepare_reuses_compressed_storage_when_sender_cost_switches_to_raw() {
-    // This case sets the planner's sender cost itself, round by round, over
-    // `dense_text_fixture`: the random-colour grid codes larger under MZ than
-    // raw, so it would never prepare the compressed warm-up the switch needs.
-    assert_eq!(prepare_allocation_case::<true>(384, 256, true, 2, None), 0);
-    assert_eq!(prepare_allocation_case::<true>(512, 192, true, 2, None), 0);
 }
 
 #[test]
@@ -11656,13 +11545,13 @@ fn production_prepare_allocation_profile() {
         (120, 2, false),
         (120, 1, false),
     ] {
-        prepare_allocation_case::<false>(cols, rows, entropy, 100, None);
+        prepare_allocation_case(cols, rows, entropy, 100, None);
     }
 }
 
 /// Capture, output validation, logging and pool accounting are outside timing. With
 /// `sender_service_us`, the planner plans against that cost instead of what it measures.
-fn prepare_allocation_case<const SWITCH_TO_RAW: bool>(
+fn prepare_allocation_case(
     cols: u16,
     rows: u16,
     entropy: bool,
@@ -11673,11 +11562,7 @@ fn prepare_allocation_case<const SWITCH_TO_RAW: bool>(
 
     let (event_tx, _event_rx) = crossbeam_channel::unbounded();
     let mut terminal = TerminalState::new(cols, rows, event_tx);
-    terminal.apply_bytes(&if SWITCH_TO_RAW {
-        dense_text_fixture(cols, rows)
-    } else {
-        maximum_prepare_fixture(cols, rows, entropy, 0)
-    });
+    terminal.apply_bytes(&maximum_prepare_fixture(cols, rows, entropy, 0));
     let mut peer = benchmark_noise_peer();
     peer.display_cache.resize(cols, rows);
     peer.paths.edge.available = true;
@@ -11711,36 +11596,7 @@ fn prepare_allocation_case<const SWITCH_TO_RAW: bool>(
     // The peer's MZ state lives as long as the peer, as in production: every
     // round's request names the same one.
     let mz = peer.display_cache.references.shared();
-    // Prepared frames by the compression flag the receiver decodes them by,
-    // as `[warm-up, measured]`. The switching case exists only if the cost
-    // step really turned warm compressed output into measured raw output;
-    // otherwise it is the non-switching case under another name.
-    let mut compressed_frames = [0usize; 2];
-    let mut raw_frames = [0usize; 2];
     for round in 0..samples + 10 {
-        if SWITCH_TO_RAW {
-            // Deterministic reproduction: a compressed frame's buffer keeps
-            // its raw frame's capacity (`Compressor::compress_mz`). A cost
-            // step makes those same buffers become raw output instead of
-            // allocating raw storage beside them. MZ packs this grid into
-            // about half the datagrams raw takes, so the last warm-up round
-            // prepares raw too: it adds the buffers raw needs beyond the
-            // compressed rounds', and the measured raw rounds must reuse them
-            // all.
-            scratch.planner = GlobalDisplayPlanningModel::default();
-            if round >= 9 {
-                for bytes in [512, 1024, 2048, 4096, 8192, 16384] {
-                    for _ in 0..32 {
-                        scratch.planner.observe_sender_service(
-                            ExecutionLane::Bulk,
-                            bytes,
-                            ContentClass::Color,
-                            1_000_000.0,
-                        );
-                    }
-                }
-            }
-        }
         let request = DisplayPrepareRequest {
             mz: Arc::clone(&mz),
             token: 1,
@@ -11760,7 +11616,7 @@ fn prepare_allocation_case<const SWITCH_TO_RAW: bool>(
             header_changed: false,
             header,
             buffers,
-            compression: display_compression_policy(&peer, 100.0, true, ExecutionLane::Bulk, 0),
+            compression: display_compression_policy(&peer, 100.0, ExecutionLane::Bulk, 0),
             burst_group_max_size: DisplayPolicy::FEC_GROUP_MAX_SIZE,
             summary: flush_summary_for_test(u32::from(rows)),
         };
@@ -11773,17 +11629,8 @@ fn prepare_allocation_case<const SWITCH_TO_RAW: bool>(
         // between rounds. Check decoded authority, not a frozen wire choice.
         // Receiver work stays outside the preparation allocation/timing scope.
         let mut receiver = term_wasm::Terminal::new_headless(cols, rows);
-        let phase = usize::from(round >= 10);
         for datagram in &buffers.datagrams {
             fingerprint.write(datagram.frame.bytes());
-            if datagram.frame[merkur_codec::DISPLAY_HEADER_FLAGS_OFFSET]
-                & merkur_codec::DISPLAY_HEADER_FLAG_COMPRESSED_MZ
-                != 0
-            {
-                compressed_frames[phase] += 1;
-            } else {
-                raw_frames[phase] += 1;
-            }
             let handle = receiver.stage_display_frame_bytes(datagram.frame.bytes());
             assert_ne!(handle, 0, "prepared frame must stage");
             assert!(receiver.apply_staged_delta_seq(handle, datagram.seq));
@@ -11817,19 +11664,6 @@ fn prepare_allocation_case<const SWITCH_TO_RAW: bool>(
             observations.push((completion.cpu_time, timing.allocations, result));
         }
         recycle_frames_for_test(&mut buffers.datagrams, &mut buffers.frames);
-    }
-    if SWITCH_TO_RAW {
-        assert!(
-            compressed_frames[0] > 0,
-            "warm-up rounds prepared no compressed frame, so the cost step had \
-             nothing to switch: {} raw",
-            raw_frames[0]
-        );
-        assert_eq!(
-            compressed_frames[1], 0,
-            "the injected sender cost left measured rounds compressed"
-        );
-        assert!(raw_frames[1] > 0, "measured rounds prepared no frame");
     }
     let parked: Vec<_> = (0..buffers.frames.parked())
         .map(|_| buffers.frames.take(0))
@@ -11976,7 +11810,7 @@ fn maximum_prepare_job_comparison(arms: &[PackingExperiment]) {
                         );
                         let capture_us = started.elapsed().as_secs_f64() * 1e6;
                         let allocations = crate::edge_tunnel::test_allocations::end_thread();
-                        let compression = display_compression_policy(peer, 100.0, true, lane, 0);
+                        let compression = display_compression_policy(peer, 100.0, lane, 0);
                         (
                             DisplayPrepareRequest {
                                 mz: Default::default(),
@@ -12144,7 +11978,6 @@ fn maximum_prepare_job_comparison(arms: &[PackingExperiment]) {
                             Arc::clone(&peer.peer_id),
                             peer.display_prepare_epoch.load(Ordering::Acquire),
                             Arc::clone(&peer.display_prepare_epoch),
-                            peer.display_planning.snapshot(),
                             display_planning_context(&peer, 100.0, 0),
                             peer.display_cache.references.shared(),
                         )],
@@ -13356,10 +13189,9 @@ fn display_prepare_handoff_allocates_only_the_frames() {
                 &mut buffers.rows,
             );
             let header_signal = terminal.current_display_header_signal();
-            let relayed = display_primary_is_edge(peer, now_ms);
             let token = worker.next_token();
             let compression =
-                display_compression_policy(peer, now_ms, relayed, ExecutionLane::Bulk, 0);
+                display_compression_policy(peer, now_ms, ExecutionLane::Bulk, 0);
             let request = DisplayPrepareRequest {
                 mz: Default::default(),
                 token,
@@ -14151,7 +13983,7 @@ fn inline_workspace_compare_plan(
                     &mut compressor,
                     scratch,
                     &mut frames,
-                    Some(&mut MzContext::of_flush(&mut mz, 1, 0)),
+                    Some(&mut MzContext::of_flush(&mut mz, 0)),
                 );
                 let tally = test_allocations::end_thread();
                 if round >= 10 {
@@ -14168,8 +14000,7 @@ fn inline_workspace_compare_plan(
                         })
                         .collect::<Vec<_>>(),
                 ));
-                for (mut payload, _, _, _) in scratch.batches.drain(..) {
-                    mz.return_trace_buffer(std::mem::take(&mut payload.trace));
+                for (payload, _, _, _) in scratch.batches.drain(..) {
                     frames.put(payload.frame);
                 }
             }
@@ -14242,7 +14073,7 @@ fn inline_workspace_compare_case(
             row.span = span;
         }
         let mut policy =
-            display_compression_policy(&peer, 100.0, relayed, ExecutionLane::Interactive, 0);
+            display_compression_policy(&peer, 100.0, ExecutionLane::Interactive, 0);
         policy.planning_context.carrier = CarrierDeliveryQuote {
             one_way_us: if relayed { 60_000.0 } else { 25_000.0 },
             pacing_rate_bps: 8_000_000,

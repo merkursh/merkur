@@ -44,7 +44,7 @@ pub struct DisplayHeaderState {
     pub cursor_row: Option<u16>,
 }
 
-/// Immutable cells with content-owned span plans and an independently shared MZ source form.
+/// Immutable cells with content-owned span plans.
 #[derive(Clone)]
 pub struct RowCells(Arc<RowContent>);
 
@@ -53,15 +53,6 @@ struct RowContent {
     plan_requested: AtomicBool,
     plan: std::sync::OnceLock<merkur_codec::CellPlanIndex>,
     plan_spare: Mutex<Option<merkur_codec::CellPlanIndex>>,
-    mz: std::sync::OnceLock<Option<Arc<crate::display::mz_peer::MzSourceForm>>>,
-}
-
-impl Drop for RowContent {
-    fn drop(&mut self) {
-        if let Some(Some(form)) = self.mz.take() {
-            crate::display::mz_peer::release_source_form(form);
-        }
-    }
 }
 
 impl RowCells {
@@ -71,9 +62,6 @@ impl RowCells {
 
     fn get_mut(cells: &mut Self) -> Option<&mut [CellRepr]> {
         let content = Arc::get_mut(&mut cells.0)?;
-        if let Some(Some(form)) = content.mz.take() {
-            crate::display::mz_peer::release_source_form(form);
-        }
         content.plan_requested.store(false, Ordering::Relaxed);
         if let Some(index) = content.plan.take() {
             *content.plan_spare.get_mut().expect("plan buffers unpoisoned") = Some(index);
@@ -108,26 +96,6 @@ impl RowCells {
         let cells = u32::try_from(end - start).expect("wire-bounded span");
         (bytes, encoding, ContentEvidence { cells, visible, styled })
     }
-
-    pub(crate) fn mz_source(
-        &self,
-        #[cfg(test)] preparations: &mut usize,
-    ) -> Option<Arc<crate::display::mz_peer::MzSourceForm>> {
-        self.0.mz.get_or_init(|| {
-            #[cfg(test)]
-            { *preparations += 1; }
-            let mut form = crate::display::mz_peer::take_source_form();
-            if Arc::get_mut(&mut form)
-                .expect("the free list holds only uniquely owned forms")
-                .prepare(&self.0.cells)
-            {
-                Some(form)
-            } else {
-                crate::display::mz_peer::release_source_form(form);
-                None
-            }
-        }).clone()
-    }
 }
 
 impl From<Vec<CellRepr>> for RowCells {
@@ -137,7 +105,6 @@ impl From<Vec<CellRepr>> for RowCells {
             plan_requested: AtomicBool::new(false),
             plan: std::sync::OnceLock::new(),
             plan_spare: Mutex::new(None),
-            mz: std::sync::OnceLock::new(),
         }))
     }
 }
@@ -3070,42 +3037,6 @@ mod tests {
         assert_eq!(word(b"\x1b[>31u"), RELEASES | MODIFIERS);
         assert_eq!(word(b"\x1b[>31u\x1b[<u"), 0);
         assert_eq!(word(b"\x1b[?1004h"), FOCUS);
-    }
-
-    #[test]
-    fn capture_pool_reuse_clears_mz_without_pinning_cells() {
-        let mut pool = ScratchCapturePool::default();
-        let graphics = PreparedGraphics::default();
-        let first = pool.capture(0, 8, 1, &graphics, |cells| {
-            cells[0].codepoint = u32::from('a');
-            1
-        });
-        let mut preparations = 0;
-        let old = first.cells.mz_source(&mut preparations).unwrap();
-        let address = first.cells.as_ptr();
-        assert_eq!(Arc::strong_count(&first.cells.0), 2);
-        drop(first);
-        let second = pool.capture(0, 8, 1, &graphics, |cells| {
-            cells[0].codepoint = u32::from('b');
-            2
-        });
-        assert_eq!(second.cells.as_ptr(), address);
-        assert!(second.cells.0.mz.get().is_none());
-        let new = second.cells.mz_source(&mut preparations).unwrap();
-        assert!(!Arc::ptr_eq(&old, &new));
-        assert_eq!(second.cells[0].codepoint, u32::from('b'));
-        assert_eq!(Arc::strong_count(&old), 1);
-    }
-
-    #[test]
-    fn mz_source_caches_failed_preparation() {
-        let cells = RowCells::from(vec![CellRepr { codepoint: 0x11_0000, ..CellRepr::BLANK }]);
-        let mut preparations = 0;
-        assert!(cells.mz_source(&mut preparations).is_none());
-        assert!(matches!(cells.0.mz.get(), Some(None)));
-        assert_eq!(preparations, 1);
-        assert!(cells.mz_source(&mut preparations).is_none());
-        assert_eq!(preparations, 1);
     }
 
     #[test]

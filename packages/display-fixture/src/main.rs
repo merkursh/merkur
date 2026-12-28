@@ -1,9 +1,7 @@
-//! Reads a raw display row body on stdin and writes its compressed payload to
-//! stdout: the MZ coding of the rows, literal entries only, as the dataplane
-//! display path codes a frame with no acknowledged rows to reference. The
-//! browser decoder benchmarks therefore measure the same payload the daemon
-//! sends. The row count is read from the body itself, whose rows are
-//! length-prefixed.
+//! Reads a raw display frame on stdin and writes the MZ payload of its rows to
+//! stdout, as the dataplane display path codes a frame before the browser
+//! acknowledged any. The browser decoder benchmarks therefore measure the same
+//! payload the daemon sends.
 
 use std::io::{Read, Write};
 
@@ -24,45 +22,8 @@ fn main() {
     }
 }
 
-/// How many rows a row-layout body holds. Each row is its 8-byte prefix, the
-/// byte count its prefix declares, and a length-prefixed graphics section when
-/// its `left` field carries the graphics flag.
-fn row_count(body: &[u8]) -> Result<u16, String> {
-    let invalid = || String::from("not a row body");
-    let mut rows = 0u16;
-    let mut at = 0usize;
-    while at < body.len() {
-        let prefix = body
-            .get(at..at + merkur_codec::ROW_PREFIX_BYTES)
-            .ok_or_else(invalid)?;
-        let left = u16::from_be_bytes([prefix[2], prefix[3]]);
-        at += merkur_codec::ROW_PREFIX_BYTES
-            + usize::from(u16::from_be_bytes([prefix[6], prefix[7]]));
-        if left & merkur_codec::ROW_FLAG_GRAPHICS != 0 {
-            let length = body.get(at..at + 4).ok_or_else(invalid)?;
-            at += 4 + u32::from_be_bytes([length[0], length[1], length[2], length[3]]) as usize;
-        }
-        if at > body.len() {
-            return Err(invalid());
-        }
-        rows = rows.checked_add(1).ok_or("too many rows")?;
-    }
-    Ok(rows)
-}
-
-fn compress(body: &[u8]) -> Result<Vec<u8>, String> {
-    let mut payload = Vec::new();
-    merkur_codec::mz::MzEncoder::default()
-        .encode_rows(
-            body,
-            row_count(body)?,
-            &merkur_codec::mz::NoHistory,
-            None,
-            None,
-            &mut payload,
-        )
-        .ok_or("the rows do not code")?;
-    Ok(payload)
+fn compress(frame: &[u8]) -> Result<Vec<u8>, String> {
+    merkur_codec::mz::encode_alone(frame).ok_or_else(|| String::from("the rows do not code"))
 }
 
 fn exit_with_error(message: &str) -> ! {
@@ -74,30 +35,20 @@ fn exit_with_error(message: &str) -> ! {
 mod tests {
     use super::*;
 
-    /// A row body of `rows` text rows, as the daemon encodes it.
-    fn body(rows: usize) -> Vec<u8> {
-        let lines: Vec<Vec<merkur_codec::CellRepr>> = (0..rows)
-            .map(|row| {
-                format!("INFO terminal row {row:03} merkur prompt shell output repeated history")
-                    .chars()
-                    .map(|c| merkur_codec::CellRepr {
-                        codepoint: c as u32,
-                        ..merkur_codec::CellRepr::BLANK
-                    })
-                    .collect()
-            })
-            .collect();
+    /// The raw frame of `rows` rows whose row-layout bytes are `body`, as the
+    /// browser's fixtures build it: the cursor at the first cell, no scroll.
+    fn raw_frame(cols: u16, grid_rows: u16, rows: u16, body: &[u8]) -> Vec<u8> {
         let header = merkur_codec::FrameHeader {
             memory_only: false,
             kind: merkur_codec::FrameKind::Delta,
-            cols: 120,
-            rows: 40,
+            cols,
+            rows: grid_rows,
             cursor_col: 0,
             cursor_row: 0,
             cursor_shape: 1,
             cursor_visible: 1,
             mode_flags: 0,
-            row_count: u16::try_from(rows).expect("a grid of rows"),
+            row_count: rows,
             frame_id: 1,
             presentation_id: 0,
             presentation_member_index: 0,
@@ -116,59 +67,39 @@ mod tests {
             echo_horizon: 0,
         };
         let mut frame = Vec::new();
-        let graphics = merkur_codec::PreparedGraphics::default();
-        let mut encoder = merkur_codec::mz::MzEncoder::default();
-        let metadata = encoder.encode_prepared_frame_into(
-            &mut frame,
-            &header,
-            lines
-                .iter()
-                .enumerate()
-                .map(|(row, cells)| merkur_codec::PreparedRowRef {
-                    graphics: &graphics,
-                    row_index: u16::try_from(row).expect("a grid row"),
-                    left: 0,
-                    cells,
-                    encoding: merkur_codec::plan_cell_encoding(cells).1,
-                }),
-        );
-        let body =
-            &frame[merkur_codec::STREAM_HEADER_BYTES + merkur_codec::FRAME_HEADER_BODY_BYTES..];
-        let mut payload = Vec::new();
-        encoder
-            .encode_prepared(
-                body,
-                metadata,
-                &merkur_codec::mz::NoHistory,
-                None,
-                None,
-                &mut payload,
-            )
-            .expect("prepared fixture codes");
-        assert_eq!(payload, compress(body).expect("pre-encoded fixture codes"));
-        body.to_vec()
+        merkur_codec::encode_frame_into(&mut frame, &header, std::iter::empty());
+        frame.extend_from_slice(body);
+        frame
     }
 
     #[test]
     fn payloads_round_trip_and_shrink() {
-        let rows = body(32);
-        let payload = compress(&rows).unwrap();
+        let rows = calibration_rows(16);
+        let frame = raw_frame(CALIBRATION_COLS, CALIBRATION_GRID_ROWS, 16, &rows);
+        let payload = compress(&frame).unwrap();
         assert!(payload.len() < rows.len());
+        let shown = merkur_codec::mz::Shown {
+            cols: CALIBRATION_COLS,
+            rows: CALIBRATION_GRID_ROWS,
+            ..Default::default()
+        };
         let mut decoded = Vec::new();
         merkur_codec::mz::MzReceiver::default()
-            .decode(1, 1, 1, &payload, 32, rows.len(), &mut decoded)
+            .decode(1, 1, shown, &payload, 16, &mut decoded)
             .unwrap();
         assert_eq!(decoded, rows);
     }
 
     #[test]
-    fn a_body_that_is_not_rows_is_refused() {
+    fn what_is_not_a_frame_is_refused() {
         assert!(compress(&[1, 2, 3]).is_err());
     }
 
     /// The fixture row counts the browser's receiver calibration measures.
     const CALIBRATION_ROWS: [u16; 6] = [1, 2, 4, 8, 16, 29];
     const CALIBRATION_COLS: u16 = 120;
+    /// `DISPLAY_RECEIVER_CALIBRATION_ROWS` there.
+    const CALIBRATION_GRID_ROWS: u16 = 29;
     /// The row layout's indexed colour mode (`DISPLAY_COLOR_MODE_INDEXED`).
     const COLOR_MODE_INDEXED: u8 = 0;
 
@@ -205,7 +136,13 @@ mod tests {
              export const CALIBRATION_FIXTURES: readonly {\n  readonly rows: number;\n  readonly block: string;\n}[] = [\n",
         );
         for rows in CALIBRATION_ROWS {
-            let payload = compress(&calibration_rows(rows)).expect("calibration rows code");
+            let frame = raw_frame(
+                CALIBRATION_COLS,
+                CALIBRATION_GRID_ROWS,
+                rows,
+                &calibration_rows(rows),
+            );
+            let payload = compress(&frame).expect("calibration rows code");
             writeln!(
                 source,
                 "  {{\n    rows: {rows},\n    block:\n      '{}',\n  }},",
@@ -294,8 +231,8 @@ mod tests {
             .into_iter()
             .map(|marker| {
                 let (rows, count) = owner_grid_rows(marker);
-                assert_eq!(row_count(&rows), Ok(count));
-                let payload = compress(&rows).expect("the grid codes");
+                let frame = raw_frame(OWNER_GRID_COLS, OWNER_GRID_ROWS, count, &rows);
+                let payload = compress(&frame).expect("the grid codes");
                 format!(
                     "    {{\n      \"marker\": \"{marker}\",\n      \"rowsLength\": {},\n      \"payload\": \"{}\"\n    }}",
                     rows.len(),

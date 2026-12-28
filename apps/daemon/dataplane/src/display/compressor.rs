@@ -1,55 +1,10 @@
 use crate::display::mz_peer::MzPeerState;
-use merkur_codec::mz::{MzEncoder, MzFrameMetadata, NoHistory};
+use merkur_codec::mz::{MzEncoder, MzSender, MzTold, Shown};
 use merkur_codec::{
     DISPLAY_HEADER_FLAG_COMPRESSED_MZ, DISPLAY_HEADER_FLAGS_OFFSET, FRAME_HEADER_BODY_BYTES,
     MSG_TYPE_DISPLAY_PATCH, STREAM_HEADER_BYTES,
 };
 use std::time::{Duration, Instant};
-
-trait FrameMetadataInput: Copy {
-    fn encode(
-        self,
-        encoder: &mut MzEncoder,
-        rows: &[u8],
-        row_count: u16,
-        history: &impl merkur_codec::mz::MzMatches,
-        session: Option<(u8, &merkur_codec::mz::SessionModel)>,
-        declaration: Option<&merkur_codec::mz::MzEpochDeclaration>,
-        out: &mut Vec<u8>,
-    ) -> Option<merkur_codec::mz::MzEncoded>;
-}
-
-impl FrameMetadataInput for () {
-    #[inline]
-    fn encode(
-        self,
-        encoder: &mut MzEncoder,
-        rows: &[u8],
-        row_count: u16,
-        history: &impl merkur_codec::mz::MzMatches,
-        session: Option<(u8, &merkur_codec::mz::SessionModel)>,
-        declaration: Option<&merkur_codec::mz::MzEpochDeclaration>,
-        out: &mut Vec<u8>,
-    ) -> Option<merkur_codec::mz::MzEncoded> {
-        encoder.encode_rows(rows, row_count, history, session, declaration, out)
-    }
-}
-
-impl FrameMetadataInput for Option<MzFrameMetadata> {
-    #[inline]
-    fn encode(
-        self,
-        encoder: &mut MzEncoder,
-        rows: &[u8],
-        _row_count: u16,
-        history: &impl merkur_codec::mz::MzMatches,
-        session: Option<(u8, &merkur_codec::mz::SessionModel)>,
-        declaration: Option<&merkur_codec::mz::MzEpochDeclaration>,
-        out: &mut Vec<u8>,
-    ) -> Option<merkur_codec::mz::MzEncoded> {
-        encoder.encode_prepared(rows, self?, history, session, declaration, out)
-    }
-}
 
 pub struct Compressor {
     mz: MzEncoder,
@@ -66,38 +21,21 @@ pub struct Compressor {
     display_frame_compression_attempts: usize,
 }
 
-/// Measurement arms only: `mz_census` runs the same replay with MZ off to
-/// price it against raw frames, and `mz_train_model` collects every sent
-/// frame's symbol trace.
-#[cfg(test)]
-pub(crate) static MZ_DISABLED_FOR_CENSUS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 /// CPU the compression attempts took, for `mz_census`.
 #[cfg(test)]
 pub(crate) static CENSUS_MZ_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(test)]
-pub(crate) static MZ_TRAINER: std::sync::Mutex<Option<merkur_codec::mz::train::MzTrainer>> =
-    std::sync::Mutex::new(None);
-
 /// What one successful compression produced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompressedFrame {
     /// Bytes saved against the frame as given.
     pub saved_bytes: usize,
-    /// At least one copy names a held row of an earlier datagram. A receiver
-    /// that cannot resolve one refuses the frame; losing it retires the
-    /// sources the peer's index holds.
-    pub history: bool,
-    /// The session epoch the payload declares, which the peer may code
-    /// against once the browser acknowledges a datagram carrying it.
-    pub declared: Option<u8>,
+    /// What the payload says of its state, for when its datagram is acknowledged.
+    pub told: MzTold,
 }
 
-/// The peer a frame is coded for: what it may copy from and which epochs it
-/// holds, as of the frame's presentation id.
+/// The peer a frame is coded for, and what its rows are.
 pub(crate) struct MzContext<'a> {
     pub(crate) state: &'a mut MzPeerState,
-    pub(crate) presentation_id: u32,
     /// A chunk of the snapshot that opens the next generation.
     pub(crate) snapshot: bool,
     /// The flush this frame belongs to may be a typed character's echo
@@ -108,14 +46,14 @@ pub(crate) struct MzContext<'a> {
 impl<'a> MzContext<'a> {
     /// A flush of output that followed `inputs` inputs
     /// ([`crate::pty::terminal::TerminalState::answerable_inputs`]).
-    pub(crate) fn of_flush(state: &'a mut MzPeerState, presentation_id: u32, inputs: u32) -> Self {
+    pub(crate) fn of_flush(state: &'a mut MzPeerState, inputs: u32) -> Self {
         let apart = state.may_echo(inputs);
-        Self { state, presentation_id, snapshot: false, apart }
+        Self { state, snapshot: false, apart }
     }
 
     /// The snapshot that opens the next generation.
     pub(crate) fn of_snapshot(state: &'a mut MzPeerState) -> Self {
-        Self { state, presentation_id: 0, snapshot: true, apart: false }
+        Self { state, snapshot: true, apart: false }
     }
 }
 
@@ -146,7 +84,7 @@ impl Compressor {
         elapsed
     }
 
-    /// Code `frame` as MZ into `out`, copying only from the frame itself, and
+    /// Code `frame` as MZ into `out` against what training left, and
     /// return the bytes saved. `None` when the frame is not one to compress or
     /// MZ would not shrink it. Every production frame is coded for its peer.
     #[cfg(test)]
@@ -159,46 +97,20 @@ impl Compressor {
             .map(|compressed| compressed.saved_bytes)
     }
 
-    /// Code `frame` as MZ into `out` for `peer`: copies from the rows it
-    /// acknowledged, against its usable session epoch, carrying any epoch
-    /// declaration it owes unless the frame may be a typed echo or is small
-    /// enough to have two forms; a snapshot copies from the generation it closes
-    /// and declares nothing. Without a peer, copies come only from the frame.
-    /// `None` when the frame is not one to compress or MZ would not shrink it.
+    /// Code `frame` as MZ into `out` for `peer`, against what the datagrams it
+    /// acknowledged taught both ends; without a peer, against what training
+    /// left. `None` when the frame is not one to compress or MZ would not
+    /// shrink it.
     pub(crate) fn compress_display_rows_into(
         &mut self,
         frame: &[u8],
         peer: Option<&mut MzContext<'_>>,
         out: &mut Vec<u8>,
     ) -> Option<CompressedFrame> {
-        self.compress_display_rows_impl(frame, (), peer, out)
-    }
-
-    pub(crate) fn mz_encoder(&mut self) -> &mut MzEncoder {
-        &mut self.mz
-    }
-
-    pub(crate) fn compress_prepared_display_rows_into(
-        &mut self,
-        frame: &[u8],
-        metadata: Option<MzFrameMetadata>,
-        peer: Option<&mut MzContext<'_>>,
-        out: &mut Vec<u8>,
-    ) -> Option<CompressedFrame> {
-        self.compress_display_rows_impl(frame, metadata, peer, out)
-    }
-
-    fn compress_display_rows_impl<M: FrameMetadataInput>(
-        &mut self,
-        frame: &[u8],
-        metadata: M,
-        peer: Option<&mut MzContext<'_>>,
-        out: &mut Vec<u8>,
-    ) -> Option<CompressedFrame> {
         let started_at = self.timing_enabled.then(Instant::now);
         #[cfg(test)]
         let census_started = Instant::now();
-        let result = self.compress_mz(frame, metadata, peer, out);
+        let result = self.compress_mz(frame, peer, out);
         if result.is_none() {
             out.clear();
         }
@@ -213,12 +125,6 @@ impl Compressor {
         result
     }
 
-    /// The symbols the last successful compression coded: what a session fold
-    /// of its datagram applies.
-    pub(crate) fn trace(&self) -> &[u32] {
-        self.mz.trace()
-    }
-
     /// Row prices from the last completed encode, including rejected payloads.
     pub(crate) fn row_costs(&self) -> &[merkur_codec::mz::MzRowCost] {
         if self.row_costs_valid {
@@ -228,10 +134,9 @@ impl Compressor {
         }
     }
 
-    fn compress_mz<M: FrameMetadataInput>(
+    fn compress_mz(
         &mut self,
         frame: &[u8],
-        metadata: M,
         peer: Option<&mut MzContext<'_>>,
         out: &mut Vec<u8>,
     ) -> Option<CompressedFrame> {
@@ -245,88 +150,67 @@ impl Compressor {
         {
             return None;
         }
-        let row_count = u16::from_be_bytes([
-            frame[merkur_codec::DISPLAY_ROW_COUNT_OFFSET],
-            frame[merkur_codec::DISPLAY_ROW_COUNT_OFFSET + 1],
-        ]);
         #[cfg(test)]
         {
             self.display_frame_compression_attempts += 1;
-            if MZ_DISABLED_FOR_CENSUS.load(std::sync::atomic::Ordering::Relaxed) {
+            if peer.as_ref().is_some_and(|peer| peer.state.raw_for_census) {
                 return None;
             }
+        }
+        let header = merkur_codec::parse_frame_header(frame).ok()?;
+        let rows = frame.get(rows_offset..)?;
+        // What the rows cost left as they are.
+        let raw_bits = peer.as_ref().and_then(|peer| {
+            self.small.bits(
+                &peer.state.cells,
+                (header.cursor_row, header.cursor_col),
+                header.row_count,
+                rows,
+            )
+        });
+        // What a frame that may be a key's echo holds must not decide between its two forms: a
+        // single cell goes as it is, and is as long whatever it holds; more are coded flat. So do
+        // a few cells of a row the cursor is not near, where a program that draws its own echoes:
+        // nothing says which of them to code flat.
+        let apart = peer.as_ref().is_some_and(|peer| peer.apart);
+        if apart
+            && header.row_count == 1
+            && (rows.get(4..6).is_some_and(|field| cells(field) == Some(1))
+                || raw_bits.is_some()
+                    && rows.get(4..6).and_then(cells).is_some_and(|cells| cells <= DRAWN_CELLS)
+                    && !rows.first_chunk().is_some_and(|&row| {
+                        let row = u16::from_be_bytes(row);
+                        super::mz_peer::one_character_reaches(header.cursor_row, [row].into_iter())
+                    }))
+        {
+            return None;
         }
         // The raw frame's capacity: the pooled buffer then carries this frame
         // raw when the planner's next choice is raw, and coding never grows it
         // until the output is already larger than raw.
         out.reserve(frame.len());
         out.extend_from_slice(&frame[..rows_offset]);
-        out.extend_from_slice(&[0; 4]);
-        let rows = frame.get(rows_offset..)?;
-        // What the rows cost left as they are.
-        let raw_bits = peer.as_ref().and_then(|peer| {
-            let header = merkur_codec::parse_frame_header(frame).ok()?;
-            self.small.bits(
-                &peer.state.cells,
-                (header.cursor_row, header.cursor_col),
-                row_count,
-                rows,
-            )
-        });
-        let encoded = match peer {
-            // A snapshot declares nothing: it opens a generation whose traces
-            // start with its own.
-            Some(peer) if peer.snapshot => {
-                let history = peer.state.snapshot_history();
-                let session = peer.state.session();
-                metadata.encode(&mut self.mz, rows, row_count, &history, session, None, out)?
+        let mut alone;
+        let (sender, next) = match peer {
+            Some(peer) => (&mut peer.state.sender, peer.snapshot),
+            None => {
+                alone = MzSender::default();
+                (&mut alone, false)
             }
-            Some(peer) => {
-                // Its bytes must not decide between the two forms a small frame has.
-                let declaration = if !peer.apart && raw_bits.is_none() {
-                    peer.state.declaration(peer.presentation_id)
-                } else {
-                    None
-                };
-                let history = peer.state.history(peer.presentation_id);
-                let session = peer.state.session();
-                metadata.encode(
-                    &mut self.mz,
-                    rows,
-                    row_count,
-                    &history,
-                    session,
-                    declaration.as_ref(),
-                    out,
-                )?
-            }
-            None => metadata.encode(&mut self.mz, rows, row_count, &NoHistory, None, None, out)?,
         };
+        let shown = Shown::of(&header, apart);
+        let told = self.mz.encode(sender, next, shown, header.row_count, rows, out)?;
         self.row_costs_valid = true;
         let frame_len = out.len();
-        // The payload's length and prior take about a byte of the datagram's stream.
-        let smaller_raw = raw_bits
-            .is_some_and(|raw| raw <= merkur_codec::mz::stream_bits(&out[rows_offset + 5..]) + 8.0);
-        if frame_len >= frame.len()
-            || smaller_raw
-            || rows_offset + encoded.rows_len > merkur_codec::MAX_DISPLAY_FRAME_BYTES
-        {
+        let no_gain = frame_len >= frame.len() || raw_bits.is_some_and(|raw| raw <= self.mz.bits());
+        if no_gain && !apart {
             return None;
         }
-        out[rows_offset..rows_offset + 4].copy_from_slice(&(encoded.rows_len as u32).to_be_bytes());
         out[DISPLAY_HEADER_FLAGS_OFFSET] =
             frame[DISPLAY_HEADER_FLAGS_OFFSET] | DISPLAY_HEADER_FLAG_COMPRESSED_MZ;
         out[merkur_codec::DISPLAY_BODY_LENGTH_OFFSET..merkur_codec::DISPLAY_BODY_LENGTH_OFFSET + 4]
             .copy_from_slice(&((frame_len - STREAM_HEADER_BYTES) as u32).to_be_bytes());
-        let declared = out
-            .get(rows_offset + 4..)
-            .and_then(|payload| merkur_codec::mz::MzDecoder::peek(payload).ok())
-            .and_then(|(_, declaration)| declaration.map(|declaration| declaration.id));
-        Some(CompressedFrame {
-            saved_bytes: frame.len() - frame_len,
-            history: encoded.history_copies,
-            declared,
-        })
+        Some(CompressedFrame { saved_bytes: frame.len().saturating_sub(frame_len), told })
     }
 
     #[cfg(test)]
@@ -335,39 +219,34 @@ impl Compressor {
     }
 }
 
-/// Decode a compressed frame's MZ payload as the browser does, holding no
-/// rows and no epochs. Production decodes in term-wasm; this is the native
-/// harnesses' reading of the same bytes.
+/// What a key changes where a program draws its own cursor: a character of two columns, and the
+/// cursor after it. So few cells have the small raw form whatever they hold.
+const DRAWN_CELLS: u16 = 3;
+
+/// What the cell count field of a row entry says.
+fn cells(field: &[u8]) -> Option<u16> {
+    let field = u16::from_be_bytes(*field.first_chunk()?);
+    Some(field & merkur_codec::ROW_CELL_COUNT_MASK)
+}
+
+/// Decode a compressed frame's MZ payload as a browser that learnt nothing
+/// does. Production decodes in term-wasm; this is the native harnesses'
+/// reading of the same bytes.
 #[cfg(test)]
 pub(crate) fn decode_display_payload(frame: &[u8]) -> std::io::Result<Vec<u8>> {
     let invalid = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     if frame[DISPLAY_HEADER_FLAGS_OFFSET] & DISPLAY_HEADER_FLAG_COMPRESSED_MZ == 0 {
         return Err(invalid("not a compressed frame"));
     }
-    let length_offset = STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES;
-    let declared = u32::from_be_bytes(
-        frame
-            .get(length_offset..length_offset + 4)
-            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-            .ok_or_else(|| invalid("compressed frame shorter than its envelope"))?,
-    ) as usize;
-    let row_count = u16::from_be_bytes([
-        frame[merkur_codec::DISPLAY_ROW_COUNT_OFFSET],
-        frame[merkur_codec::DISPLAY_ROW_COUNT_OFFSET + 1],
-    ]);
-    let presentation_id = merkur_codec::parse_frame_header(frame).map_or(0, |header| header.presentation_id);
-    let mut receiver = merkur_codec::mz::MzReceiver::default();
+    let payload = frame
+        .get(merkur_codec::DISPLAY_COMPRESSED_PAYLOAD_OFFSET..)
+        .ok_or_else(|| invalid("compressed frame shorter than its envelope"))?;
+    let Ok(header) = merkur_codec::parse_frame_header(frame) else {
+        return Err(invalid("frame header"));
+    };
     let mut rows = Vec::new();
-    receiver
-        .decode(
-            1,
-            presentation_id,
-            presentation_id,
-            &frame[merkur_codec::DISPLAY_COMPRESSED_PAYLOAD_OFFSET..],
-            row_count,
-            declared,
-            &mut rows,
-        )
+    merkur_codec::mz::MzReceiver::default()
+        .decode(1, 1, Shown::of(&header, false), payload, header.row_count, &mut rows)
         .map_err(|_| invalid("mz payload"))?;
     Ok(rows)
 }
@@ -420,7 +299,7 @@ mod tests {
             memory_only: false,
             kind: FrameKind::Delta,
             cols: COLS as u16,
-            rows: 40,
+            rows: 40.max(rows.len() as u16),
             cursor_col: 0,
             cursor_row: 0,
             cursor_shape: 1,
@@ -525,24 +404,21 @@ mod tests {
 
         let mut compressor = Compressor::new();
         let mut out = Vec::new();
-        for target in [65_536, 300, 4_096, 512, 16_384, 1_100] {
+        let mut peer = MzPeerState::default();
+        let mut compress = |frame: &[u8], out: &mut Vec<u8>| {
+            let mut context = MzContext { state: &mut peer, snapshot: false, apart: false };
+            let coded = compressor.compress_display_rows_into(frame, Some(&mut context), out);
+            coded.map(|coded| coded.saved_bytes)
+        };
+        for target in [16_384, 300, 4_096, 512, 8_192, 1_100] {
             let frame = benchmark_frame_of_at_least(target);
             let rows_offset = STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES;
-            let rows = &frame[rows_offset..];
-            let row_count = u16::from_be_bytes([
-                frame[merkur_codec::DISPLAY_ROW_COUNT_OFFSET],
-                frame[merkur_codec::DISPLAY_ROW_COUNT_OFFSET + 1],
-            ]);
             let mut expected = frame[..rows_offset].to_vec();
-            expected.extend_from_slice(&(rows.len() as u32).to_be_bytes());
-            let encoded = MzEncoder::default()
-                .encode_rows(rows, row_count, &NoHistory, None, None, &mut expected)
-                .expect("rows code");
-            assert_eq!(encoded.rows_len, rows.len());
+            expected.extend(merkur_codec::mz::encode_alone(&frame).expect("rows code"));
             expected[DISPLAY_HEADER_FLAGS_OFFSET] |= DISPLAY_HEADER_FLAG_COMPRESSED_MZ;
             let body_len = (expected.len() - STREAM_HEADER_BYTES) as u32;
             expected[2..6].copy_from_slice(&body_len.to_be_bytes());
-            let saved = compressor.compress_display_frame_into(&frame, &mut out);
+            let saved = compress(&frame, &mut out);
             assert_eq!(saved, Some(frame.len() - expected.len()));
             assert_eq!(out, expected);
             let pointer = out.as_ptr();
@@ -550,7 +426,7 @@ mod tests {
 
             test_allocations::begin_thread();
             for _ in 0..128 {
-                std::hint::black_box(compressor.compress_display_frame_into(&frame, &mut out));
+                std::hint::black_box(compress(&frame, &mut out));
             }
             let tally = test_allocations::end_thread();
             assert_eq!(tally.allocations, 0, "target={target}");
@@ -612,8 +488,8 @@ mod tests {
     #[test]
     #[ignore = "benchmark"]
     fn production_compression_planner_surface_benchmark() {
-        const TARGET_BYTES: [usize; 9] =
-            [300, 512, 1_024, 1_100, 2_048, 4_096, 8_192, 16_384, 65_536];
+        const TARGET_BYTES: [usize; 8] =
+            [300, 512, 1_024, 1_100, 2_048, 4_096, 8_192, 16_384];
         const ITERATIONS: usize = 400;
         const WARMUPS: usize = 100;
 

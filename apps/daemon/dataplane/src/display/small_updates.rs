@@ -877,14 +877,13 @@ async fn small_updates_train_link() {
     }
 }
 
-/// Move the MZ model toward the training recordings: rewrite
-/// `packages/merkur-codec/src/mz/model_data.rs` from the compiled-in model and every frame
-/// the daemon sends while replaying them to a 60 Hz browser at 74 ms.
+/// Train the MZ model: rewrite `packages/merkur-codec/src/mz/model_data.rs` from every frame
+/// the daemon sends while replaying the recordings to a 60 Hz browser at 74 ms.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "writes the MZ model from the recordings SMALL_DIR names"]
 async fn mz_train_model() {
-    use crate::display::compressor::MZ_TRAINER;
-    *MZ_TRAINER.lock().expect("trainer") = Some(Default::default());
+    use crate::display::mz_peer::MZ_TRAINER;
+    *MZ_TRAINER.lock().expect("trainer") = Some(Vec::new());
     let link = Link {
         one_way_ms: 37.0,
         loss_pct: 0,
@@ -893,24 +892,18 @@ async fn mz_train_model() {
         refresh_hz: Some(60.0),
     };
     for session in sessions() {
+        if let Some(trainer) = MZ_TRAINER.lock().expect("trainer").as_mut() {
+            trainer.push(Vec::new());
+        }
         replay(&session, &link).await;
-        MZ_TRAINER
-            .lock()
-            .expect("trainer")
-            .as_mut()
-            .expect("trainer")
-            .end_recording();
     }
-    let trainer = MZ_TRAINER.lock().expect("trainer").take().expect("trainer");
-    let data = trainer.model_data();
+    let recordings = MZ_TRAINER.lock().expect("trainer").take().expect("trainer");
+    let trained = merkur_codec::mz::train::train(&recordings, 3, 2, 8192, 32_768);
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../packages/merkur-codec/src/mz/model_data.rs");
-    std::fs::write(
-        &path,
-        merkur_codec::mz::train::MzTrainer::model_source(&data),
-    )
-    .expect("write the model");
-    println!("wrote {} bytes of model data to {path:?}", data.len());
+    std::fs::write(&path, merkur_codec::mz::train::model_source(&trained))
+        .expect("write the model");
+    println!("wrote the model to {path:?}");
 }
 
 /// Damage a row of the viewer every 1.7 s and report how long each took to be named and to be
@@ -1197,7 +1190,7 @@ fn build_output(updates: usize) -> impl Iterator<Item = (f64, Vec<u8>)> {
 }
 
 /// How far a whole compressed row's length may move with its text.
-const ROW_SLACK: usize = 5;
+const ROW_SLACK: usize = 1;
 
 /// The datagrams of a typed line leave at the same instants, and as many, whether a key was a
 /// letter or a space, at any speed, on any link and at the edge of the screen. They are as long,
@@ -1377,6 +1370,201 @@ async fn a_long_typed_line_sends_what_letters_send() {
         differ.len(),
         differ.join("\n")
     );
+}
+
+/// A key is as long whether or not it is the character it replaces, or the one it is put before:
+/// typed again after an erasure, acknowledged or not, or typed where the cursor was moved back to.
+#[tokio::test(flavor = "current_thread")]
+async fn a_key_does_not_tell_whether_it_is_the_one_that_was_there() {
+    // What was typed before the correction, one key at a time; its last character is `t`.
+    const TYPED: &[u8] = b"commit the lot";
+    let wrapping = "and more of it to reach the edge ";
+    // How the shell shows the way back, and then a key: over what was erased, or before what is
+    // there, whose characters it writes again.
+    let erase = |times: usize| b"\x08 \x08".repeat(times);
+    let mut differ = Vec::new();
+    for (cols, before) in [(120, "$ git "), (48, wrapping)] {
+        for one_way_ms in [5.0, 37.0, 120.0] {
+            for gap_ms in [35.0, 90.0, 400.0] {
+                for (way, moves, insert, expected) in [
+                    ("erased 1", vec![erase(1)], false, b't'),
+                    ("erased 3 at once", vec![erase(3)], false, b'l'),
+                    ("erased 3", vec![erase(1); 3], false, b'l'),
+                    ("moved 1", vec![b"\x08".to_vec()], true, b't'),
+                    ("moved 3", vec![b"\x08".to_vec(); 3], true, b'l'),
+                    (
+                        "moved 3 at once",
+                        vec![b"\x08\x08\x08".to_vec()],
+                        true,
+                        b'l',
+                    ),
+                ] {
+                    let mut arms = Vec::new();
+                    for key in [expected, b'x', b'e', b'7'] {
+                        let mut at_ms = 1000.0;
+                        let mut output = vec![(100.0, before.as_bytes().to_vec())];
+                        let mut keys = Vec::new();
+                        let mut press = |bytes: Vec<u8>| {
+                            at_ms += gap_ms;
+                            keys.push((at_ms, vec![b'k']));
+                            output.push((at_ms + 1.0, bytes));
+                        };
+                        TYPED.iter().for_each(|&key| press(vec![key]));
+                        moves.iter().for_each(|step| press(step.clone()));
+                        let tail = &TYPED
+                            [TYPED.len() - moves.iter().map(Vec::len).sum::<usize>().min(3)..];
+                        // The key, then the same one more in every arm.
+                        for (typed, key) in [key, b'q'].into_iter().enumerate() {
+                            let mut echo = vec![key];
+                            if insert {
+                                echo.extend_from_slice(tail);
+                                let at = before.len() + TYPED.len() - tail.len() + typed + 1;
+                                let (row, col) = (at / usize::from(cols), at % usize::from(cols));
+                                echo.extend(format!("\x1b[{};{}H", row + 1, col + 1).bytes());
+                            }
+                            press(echo);
+                        }
+                        let session = Session {
+                            name: String::new(),
+                            cols,
+                            rows: 40,
+                            keys,
+                            output,
+                            watched: false,
+                        };
+                        let link = Link {
+                            one_way_ms,
+                            loss_pct: 0,
+                            seed: 11,
+                            damage_every_ms: None,
+                            refresh_hz: None,
+                        };
+                        let run = replay(&session, &link).await;
+                        assert_eq!(run.diverged_rows, 0);
+                        arms.push(run.sent);
+                    }
+                    let same = &arms[0];
+                    if arms.iter().any(|arm| arm != same) {
+                        let apart = |arm: &Vec<(f64, usize)>| {
+                            same.iter()
+                                .zip(arm)
+                                .find(|(a, b)| a != b)
+                                .map(|(a, b)| (*a, *b))
+                        };
+                        differ.push(format!(
+                            "{way}, {cols} columns, {one_way_ms} ms one way, a key every {gap_ms} ms: {:?}",
+                            arms.iter().filter_map(apart).collect::<Vec<_>>()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        differ.is_empty(),
+        "{} differ\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
+}
+
+/// Nor does an erasure tell what it erased, or what was typed next to it tell it later.
+#[tokio::test(flavor = "current_thread")]
+async fn an_erasure_does_not_tell_what_it_erased() {
+    for (cols, one_way_ms, gap_ms) in [
+        (120, 5.0, 90.0),
+        (120, 37.0, 35.0),
+        (120, 37.0, 160.0),
+        (120, 120.0, 90.0),
+        (45, 37.0, 160.0),
+    ] {
+        // The rest of the line, which each key pushes on; then what is typed after the erasure.
+        for (tail, after) in [
+            ("", "so"),
+            ("", ""),
+            ("tail of it", "so"),
+            ("tail of it", ""),
+        ] {
+            let mut first: Option<Vec<(f64, usize)>> = None;
+            for erased in "tsoailxe7".chars() {
+                let mut at_ms = 1000.0;
+                let prompt = "user@host:~$ git status and ";
+                let mut session = typed_line(b"", cols, [gap_ms; 2], 1.0);
+                session.output = vec![(100.0, format!("{prompt}{tail}\x1b[29G").into_bytes())];
+                let mut line = String::new();
+                for key in "wor".chars().chain([erased, '\x08']).chain(after.chars()) {
+                    at_ms += gap_ms;
+                    let from = line.len();
+                    if key == '\x08' {
+                        line.pop();
+                    } else {
+                        line.push(key);
+                    }
+                    let to = line.len();
+                    let at = from.min(to);
+                    let echo = format!(
+                        "\x1b[{}G{}{tail}\x1b[K\x1b[{}G",
+                        29 + at,
+                        line.get(at..).unwrap_or(""),
+                        29 + to
+                    );
+                    session.keys.push((at_ms, vec![b'k']));
+                    session.output.push((at_ms + 1.0, echo.into_bytes()));
+                }
+                let link = Link {
+                    one_way_ms,
+                    loss_pct: 0,
+                    seed: 1,
+                    damage_every_ms: None,
+                    refresh_hz: None,
+                };
+                let run = replay(&session, &link).await;
+                assert_eq!(run.diverged_rows, 0);
+                assert_eq!(
+                    *first.get_or_insert_with(|| run.sent.clone()),
+                    run.sent,
+                    "{erased:?} before {tail:?}, then {after:?}, {cols} columns, {one_way_ms} ms, {gap_ms} ms"
+                );
+            }
+        }
+    }
+}
+
+/// Nor does a key tell itself to a program that draws its own cursor and leaves the terminal's
+/// elsewhere, while the key before is acknowledged.
+#[tokio::test(flavor = "current_thread")]
+async fn a_key_beside_a_drawn_cursor_does_not_tell_itself() {
+    for one_way_ms in [5.0, 37.0] {
+        for words in ["fix the parser so that ", "why does the test "] {
+            let mut first: Option<Vec<(f64, usize)>> = None;
+            for typed in '!'..='~' {
+                let drawn = b"\x1b[?25l\x1b[2J\x1b[10;1H\xe2\x94\x82 > \x1b[7m \x1b[0m\x1b[30;1H";
+                let mut session = typed_line(b"", 120, [150.0; 2], 1.0);
+                session.output = vec![(100.0, drawn.to_vec())];
+                for (index, key) in words.chars().chain([typed, 'a', 'b']).enumerate() {
+                    let at_ms = 1000.0 + 150.0 * index as f64;
+                    session.keys.push((at_ms, vec![b'k']));
+                    let col = 5 + index;
+                    let echo = format!("\x1b[10;{col}H{key}\x1b[7m \x1b[0m\x1b[30;1H");
+                    session.output.push((at_ms + 1.0, echo.into_bytes()));
+                }
+                let link = Link {
+                    one_way_ms,
+                    loss_pct: 0,
+                    seed: 1,
+                    damage_every_ms: None,
+                    refresh_hz: None,
+                };
+                let run = replay(&session, &link).await;
+                assert_eq!(run.diverged_rows, 0);
+                assert_eq!(
+                    *first.get_or_insert_with(|| run.sent.clone()),
+                    run.sent,
+                    "{typed:?} after {words:?}, {one_way_ms} ms one way"
+                );
+            }
+        }
+    }
 }
 
 /// What the length of a typed echo's datagram says about the character: one line per printable
