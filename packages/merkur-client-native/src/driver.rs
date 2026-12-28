@@ -135,6 +135,9 @@ pub enum Command {
     Focused(bool),
     /// The user asked for the shared geometry.
     TakeGeometry,
+    /// What a browser's host measures of itself, as an encoded control frame.
+    #[cfg(merkur_sim)]
+    Observation(Vec<u8>),
 }
 
 impl Drop for Command {
@@ -875,6 +878,10 @@ fn apply_command(session: &mut Session, delivery: CommandDelivery, now_ms: u64) 
         Command::Viewport { cols, rows, cell } => session.set_viewport(*cols, *rows, *cell),
         Command::Focused(focused) => session.set_focused(*focused),
         Command::TakeGeometry => session.take_geometry(),
+        #[cfg(merkur_sim)]
+        Command::Observation(frame) => {
+            session.send_host_observation(frame);
+        }
     }
 }
 

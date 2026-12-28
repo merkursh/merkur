@@ -53,6 +53,39 @@ pub(crate) fn finish() -> Summary {
     }
 }
 
+/// Every datagram [`record`] kept: when, from, to, how long, whether it was lost.
+static KEPT: Mutex<Option<Vec<Datagram>>> = Mutex::new(None);
+
+#[derive(Clone, Debug)]
+pub struct Datagram {
+    pub at: std::time::Duration,
+    pub source: SocketAddr,
+    pub destination: SocketAddr,
+    pub len: usize,
+    pub lost: bool,
+}
+
+/// Keeps every datagram from now on, for [`recorded`].
+pub fn record() {
+    *KEPT.lock().expect("trace lock") = Some(Vec::new());
+}
+
+pub fn recorded() -> Vec<Datagram> {
+    KEPT.lock().expect("trace lock").take().unwrap_or_default()
+}
+
+pub(crate) fn left(source: SocketAddr, destination: SocketAddr, len: usize, lost: bool) {
+    if let Some(kept) = KEPT.lock().expect("trace lock").as_mut() {
+        kept.push(Datagram {
+            at: turmoil::sim_elapsed().unwrap_or_default(),
+            source,
+            destination,
+            len,
+            lost,
+        });
+    }
+}
+
 pub(crate) fn sent(source: SocketAddr, destination: SocketAddr, len: usize) {
     let at = turmoil::sim_elapsed().unwrap_or_default();
     if let Some((datagrams, hash)) = TRACE.lock().expect("trace lock").as_mut() {

@@ -4,6 +4,7 @@
 //! and every byte it wrote back, for a scenario's invariants.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use merkur_dataplane::sim::Shell;
 
@@ -68,7 +69,54 @@ fn flood_line(index: usize) -> String {
     format!("flood {index:04} the quick brown fox jumps over the lazy dog")
 }
 
-pub async fn run(mut shell: Shell, transcript: Transcript) {
+/// The terminal the daemon hosts, and what runs in it.
+#[derive(Clone)]
+pub struct Terminal {
+    pub cols: u16,
+    pub rows: u16,
+    pub program: Program,
+}
+
+#[derive(Clone)]
+pub enum Program {
+    /// The line editor.
+    Editor,
+    /// Writes each chunk at its simulated instant, and reads its input without answering it.
+    Recording(Arc<Vec<(Duration, Vec<u8>)>>),
+}
+
+pub async fn run(mut shell: Shell, transcript: Transcript, program: Program) {
+    match program {
+        Program::Editor => edit(shell, transcript).await,
+        Program::Recording(chunks) => {
+            transcript.boot();
+            for (at, bytes) in chunks.iter() {
+                let wait = at.saturating_sub(turmoil::sim_elapsed().unwrap_or_default());
+                let due = tokio::time::sleep(wait);
+                tokio::pin!(due);
+                // Input nobody reads is never confirmed, and the client sends it again for ever.
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = &mut due => break,
+                        input = shell.read() => match input {
+                            Some(input) => transcript.input(&input),
+                            None => return,
+                        },
+                    }
+                }
+                if !write(&mut shell, &transcript, bytes.clone()).await {
+                    return;
+                }
+            }
+            while let Some(input) = shell.read().await {
+                transcript.input(&input);
+            }
+        }
+    }
+}
+
+async fn edit(mut shell: Shell, transcript: Transcript) {
     transcript.boot();
     if !write(&mut shell, &transcript, PROMPT.as_bytes().to_vec()).await {
         return;

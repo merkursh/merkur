@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "8eeac70c8d83331263d131ca7431f5b0562130fb5bc2f96ade151d4531a5625a",
-        "basis": "Only when an input is stated or acknowledged, when a row or header may go again, and how far a cursor frame is padded changed; each datagram is still sealed as a new record under its own counter"
+        "sha256": "119b5de71ec68424b22cafee275be63643fd255de3b1edd4de002a554dcce954",
+        "basis": "How rows are coded and levelled, when a row, a header, an input ACK and the reliable copy of a display ACK go, and how long QUIC waits to acknowledge changed. All of it is timing or the abstract body of a record; each datagram is still sealed as a new record under its own counter, with the keys, lanes, associated data, replay set and reference rules as they were."
       }
     },
     "merkur_rebind.spthy": {
