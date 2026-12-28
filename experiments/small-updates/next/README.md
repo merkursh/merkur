@@ -93,7 +93,7 @@ An update that answers no key, is not past an opening and has nothing after it w
 
 | idea | result |
 |---|---|
-| Aim at the browser's frame | Right only if the cutoff is known. Aimed at the start of a frame, a flood on 74 ms gains 4 to 5 ms in the mean if the browser stops there or at 0.4 of the frame, and loses 5 if it takes arrivals until 0.85, as Chromium 159 with a software GPU does (`results/next/frame-deadline-chromium.txt`). bat gains 8 at 0 and loses 1 to 2 at 0.4 and 0.85. No browser interface known to us tells a worker its cutoff, so it would ship a guess. |
+| Aim at the browser's frame | Right only if the cutoff is known. Aimed at the start of a frame, a flood on 74 ms gains 4 to 5 ms in the mean if the browser stops there or at 0.4 of the frame, and loses 5 if it takes arrivals until 0.85, as Chromium 159 with a software GPU does (`results/next/frame-deadline-chromium.txt`). The same browser headless stops at 0.7: its messages take 4 to 5 ms to the compositor, not 1. bat gains 8 at 0 and loses 1 to 2 at 0.4 and 0.85. No browser interface known to us tells a worker its cutoff, so it would ship a guess. |
 | Spares for every update | Closes the gap of burst endings (p99 at 3% loss 128 to 78 ms with `aim`), for a second datagram with each lone update, a spinner's and a clock's too. |
 | A back-to-back copy of every echo | The bytes of a spare. On a 50 ms round trip it heals a single loss sooner (1% loss, slowest echo 50 ms against 67), but not one that takes both (5% loss, 101 ms against 69). |
 | Spares only after a loss, in place of copies | 20% fewer bytes under loss, but the first loss is as slow and typing's p99 gets later at a cutoff of 0.4 (64 to 69 ms). |
