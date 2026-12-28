@@ -12,6 +12,7 @@
 use super::arena::{Arena, Undo};
 use super::predict::{Io, Predictor, SET, WEIGHTS, contexts, hash};
 use super::screen::{Item, Place, RING, Ring, WRITTEN};
+use super::shade::{self, Shades};
 
 /// What a frame's header says that its rows are coded with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,7 +141,31 @@ pub(super) const WORTHS: usize = PREDICTORS * 16;
 const HEAD: usize = WORTH + WORTHS;
 const FOLD: usize = HEAD + 1;
 const SCROLL: usize = HEAD + 2;
-const _: () = assert!(HEAD + 3 <= super::arena::WORDS);
+/// How long the last streak of cells was, each in a colour of its own, and what such cells have
+/// taught.
+const STREAK: usize = HEAD + 3;
+/// Items not guessed whole, less [`GUESSED`] for each that was, up to [`STRANGE`].
+const MISSES: usize = HEAD + 4;
+const SHADES: usize = (HEAD + 5).next_multiple_of(super::arena::LINE);
+const _: () = assert!(SHADES + shade::WORDS <= super::arena::WORDS);
+
+/// A resource bound: items of a frame that are spelled decision by decision. Those after it are
+/// told cell by cell in a fixed number of steps, so that no screen costs more than so much.
+const SPELLED: u32 = 2048;
+/// So many items that nothing guessed are not text, whose words come again: of that one in
+/// [`GUESSED`] is guessed at least.
+const STRANGE: u32 = 256;
+const GUESSED: u32 = 3;
+/// A resource bound: items of a datagram that teach what is kept past it. All its rows are kept.
+const LESSONS: u32 = 512;
+/// A resource bound: cells of a streak that teach what is kept past the frame.
+const LESSON: u16 = 32;
+/// The shortest streak worth saying.
+const STREAK_LEAST: u16 = 6;
+/// The longest streak that is looked up later, as a meter's colours come again.
+const STREAK_KEPT: u16 = 64;
+/// The longest run of equal cells a streak goes through.
+const STREAK_RUN: u16 = 4;
 
 const RING_OF: Ring = Ring {
     base: RING_AT,
@@ -189,12 +214,21 @@ const SURE_LOW: usize = 248;
 const SURE_RUN: usize = 280;
 const BACK: usize = 312;
 const BACK_TO: usize = 313; // 8
-pub(super) const SETS: usize = 321;
+const STREAKS: usize = 321;
+const ALIKE: usize = 322;
+const STREAK_ALL: usize = 323;
+const STREAK_CELLS: usize = 324; // 2
+const AS_GUESSED: usize = 326;
+const SURE_GUESSED: usize = 327; // 32
+const AS_LAST: usize = 359;
+const FIXED: usize = 360;
+const FIXED_AT: usize = 361; // 8
+pub(super) const SETS: usize = 369;
 
 const COL_BITS: u32 = 9;
 const NO_SPAN: u32 = 0;
 
-fn class_of(cp: u32) -> u32 {
+pub(super) const fn class_of(cp: u32) -> u32 {
     match cp {
         0 | 32 => 0,
         48..=57 => 1,
@@ -212,6 +246,51 @@ const fn size_of_run(n: u32) -> u32 {
     if n < 4 { n } else { 34 - n.leading_zeros() }
 }
 
+/// The levels of the 6 by 6 by 6 colours of a terminal's 256.
+const LEVELS: [u32; 6] = [0, 95, 135, 175, 215, 255];
+const CUBE: u32 = 216;
+
+/// Which of a terminal's 256 a colour is, past the 16 it chooses for itself.
+fn fixed(colour: u32) -> Option<u8> {
+    let [red, green, blue] = [colour >> 16, colour >> 8 & 255, colour & 255];
+    let level = |channel| LEVELS.iter().position(|&level| level == channel);
+    let at = if let (Some(red), Some(green), Some(blue)) = (level(red), level(green), level(blue)) {
+        (red * 36 + green * 6 + blue) as u32
+    } else if red == green && green == blue && (8..=238).contains(&red) && red % 10 == 8 {
+        CUBE + red / 10
+    } else {
+        return None;
+    };
+    Some(at as u8)
+}
+
+fn fixed_colour(at: u32) -> u32 {
+    if at < CUBE {
+        let level = |at: u32| LEVELS[at as usize % 6];
+        level(at / 36) << 16 | level(at / 6) << 8 | level(at)
+    } else {
+        ((at - CUBE) * 10 + 8).min(255) * 0x01_0101
+    }
+}
+
+/// What a kept row holds in the columns asked for, one after another.
+#[derive(Default)]
+struct Held {
+    item: Option<Item>,
+    until: u16,
+}
+
+impl Held {
+    #[inline(always)]
+    fn at(&mut self, arena: &Arena, place: &mut Place, col: u16) -> Option<Item> {
+        if col >= self.until {
+            self.item = RING_OF.from(arena, place, col);
+            self.until = self.item.map_or(u16::MAX, |item| col + item.run);
+        }
+        self.item
+    }
+}
+
 /// What was told before an item in its row.
 struct Before {
     item: Option<Item>,
@@ -225,10 +304,19 @@ struct Before {
 
 pub(super) struct Model {
     pub(super) p: Predictor,
+    /// Items of the frame told so far, and those spelled.
+    followed: u32,
+    spelled: u32,
+    /// Whether the last item brought a colour that was told in full.
+    coloured: bool,
+    /// The columns of the entry its streaks take.
+    streaks: Vec<(u16, u16)>,
 }
 
 #[derive(Clone, Copy)]
 struct Told<'a> {
+    /// The best of `predicted`, which the item is not.
+    guess: Option<Item>,
     predicted: &'a [Option<Item>; PREDICTORS],
     sure: usize,
     sureness: u32,
@@ -240,6 +328,10 @@ impl Model {
     pub(super) fn new(trained: &'static super::predict::Trained) -> Self {
         let mut model = Self {
             p: Predictor::new(trained),
+            followed: 0,
+            spelled: 0,
+            coloured: false,
+            streaks: Vec::new(),
         };
         model.reset();
         model
@@ -252,6 +344,7 @@ impl Model {
             words.fill(0);
             super::predict::clear(words);
             words[HEAD] = 1;
+            shade::begin(&mut words[SHADES..]);
             for (at, pair) in trained
                 .weights
                 .as_chunks::<2>()
@@ -332,6 +425,7 @@ impl Model {
         rows: &mut Rows,
         mut each: impl FnMut(&mut I, u16),
     ) -> Result<(), Malformed> {
+        (self.followed, self.spelled) = (0, 0);
         let fold = self.p.arena.get(FOLD).wrapping_add(1);
         self.p.arena.set(FOLD, fold);
         let scrolled = shown
@@ -741,6 +835,8 @@ impl Model {
             0
         };
         let (mut pair, mut single) = (Place::default(), Place::default());
+        self.streaks.clear();
+        self.coloured = false;
         let end = entry.left + entry.cells;
         let mut col = entry.left;
         let mut before = Before {
@@ -749,6 +845,8 @@ impl Model {
             pair: 0,
             phase: 1,
         };
+        // Some of the row was told flat, up to anywhere in an item.
+        let flat = shown.typed && shown.passes(entry.row).is_some();
         // Cells of the given item already told.
         let mut cells_told = 0;
         if shown.typed
@@ -756,12 +854,13 @@ impl Model {
         {
             let mut until = end.min(limit.max(col));
             if entry.row != shown.cursor_row {
-                // Of the row above, the blanks at its end are nothing typed.
+                // Of the row above, the blanks at its end are nothing typed, unless the text went on
+                // through them to this one.
                 let given = (entry.items_end as usize)
                     .checked_sub(1)
                     .and_then(|last| rows.items.get(last));
                 let blanks = given
-                    .filter(|item| !I::READS && item.same_cells(&Item::blank(1)))
+                    .filter(|item| !I::READS && !entry.wrapped && item.same_cells(&Item::blank(1)))
                     .map_or(0, |item| item.run);
                 let blanks = io.even(COL_BITS + 1, blanks.into()) as u16;
                 until = until
@@ -848,6 +947,80 @@ impl Model {
         // An item that began before the cursor goes on: the rest of it is told as one of its own.
         let mut joins = I::READS && col > entry.left;
         while col < end {
+            if I::FOLLOWS && self.followed >= LESSONS {
+                *item_at = entry.items_end as usize;
+                break;
+            }
+            self.followed += 1;
+            let bound = self.spelled >= SPELLED;
+            let strange = self.p.arena.get(MISSES) >= STRANGE;
+            if (bound || (self.coloured || strange) && !flat)
+                && let Some(last) = before.item.or(bound.then_some(Item::blank(1)))
+                && let Some((cells, alike)) = self.streak_of(
+                    io,
+                    rows.items.get(*item_at..).unwrap_or(&[]),
+                    &last,
+                    [old, pair, single, *matched, above],
+                    (col, end),
+                    [bound, strange],
+                )
+            {
+                if cells == 0 || cells > end - col {
+                    return Err(Malformed);
+                }
+                let mut shades = Shades::new(&self.p.arena, SHADES, last);
+                let (mut over, mut under) = (Held::default(), Held::default());
+                let mut left = std::mem::take(&mut cells_told);
+                let mut item = last;
+                let taught = if I::FOLLOWS { cells.min(LESSON) } else { cells };
+                for at in col..col + taught {
+                    let given = if I::READS {
+                        Item::default()
+                    } else {
+                        *rows.items.get(*item_at).ok_or(Malformed)?
+                    };
+                    let arena = &mut self.p.arena;
+                    let over = over.at(arena, &mut above, at);
+                    let under = under.at(arena, &mut old, at);
+                    item = shades.cell(arena, io, alike, &given, over, under);
+                    if I::READS {
+                        read_on(rows, item_at, at > col || joins, item);
+                    } else {
+                        left += 1;
+                        if left == given.run {
+                            left = 0;
+                            *item_at += 1;
+                        }
+                    }
+                }
+                // The rest is there to be seen, and teaches no more than those did.
+                let mut rest = cells - taught;
+                while rest > 0 {
+                    item = *rows.items.get(*item_at).ok_or(Malformed)?;
+                    let run = (item.run - left).min(rest);
+                    rest -= run;
+                    left += run;
+                    if left == item.run {
+                        left = 0;
+                        *item_at += 1;
+                    }
+                }
+                item.run = 1;
+                joins = I::READS;
+                shades.end(&mut self.p.arena);
+                self.streaks.push((col, col + cells));
+                col += cells;
+                self.coloured = false;
+                before = Before {
+                    item: Some(item),
+                    cps: [item.cp, 1, 0, 0],
+                    pair: 0,
+                    phase: 1,
+                };
+                (pair, single) = (Place::default(), Place::default());
+                continue;
+            }
+            self.coloured = false;
             let remaining = end - col;
             let arena = &self.p.arena;
             let mut predicted = [None; PREDICTORS];
@@ -912,7 +1085,12 @@ impl Model {
                 }
             }
             let whole = item.is_some();
+            if whole {
+                let misses = self.p.arena.get(MISSES);
+                self.p.arena.set(MISSES, misses.saturating_sub(GUESSED));
+            }
             let told = Told {
+                guess: predicted.get(best).copied().flatten(),
                 predicted: &predicted,
                 sure,
                 sureness,
@@ -921,7 +1099,12 @@ impl Model {
             };
             let item = match item {
                 Some(item) => item,
-                None => self.item(io, &given, &told, &before),
+                None => {
+                    self.spelled += 1;
+                    let misses = self.p.arena.get(MISSES);
+                    self.p.arena.set(MISSES, (misses + 1).min(STRANGE));
+                    self.item(io, &given, &told, &before)
+                }
             };
             if item.run == 0 || item.run > remaining {
                 return Err(Malformed);
@@ -986,6 +1169,117 @@ impl Model {
         Ok(())
     }
 
+    /// Whether a streak of cells that each bring a colour of their own begins at `items`: how many
+    /// cells it takes, and whether all have the character and the shape of `last`.
+    fn streak_of<I: Io>(
+        &mut self,
+        io: &mut I,
+        items: &[Item],
+        last: &Item,
+        places: [Place; PREDICTORS],
+        (col, end): (u16, u16),
+        [bound, strange]: [bool; 2],
+    ) -> Option<(u16, bool)> {
+        const SHAPE: u32 = 0xff << 24;
+        if bound {
+            // All that is left, whatever it is.
+            return Some((end - col, false));
+        }
+        let like = |item: &Item, last: &Item| {
+            (item.fg ^ last.fg) & SHAPE == 0 && (item.bg ^ last.bg) & SHAPE == 0
+        };
+        let (mut cells, mut alike) = (0, true);
+        if !I::READS && strange {
+            let mut places = places;
+            let mut guessed = 0;
+            for (told, item) in (1..).zip(items) {
+                if col + cells >= end || item.run > STREAK_RUN {
+                    break;
+                }
+                guessed +=
+                    u16::from(places.iter_mut().any(|place| {
+                        RING_OF.from(&self.p.arena, place, col + cells) == Some(*item)
+                    }));
+                if u32::from(guessed) * GUESSED > told {
+                    cells = 0;
+                    break;
+                }
+                alike &= item.cp == last.cp && like(item, last) && item.style() != last.style();
+                cells += item.run;
+            }
+            // An item told in part may be longer than what is left of it.
+            cells = cells.min(end - col);
+        } else if !I::READS {
+            let mut last = *last;
+            let mut kept = 0;
+            // Nor is one begun where something already seen goes on.
+            let next = items.first().copied();
+            let [mut old, others @ ..] = places;
+            let known = others
+                .into_iter()
+                .any(|mut place| RING_OF.from(&self.p.arena, &mut place, col) == next);
+            let items = if known { &[] } else { items };
+            for item in items {
+                if col + cells >= end
+                    || !like(item, &last)
+                    || item.style() == last.style()
+                    || item.run > STREAK_RUN
+                {
+                    break;
+                }
+                // Where the row stays as it was there is less to say.
+                kept = if RING_OF.from(&self.p.arena, &mut old, col + cells) == Some(*item) {
+                    kept + item.run
+                } else {
+                    0
+                };
+                let same = item.cp == last.cp;
+                if cells == 0 {
+                    alike = same;
+                }
+                if alike && !same {
+                    break;
+                }
+                cells += item.run;
+                last = *item;
+                if kept > 2 {
+                    cells -= kept;
+                    break;
+                }
+            }
+            if cells < STREAK_LEAST {
+                cells = 0;
+            }
+        }
+        let was = self.p.arena.get(STREAK);
+        let remaining = u32::from(end - col);
+        let ink = u32::from(last.fg & WRITTEN != 0) * 2 + u32::from(last.bg & WRITTEN != 0);
+        let class = class_of(last.cp);
+        let contexts = contexts![STREAKS; [was, size_of_run(remaining), strange], [ink, class, strange], [was]];
+        let streak = self.p.bit(io, (STREAKS, STREAKS), &contexts, cells != 0);
+        if !streak {
+            self.p.arena.set(STREAK, 0);
+            return None;
+        }
+        let contexts = contexts![ALIKE; [was != 0, class], [ink, class]];
+        let alike = self.p.bit(io, (ALIKE, ALIKE), &contexts, alike);
+        let contexts = contexts![STREAK_ALL; [was, alike], [size_of_run(remaining), alike]];
+        let cells = if self.p.bit(
+            io,
+            (STREAK_ALL, STREAK_ALL),
+            &contexts,
+            u32::from(cells) == remaining,
+        ) {
+            end - col
+        } else {
+            let contexts = contexts![STREAK_CELLS; [was], [alike, ink]];
+            let cells = u32::from(cells).wrapping_sub(1) & 0xffff;
+            self.p.number(io, STREAK_CELLS, &contexts, cells) as u16 + 1
+        };
+        self.p.arena.set(STREAK, size_of_run(cells.into()).max(1));
+        Some((cells, alike))
+    }
+
     fn seen(&self, table: usize, key: u32, col: u16) -> Place {
         let at = table + (key >> 20) as usize * 4;
         if self.p.arena.get(at + 1) != key | 1 {
@@ -1039,7 +1333,7 @@ impl Model {
         }
         let row = writer.end(arena, entry.row, fold);
         arena.set(grid, row);
-        let mut pair = 0;
+        let (mut pair, mut streak) = (0, 0);
         let mut col = entry.left;
         // Each item of the entry against the row's, one of which may hold the last kept one before.
         let mut at = first;
@@ -1063,6 +1357,20 @@ impl Model {
             } else {
                 item.run
             };
+            // Colours of a picture seldom come again, and are too many to look up.
+            while self
+                .streaks
+                .get(streak)
+                .is_some_and(|streak| streak.1 <= from)
+            {
+                streak += 1;
+            }
+            if self.streaks.get(streak).is_some_and(|streak| {
+                streak.0 < from && col < streak.1 && streak.1 - streak.0 > STREAK_KEPT
+            }) {
+                pair = 0;
+                continue;
+            }
             let own = hash(hash(hash(7, item.cp), hash(item.fg, item.bg)), run.into());
             let two = hash(own, pair);
             pair = own;
@@ -1081,6 +1389,19 @@ impl Model {
         (item.fg, item.bg) = self.style(io, given, told, before);
         let style = hash(item.fg, item.bg);
         let (o1, o2, o3) = (before.cps[0], before.cps[1], before.cps[2]);
+        // The character guessed, in another style than guessed.
+        if let Some(guess) = told.guess.filter(|guess| guess.style() != item.style()) {
+            let contexts = contexts![AS_GUESSED; [guess.cp, o1, o2], [class_of(guess.cp), before.phase, style], [told.sure, guess.cp]];
+            let sets = (AS_GUESSED, SURE_GUESSED + told.sure);
+            if self.p.bit(io, sets, &contexts, given.cp == guess.cp) {
+                item.cp = guess.cp;
+                item.run = 1;
+                if told.remaining > 1 {
+                    item.run = self.run(io, given.run, item.cp, style, told, before);
+                }
+                return item;
+            }
+        }
         let block_of = |at: usize| told.predicted[at].map_or(9999, |item| item.cp >> 7);
         let low_of = |at: usize| {
             hash(
@@ -1220,14 +1541,24 @@ impl Model {
             }
         }
         let shape = |(fg, bg): (u32, u32)| fg >> 24 << 1 | bg >> 24;
-        let contexts = contexts![ATTRIBUTES; [shape(last)], [last_hash]];
-        let shape = self.p.tree(
+        let same = contexts![AS_LAST; [shape(last), class_of(o1)], [last_hash]];
+        let shape = if self.p.bit(
             io,
-            (ATTRIBUTES, ATTRIBUTES),
-            &contexts,
-            7,
-            shape(given.style()),
-        );
+            (AS_LAST, AS_LAST),
+            &same,
+            shape(given.style()) == shape(last),
+        ) {
+            shape(last)
+        } else {
+            let contexts = contexts![ATTRIBUTES; [shape(last)], [last_hash]];
+            self.p.tree(
+                io,
+                (ATTRIBUTES, ATTRIBUTES),
+                &contexts,
+                7,
+                shape(given.style()),
+            )
+        };
         let mut style = (shape >> 1 << 24, (shape & 1) << 24);
         if style.0 & WRITTEN != 0 {
             style.0 |= self.colour(io, 0, given.fg & 0xff_ffff, last.0, None, told, |item| {
@@ -1317,6 +1648,18 @@ impl Model {
                 break;
             }
         }
+        // One of the 240 every terminal has.
+        if colour == NONE {
+            let of = [last, near[ABOVE]].map(|colour| fixed(colour).map_or(255, u32::from));
+            let contexts = contexts![FIXED; [ground, of[0]], [ground, of[1] == 255, count]];
+            let at = fixed(given);
+            if self.p.bit(io, (FIXED, FIXED), &contexts, at.is_some()) {
+                let contexts = contexts![FIXED_AT; [ground], [of[0], ground]];
+                let at = at.map_or(0, u32::from);
+                let sets = (FIXED_AT, FIXED_AT);
+                colour = fixed_colour(self.p.tree(io, sets, &contexts, 8, at));
+            }
+        }
         if colour == NONE {
             let newest = self.p.arena.get(recent);
             let last = if last != NONE {
@@ -1326,6 +1669,7 @@ impl Model {
             } else {
                 0x80_8080
             };
+            self.coloured = true;
             colour = 0;
             let mut missed = 0;
             for channel in 0..3usize {
@@ -1395,6 +1739,7 @@ impl Model {
         (item.fg, item.bg) = same;
         if io.bit(TURNS, given.style() != same) {
             let nothing = Told {
+                guess: None,
                 predicted: &[None; PREDICTORS],
                 sure: 0,
                 sureness: 0,

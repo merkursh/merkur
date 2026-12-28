@@ -32,6 +32,8 @@ const SETTLED: u32 = 31;
 pub(super) trait Io {
     /// Whether values are read, not given.
     const READS: bool;
+    /// Whether nothing is told: the walk is taken for what it teaches.
+    const FOLLOWS: bool = false;
     /// A decision that is true with probability `p / 2^15`.
     fn bit(&mut self, p: u32, value: bool) -> bool;
     /// The lowest column the cursor stood in since the model's copy of a row went out: of the
@@ -47,6 +49,10 @@ pub(super) trait Io {
         }
         out
     }
+    /// Up to 14 even bits in one step.
+    fn flat(&mut self, bits: u32, value: u32) -> u32;
+    /// One of sixteen, by where each starts.
+    fn symbol(&mut self, table: &super::shade::Table, value: usize) -> usize;
 }
 
 /// `e^x` from basic operations, which every target rounds alike.
@@ -386,15 +392,15 @@ impl Predictor {
         p: u32,
         value: bool,
     ) {
-        let error = ((i32::from(value) << PROB_BITS) - p.cast_signed()) * self.step;
-        let by: [i32; N] = std::array::from_fn(|i| {
-            ((i64::from(error) * i64::from(inputs[i]) + (1 << 22)) >> 23) as i32
-        });
+        let error = (((i32::from(value) << PROB_BITS) - p.cast_signed()) * self.step) >> 8;
+        // Training's steps, of up to 480, fit as well.
+        let mut by = [0; INPUTS];
+        for i in 0..N {
+            by[i] = ((error * i32::from(inputs[i]) + (1 << 14)) >> 15) as i16;
+        }
         for set in [set, other].into_iter().take(1 + usize::from(set != other)) {
-            let mut weights = self.weights(set);
-            for (weight, by) in weights.iter_mut().zip(by) {
-                *weight = (i32::from(*weight) + by).clamp(i16::MIN.into(), i16::MAX.into()) as i16;
-            }
+            let weights = self.weights(set);
+            let weights: [i16; INPUTS] = std::array::from_fn(|i| weights[i].saturating_add(by[i]));
             for (by, pair) in weights.as_chunks::<2>().0.iter().enumerate() {
                 self.arena.set(
                     WEIGHTS + set * SET + by,

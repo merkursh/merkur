@@ -600,6 +600,20 @@ A row is told as items, each a cell or a run of equal ones:
   one before, a colour against its ground's recent ones or its channels' neighbours, a character by whether it
   stays in its predecessor's 128-character block and then its low seven bits, so any script codes from
   its first few characters without training.
+- **Cells that each bring a colour are told as a streak** (`mz/shade.rs`): how many cells it runs, then
+  each colour channel as its difference from the best of six guesses made of the cells left, above and
+  before, in one adaptive table lookup and a few plain bits (prevents a new colour costing
+  some fifty mixed decisions, which took longer than a frame on a screen of them). One is offered
+  only where the item before brought a colour told in full, or by the bounds below, and never among the
+  cells told flat because they may be an echo.
+- **What a frame costs in time is bounded.** Where items keep coming that no predictor knew
+  (`STRANGE`, which a hit pays back `GUESSED` of), or after `SPELLED` (2,048) of them in one frame, cells
+  are told as streaks whatever they hold. A datagram teaches with at most `LESSONS` (512) of its items and
+  `LESSON` (32) cells of each streak; its rows are kept whole, so later frames can point at all of them. Both
+  ends count these from what was coded, never from a clock (prevents a noisy screen taking tens of milliseconds
+  at each end).
+- **Neighbours that are alike are one item**, however the rows were written (`mz/layout.rs`; prevents the
+  sender and the browser learning different rows from the same cells).
 - **A decision's inputs** are what its contexts counted: in the session, and in what training left.
   A small set of weights, chosen by the question and by how sure the predictors are, mixes them.
   Counts move within a frame, and both ends put them back after it. Weights move only when a
@@ -659,6 +673,8 @@ A length must not tell what was typed:
   draws after that wide flush, as when it was lost, or when other output was applied between the key
   and its echo. A flush that repeats a row not yet confirmed, an echo's spare above all, counts as one
   too (prevents a repeat after a wide flush from being coded by what the session has shown).
+  Not covered either are cells outside the flat ones below: rows told flat are kept and predict later cells, so
+  the length of what follows a wrapped key, or of another row sent with an echo, can vary by a few bytes.
 - **The choice of form asks nothing of the text.** Such a frame goes raw when it writes one cell, or
   up to three of one row the cursor is not on or just below (`DRAWN_CELLS`), and as MZ whenever it
   writes more, even where raw would be shorter (prevents one character deciding the form, and the form
@@ -672,7 +688,8 @@ A length must not tell what was typed:
   since. Where that is lower, the frame says it in a field of fixed width; the daemon reads it off
   the cursors of the frames it sent (`MzSender::since`), those without rows included (prevents a key
   typed over an erased one, or before another, from showing by its length that it is the same one).
-  The blanks that end the row above are a count of fixed width.
+  The blanks that end the row above are a count of fixed width, and none where that row wrapped,
+  since the text went through them (prevents a typed space costing less than a letter).
 - **Its stream is as long as with any other key.** A stream begins from nothing, so what its last
   decisions hold can leave it a byte shorter. Zeros make it as long as the longest that differs only
   in what even bits hold, three even bits of the payload's head say how many, and the datagram coder
