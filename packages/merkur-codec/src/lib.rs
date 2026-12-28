@@ -288,8 +288,9 @@ pub fn snapshot_graphics_budget(columns: u16, rows: u16) -> Option<usize> {
 /// acknowledged datagrams, a payload says which of them its model has seen, and
 /// it no longer says how long its rows are. Version 42 tells cells that each
 /// bring a colour, or that nothing guesses, from small adaptive tables in a
-/// fixed number of steps, and bounds what a datagram teaches.
-pub const VERSION: u8 = 42;
+/// fixed number of steps, and bounds what a datagram teaches. Version 43 keeps what
+/// may have been typed apart in the rows both ends hold, so it predicts nothing else.
+pub const VERSION: u8 = 43;
 pub const PATCH_FLAG_RESET: u8 = 1 << 0;
 pub const PATCH_FLAG_PRESENTATION_COHERENT: u8 = 1 << 1;
 pub const PATCH_FLAG_PRESENTATION_END: u8 = 1 << 2;
