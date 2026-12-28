@@ -132,11 +132,11 @@ impl DisplayPolicy {
     ///   datagram is sent. It is what stops the blind first round from
     ///   duplicating every row it sends.
     ///
-    /// Each term adds twice its own jitter EWMA, and no less than the owner
-    /// loop's timer resolution, as RFC 6298 adds its clock's: on a path without
-    /// jitter the deadline would otherwise fall on the instant the ACK is due,
-    /// and the timer often won. A re-send earlier than the result is provably
-    /// wasted, because the ACK cannot have arrived yet.
+    /// Each term adds twice its own jitter EWMA. A re-send earlier than the
+    /// result is provably wasted, because the ACK cannot have arrived yet. The
+    /// only floor is the owner loop's timer resolution: a margin of it on a path
+    /// without jitter would save the re-sends the timer wins against an ACK, but
+    /// a lost row with no spare of its own would show that much later.
     #[inline]
     pub fn row_resend_interval_ms(
         confirm_ewma_ms: f64,
@@ -144,9 +144,8 @@ impl DisplayPolicy {
         path_rtt_ewma_ms: f64,
         path_jitter_ewma_ms: f64,
     ) -> f64 {
-        let margin = |jitter_ms: f64| (2.0 * jitter_ms).max(Self::OWNER_TIMER_RESOLUTION_MS);
-        let confirm = confirm_ewma_ms + margin(confirm_jitter_ewma_ms);
-        let round_trip = path_rtt_ewma_ms + margin(path_jitter_ewma_ms);
+        let confirm = confirm_ewma_ms + 2.0 * confirm_jitter_ewma_ms;
+        let round_trip = path_rtt_ewma_ms + 2.0 * path_jitter_ewma_ms;
         confirm
             .max(round_trip)
             .clamp(Self::OWNER_TIMER_RESOLUTION_MS, Self::ROW_RESEND_MAX_MS)
@@ -201,7 +200,7 @@ mod tests {
     fn a_blind_confirmation_estimate_never_resends_inside_one_round_trip() {
         assert_eq!(
             DisplayPolicy::row_resend_interval_ms(0.0, 0.0, 55.0, 0.0),
-            55.0 + DisplayPolicy::OWNER_TIMER_RESOLUTION_MS
+            55.0
         );
         assert_eq!(
             DisplayPolicy::row_resend_interval_ms(0.0, 0.0, 55.0, 4.0),
@@ -219,13 +218,13 @@ mod tests {
         );
     }
 
-    /// The least margin is the timer's own resolution; the only ceiling is the
+    /// The only floor is the timer's own resolution; the only ceiling is the
     /// bound on how long a lost datagram may go unrepaired by the deadline.
     #[test]
     fn the_interval_is_clamped_only_by_resolution_and_the_ceiling() {
         assert_eq!(
             DisplayPolicy::row_resend_interval_ms(0.2, 0.0, 0.3, 0.0),
-            0.3 + DisplayPolicy::OWNER_TIMER_RESOLUTION_MS
+            DisplayPolicy::OWNER_TIMER_RESOLUTION_MS
         );
         assert_eq!(
             DisplayPolicy::row_resend_interval_ms(900.0, 0.0, 55.0, 0.0),

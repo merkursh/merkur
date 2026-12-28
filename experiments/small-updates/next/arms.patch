@@ -98,12 +98,12 @@ index 7ef6960..1b591d7 100644
          }
          self.latest_input_seq = ack_seq;
          self.latest_input_display_revision = display_revision;
-diff --git b/apps/daemon/dataplane/src/display/aim.rs b/apps/daemon/dataplane/src/display/aim.rs
+diff --git a/apps/daemon/dataplane/src/display/aim.rs b/apps/daemon/dataplane/src/display/aim.rs
 new file mode 100644
-index 0000000..602bc56
+index 0000000..4eaaf90
 --- /dev/null
 +++ b/apps/daemon/dataplane/src/display/aim.rs
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,190 @@
 +//! Experiment: send in time for the browser's next frame, and protect a state by sending it
 +//! again in time for a later one. Test builds only; `EXP` picks the arm.
 +
@@ -155,6 +155,8 @@ index 0000000..602bc56
 +    pub(crate) hold: Option<f64>,
 +    /// The state that answers input earns no spare.
 +    pub(crate) noecho: bool,
++    /// A spare counts as a new state.
++    pub(crate) counted: bool,
 +    /// Output's spare only where it leaves this many periods before the re-send deadline.
 +    pub(crate) gain: f64,
 +    /// An echo's spare leaves within this share of the re-send interval, not half.
@@ -162,7 +164,7 @@ index 0000000..602bc56
 +    /// So does what a run starts with.
 +    pub(crate) first: bool,
 +    /// The re-send deadline is a timer step past the confirmation at least.
-+    pub(crate) notie: bool,
++    pub(crate) margin: bool,
 +    /// States a run may send at once beyond the rule's.
 +    pub(crate) open: u32,
 +    /// Rides and spares only past a run's opening.
@@ -205,8 +207,9 @@ index 0000000..602bc56
 +                "first" => (exp.first, exp.keyed) = (true, true),
 +                "within" => exp.within = Some(value),
 +                "gain" => exp.gain = value,
++                "counted" => exp.counted = true,
 +                "noecho" => exp.noecho = true,
-+                "notie" => exp.notie = true,
++                "margin" => exp.margin = true,
 +                "old" => exp.old = true,
 +                "every" => exp.every = true,
 +                "nofec" => exp.nofec = true,
@@ -292,22 +295,10 @@ index 0000000..602bc56
 +
 +thread_local! { pub(crate) static PAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 diff --git a/apps/daemon/dataplane/src/display/credit.rs b/apps/daemon/dataplane/src/display/credit.rs
-index a9c141b..d423414 100644
+index c352b39..fa20de7 100644
 --- a/apps/daemon/dataplane/src/display/credit.rs
 +++ b/apps/daemon/dataplane/src/display/credit.rs
-@@ -129,7 +129,11 @@ struct OutputRun {
- )]
- #[inline]
- pub(crate) fn opening_states(network_rtt_ms: f64, period_ms: f64) -> u32 {
-+    #[cfg(not(test))]
-     const ONE_REDRAW: f64 = 4.0;
-+    #[cfg(test)]
-+    #[expect(non_snake_case, reason = "the arm's stand-in")]
-+    let ONE_REDRAW: f64 = if super::aim::exp().old || super::aim::exp().keyed || super::aim::exp().floor > 0 { 2.0 } else { 4.0 };
-     ((network_rtt_ms / period_ms).ceil() + 1.0)
-         .clamp(ONE_REDRAW, f64::from(DISPLAY_DEMAND_MAX_WINDOW)) as u32
- }
-@@ -175,9 +179,23 @@ struct GrantLedger {
+@@ -172,9 +172,23 @@ struct GrantLedger {
      open_clipped: bool,
      /// First datagram sequence of the newest admitted state.
      state_first_seq: u32,
@@ -331,7 +322,7 @@ index a9c141b..d423414 100644
      fn new(generation: u32) -> Self {
          Self {
              generation,
-@@ -186,6 +204,10 @@ impl GrantLedger {
+@@ -183,6 +197,10 @@ impl GrantLedger {
              prompt_pending: false,
              open_clipped: false,
              state_first_seq: 0,
@@ -342,7 +333,7 @@ index a9c141b..d423414 100644
          }
      }
  
-@@ -199,7 +221,12 @@ impl GrantLedger {
+@@ -196,7 +214,12 @@ impl GrantLedger {
      /// that just arrived, at once.
      #[inline]
      fn spends(&self, due: bool) -> bool {
@@ -355,7 +346,7 @@ index a9c141b..d423414 100644
      }
  }
  
-@@ -222,12 +249,21 @@ pub(crate) struct DisplayCredit {
+@@ -219,12 +242,21 @@ pub(crate) struct DisplayCredit {
      current: DemandStamp,
      /// The newest input written to the PTY when output was last applied.
      input_seq: u32,
@@ -377,7 +368,7 @@ index a9c141b..d423414 100644
  }
  
  impl DisplayCredit {
-@@ -250,9 +286,17 @@ impl DisplayCredit {
+@@ -247,9 +279,17 @@ impl DisplayCredit {
              current: DemandStamp::default(),
              input_seq: 0,
              #[cfg(test)]
@@ -395,7 +386,7 @@ index a9c141b..d423414 100644
          }
      }
  
-@@ -295,8 +339,18 @@ impl DisplayCredit {
+@@ -292,8 +332,18 @@ impl DisplayCredit {
          if now_ms - self.run.last_output_ms >= period_ms && self.run.paced_seq.is_none() {
              self.run.started_at_ms = now_ms;
              self.run.restart();
@@ -414,7 +405,7 @@ index a9c141b..d423414 100644
          if serial_is_newer(input_seq, self.input_seq) {
              // A session starts at zero, and a resumed one restarts there while its
              // keys keep their numbers: the first is one key, not all before it.
-@@ -306,9 +360,17 @@ impl DisplayCredit {
+@@ -303,9 +353,17 @@ impl DisplayCredit {
                  i64::from(input_seq.wrapping_sub(self.input_seq))
              };
              self.run.sent = self.run.sent.min(0) - (keys - 1);
@@ -432,7 +423,7 @@ index a9c141b..d423414 100644
          self.run.owed |=
              self.run.window_is_open(now_ms, period_ms) && now_ms < self.state_due_ms(period_ms);
      }
-@@ -327,15 +389,49 @@ impl DisplayCredit {
+@@ -324,31 +382,38 @@ impl DisplayCredit {
      #[inline]
      pub(crate) fn state_due_ms(&self, period_ms: f64) -> f64 {
          #[cfg(test)]
@@ -460,59 +451,68 @@ index a9c141b..d423414 100644
          self.run.state_at_ms + period_ms
      }
  
+-    /// What leaves now may be the only datagram to carry a state that came after
+-    /// its run's opening and so had to wait for its period: a burst's last one has
+-    /// nothing behind it. Sent unprotected, it goes once more a period later unless
+-    /// it was acknowledged or replaced. So does the first state to answer input
+-    /// (`answers`), wherever in its run. The spare itself, and any other repair,
+-    /// earns none: it may carry newer rows, and a peer waiting for a grant would be
+-    /// sent a state every period.
 +    /// The run has had its opening: its states wait for their period.
-+    #[inline]
+     #[inline]
+-    pub(crate) fn owes_a_spare(&self, answers: bool) -> bool {
+-        (answers || self.run.sent > i64::from(self.run.opening)) && !self.run.spared
 +    pub(crate) fn past_opening(&self) -> bool {
 +        self.run.sent >= i64::from(self.run.opening)
-+    }
-+
+     }
+ 
+-    /// Rows whose re-send deadline passed are about to go again.
+-    #[inline]
+-    pub(crate) fn note_repair(&mut self) {
+-        self.run.spared = true;
 +    #[cfg(test)]
 +    pub(crate) fn describe(&self) -> String {
 +        format!("{:?} {:?}", self.ledger, self.run)
-+    }
-+
-+    /// When rows this peer holds back can leave with no grant yet to come, if
-+    /// they can: the period of its newest state ends and the run is free or has
-+    /// grants left to spend.
-+    #[inline]
-+    pub(crate) fn held_state_due_ms(&self, now_ms: f64, period_ms: f64) -> Option<f64> {
-+        (self.run_is_free(now_ms, period_ms) || self.ledger.banked() || self.ledger.lends())
-+            .then(|| self.state_due_ms(period_ms))
-+    }
-+
-     /// What leaves now may be the only datagram to carry a state that came after
-     /// its run's opening and so had to wait for its period: a burst's last one has
-     /// nothing behind it. Sent unprotected, it goes once more a period later unless
-@@ -345,6 +441,12 @@ impl DisplayCredit {
-     /// sent a state every period.
+     }
+ 
+     /// Every row as it is now has been sent: no state is held back.
+@@ -362,10 +427,34 @@ impl DisplayCredit {
+     /// grants left to spend.
      #[inline]
-     pub(crate) fn owes_a_spare(&self, answers: bool) -> bool {
+     pub(crate) fn held_state_due_ms(&self, now_ms: f64, period_ms: f64) -> Option<f64> {
+-        (self.run_is_free(now_ms, period_ms) || self.ledger.banked())
++        (self.run_is_free(now_ms, period_ms) || self.ledger.banked() || self.ledger.lends())
+             .then(|| self.state_due_ms(period_ms))
+     }
+ 
++    /// What leaves now may be the only datagram to carry a state that came after
++    /// its run's opening and so had to wait for its period: a burst's last one has
++    /// nothing behind it. Sent unprotected, it goes once more a period later unless
++    /// it was acknowledged or replaced. So does the first state to answer input
++    /// (`answers`), wherever in its run. The spare itself, and any other repair,
++    /// earns none: it may carry newer rows, and a peer waiting for a grant would be
++    /// sent a state every period.
++    #[inline]
++    pub(crate) fn owes_a_spare(&self, answers: bool) -> bool {
 +        #[cfg(test)]
 +        let answers = answers && !super::aim::exp().noecho;
 +        #[cfg(test)]
 +        if super::aim::exp().old || super::aim::exp().unpaced {
 +            return false;
 +        }
-         (answers || self.run.sent > i64::from(self.run.opening)) && !self.run.spared
-     }
- 
-@@ -354,15 +456,6 @@ impl DisplayCredit {
-         self.run.spared = true;
-     }
- 
--    /// When rows this peer holds back can leave with no grant yet to come, if
--    /// they can: the period of its newest state ends and the run is free or has
--    /// grants left to spend.
--    #[inline]
--    pub(crate) fn held_state_due_ms(&self, now_ms: f64, period_ms: f64) -> Option<f64> {
--        (self.run_is_free(now_ms, period_ms) || self.ledger.banked())
--            .then(|| self.state_due_ms(period_ms))
--    }
--
++        (answers || self.run.sent > i64::from(self.run.opening)) && !self.run.spared
++    }
++
++    /// Rows whose re-send deadline passed are about to go again.
++    #[inline]
++    pub(crate) fn note_repair(&mut self) {
++        self.run.spared = true;
++    }
++
      /// Datagrams starting at `first_seq` are about to carry this peer's next
      /// state; the first of a run is the one its acknowledgement is awaited on.
      #[inline]
-@@ -473,12 +566,16 @@ impl DisplayCredit {
+@@ -476,12 +565,16 @@ impl DisplayCredit {
          self.sync(generation);
          let ledger = &mut self.ledger;
          if !serial_is_newer(grant, ledger.granted)
@@ -530,7 +530,7 @@ index a9c141b..d423414 100644
          ledger.prompt_pending = ledger.spends(due) && (waited || ledger.prompt_pending);
          true
      }
-@@ -502,11 +599,11 @@ impl DisplayCredit {
+@@ -505,11 +598,11 @@ impl DisplayCredit {
              self.run.paced_seq = Some(first_seq);
          }
          let ledger = &mut self.ledger;
@@ -544,7 +544,7 @@ index a9c141b..d423414 100644
          DemandStamp {
              serial: ledger.consumed,
              limited,
-@@ -544,6 +641,10 @@ impl DisplayCredit {
+@@ -547,6 +640,10 @@ impl DisplayCredit {
      /// until then: its first datagram will be `first_seq`.
      pub(crate) fn note_state(&mut self, now_ms: f64, first_seq: u32) {
          self.run.state_at_ms = now_ms;
@@ -774,7 +774,7 @@ index f05a5fb..8b058ff 100644
          return 0;
      }
 diff --git a/apps/daemon/dataplane/src/display/policy.rs b/apps/daemon/dataplane/src/display/policy.rs
-index 5fafa04..aa6cb01 100644
+index 2e964d2..36c9396 100644
 --- a/apps/daemon/dataplane/src/display/policy.rs
 +++ b/apps/daemon/dataplane/src/display/policy.rs
 @@ -100,6 +100,17 @@ impl DisplayPolicy {
@@ -795,19 +795,25 @@ index 5fafa04..aa6cb01 100644
      /// The one known re-send interval the deterministic fixtures stamp on a
      /// sent row so a virtual clock can be advanced past it. Production derives
      /// the interval from measurements; nothing outside tests reads this.
-@@ -145,6 +156,10 @@ impl DisplayPolicy {
+@@ -144,8 +155,14 @@ impl DisplayPolicy {
+         path_rtt_ewma_ms: f64,
          path_jitter_ewma_ms: f64,
      ) -> f64 {
-         let margin = |jitter_ms: f64| (2.0 * jitter_ms).max(Self::OWNER_TIMER_RESOLUTION_MS);
+-        let confirm = confirm_ewma_ms + 2.0 * confirm_jitter_ewma_ms;
+-        let round_trip = path_rtt_ewma_ms + 2.0 * path_jitter_ewma_ms;
++        let margin = |jitter_ms: f64| 2.0 * jitter_ms;
 +        #[cfg(test)]
 +        let margin = |jitter_ms: f64| {
-+            if super::aim::exp().notie { 2.0 * jitter_ms } else { margin(jitter_ms) }
++            let least_ms = if super::aim::exp().margin { Self::OWNER_TIMER_RESOLUTION_MS } else { 0.0 };
++            margin(jitter_ms).max(least_ms)
 +        };
-         let confirm = confirm_ewma_ms + margin(confirm_jitter_ewma_ms);
-         let round_trip = path_rtt_ewma_ms + margin(path_jitter_ewma_ms);
++        let confirm = confirm_ewma_ms + margin(confirm_jitter_ewma_ms);
++        let round_trip = path_rtt_ewma_ms + margin(path_jitter_ewma_ms);
          confirm
+             .max(round_trip)
+             .clamp(Self::OWNER_TIMER_RESOLUTION_MS, Self::ROW_RESEND_MAX_MS)
 diff --git a/apps/daemon/dataplane/src/display/send.rs b/apps/daemon/dataplane/src/display/send.rs
-index ae6d093..29c6dae 100644
+index 4c34fb3..038636a 100644
 --- a/apps/daemon/dataplane/src/display/send.rs
 +++ b/apps/daemon/dataplane/src/display/send.rs
 @@ -1633,6 +1633,8 @@ fn emit_fitted_batches(
@@ -854,9 +860,19 @@ index ae6d093..29c6dae 100644
      classify_flush_rows(
          &peer.display_cache,
          current_row_hashes,
-@@ -5533,6 +5555,16 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
+@@ -5532,7 +5554,8 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
+         now_ms >= peer.display_credit.state_due_ms(period_ms),
          peer.presentation_end_owed,
      );
+-    let admission = if matches!(admission, DisplayAdmission::State | DisplayAdmission::Free)
++    let admission = if !super::aim::exp().counted
++        && matches!(admission, DisplayAdmission::State | DisplayAdmission::Free)
+         && repeats_only(peer, selected_rows, current_row_hashes, now_ms)
+     {
+         peer.display_credit.note_nothing_held();
+@@ -5541,6 +5564,16 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
+         admission
+     };
      let causal_cursor_row = causal_input_advanced.then_some(head.cursor_row).flatten();
 +    #[cfg(test)]
 +    if std::env::var_os("ADMIT").is_some() {
@@ -871,7 +887,7 @@ index ae6d093..29c6dae 100644
      match admission {
          DisplayAdmission::State | DisplayAdmission::Free | DisplayAdmission::Exempt => {}
          DisplayAdmission::Continuation { state_first_seq } => {
-@@ -7583,9 +7615,23 @@ fn record_sent_datagram_with_protection(
+@@ -7618,9 +7651,23 @@ fn record_sent_datagram_with_protection(
          peer.last_admitted_critical_header_signal = datagram.header_signal;
          // A row-bearing frame's rows carry the header again when they are
          // repaired; a header-only frame has only its own deadline.
@@ -896,7 +912,7 @@ index ae6d093..29c6dae 100644
          });
      }
      record_display_datagram_snapshot(peer, datagram, now_ms, sent_via, protection, resend);
-@@ -7631,18 +7677,32 @@ fn display_resend(
+@@ -7666,18 +7713,32 @@ fn display_resend(
      let interval_ms = peer_row_resend_interval_ms(peer, now_ms);
      let period_ms = peer.adaptive.presentation_period_ms;
      let spare_ms = if answers {
@@ -931,7 +947,7 @@ index ae6d093..29c6dae 100644
  fn record_display_datagram_snapshot(
      peer: &mut PeerDisplayState,
      datagram: &mut PreparedDisplayDatagram,
-@@ -7651,6 +7711,24 @@ fn record_display_datagram_snapshot(
+@@ -7686,6 +7747,24 @@ fn record_display_datagram_snapshot(
      protection: DisplayDatagramProtection,
      resend: RowResend,
  ) {

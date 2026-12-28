@@ -5532,6 +5532,14 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
         now_ms >= peer.display_credit.state_due_ms(period_ms),
         peer.presentation_end_owed,
     );
+    let admission = if matches!(admission, DisplayAdmission::State | DisplayAdmission::Free)
+        && repeats_only(peer, selected_rows, current_row_hashes, now_ms)
+    {
+        peer.display_credit.note_nothing_held();
+        DisplayAdmission::Repair
+    } else {
+        admission
+    };
     let causal_cursor_row = causal_input_advanced.then_some(head.cursor_row).flatten();
     match admission {
         DisplayAdmission::State | DisplayAdmission::Free | DisplayAdmission::Exempt => {}
@@ -5949,6 +5957,10 @@ fn restate_passed_cells(
             && is_one_run(cells)
     };
     if changed || passed.is_some_and(blank) {
+        // Restating forgets that the browser confirmed the row, and a row it has yet
+        // to apply gives the frame a predecessor to wait for: a space's would, and a
+        // letter's not.
+        prune_applied_presentation_rows(peer);
         peer.display_cache
             .restate_passed_cells(index, (from, to), changed, now_ms);
     }
@@ -5967,6 +5979,29 @@ fn retain_repair_due_rows(
         causal_cursor_row == Some(request.row)
             || cache.row_repair_due(usize::from(request.row), now_ms)
     });
+}
+
+/// Whether all `rows` are due again and as they were sent, with no cells the cursor
+/// went over still to send, which stand for a typed space. That is a repair, not a
+/// new state: counted as one, an echo's spare would use up the opening, and the
+/// rest of that key's redraw would wait a period behind it.
+fn repeats_only(
+    peer: &PeerDisplayState,
+    rows: &[DisplayRowRequest],
+    current_row_hashes: &[u64],
+    now_ms: f64,
+) -> bool {
+    let cache = &peer.display_cache;
+    !rows.is_empty()
+        && rows.iter().all(|request| {
+            let row = usize::from(request.row);
+            cache.sent_row_hashes.get(row) == current_row_hashes.get(row)
+                && cache.row_repair_due(row, now_ms)
+                && !cache
+                    .sent_row_owed_until_confirmed
+                    .get(row)
+                    .is_some_and(|owed| owed.waiting())
+        })
 }
 
 /// Whether one of `rows` goes again because it was not confirmed in time.

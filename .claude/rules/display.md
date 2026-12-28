@@ -29,9 +29,10 @@ health. The one-line versions:
   completions are confirmed before the read that echoes them is applied.
 - A state past its run's opening, or the first to state an input by rows or a moved cursor, sent with neither parity
   nor a copy, goes once more a period later, an input's no later than halfway to its re-send
-  deadline, unless acknowledged or replaced. A repair earns no such spare, and a flush that repeats a row takes no part in an epoch declaration.
+  deadline, unless acknowledged or replaced. A repair earns no such spare and is
+  no state of its run; a flush that repeats a row takes no part in an epoch declaration.
 - An input waits one owner timer step for its echo to state it before a header-only frame or an
-  input ACK does; a row's re-send deadline is at least one such step past the round trip.
+  input ACK does.
 - The ACK is a selective 128-bit bitmap; loss is declared after `LOSS_PACKET_THRESHOLD`
   actually applied successors, never from sequence distance.
 - A flush is bounded by the carrier's measured free datagram-buffer space, never a byte
