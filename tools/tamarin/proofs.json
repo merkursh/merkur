@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "a54accf8d218d75bd10fd608dd0f248886d3d6d6a749a68a87a1db3e76656437",
-        "basis": "A daemon that hears its browser again on the tunnel it kept goes on under the transport keys it holds, as a session that never went quiet does. No message, key, transcript or acceptance rule changes; the theories model neither time nor the rebind window."
+        "sha256": "9bae9cd3326d8857b2625131286b796b8c42dd9f358fb67f56c0c5cb2815dddd",
+        "basis": "The early send is the ordinary input run under the next counter; the rules model any number of runs at any time, and admission by sequence is unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "27742890e270cdda30fe4e8c7d2699e818b702384f2863fd111c5c49d000ca3b",
-        "basis": "A daemon that hears its browser again on the tunnel it kept goes on under the transport keys it holds, as a session that never went quiet does. No message, key, transcript or acceptance rule changes; the theories model neither time nor the rebind window."
+        "sha256": "2095ad6f7e1eb4ed4f09c132c4462b22b88e3f93d521eb55d1c0eef130313b2d",
+        "basis": "The early send is the ordinary input run under the next counter; the rules model any number of runs at any time, and admission by sequence is unchanged"
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "ffa7324b69621ed54b75a46c7dc00d5ab4ae5430b3362747b475c6d7f724a34f",
-        "basis": "A daemon that hears its browser again on the tunnel it kept goes on under the transport keys it holds, as a session that never went quiet does. No message, key, transcript or acceptance rule changes; the theories model neither time nor the rebind window."
+        "sha256": "f95db26d1bfa409cd4ee2cb99e9f2743ae4048cbd52acc15f02cd86693b32cb8",
+        "basis": "The early send is the ordinary input run under the next counter; the rules model any number of runs at any time, and admission by sequence is unchanged"
       }
     },
     "merkur_box_link.spthy": {

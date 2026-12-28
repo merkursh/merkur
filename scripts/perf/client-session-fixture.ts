@@ -167,6 +167,8 @@ export async function createClientSessionFixture() {
   }
   const signalingCounts = { records: 0, bytes: 0, interactiveReceipts: 0, bulkReceipts: 0 };
   async function transmit(value: SessionFixtureAction): Promise<void> {
+    // The host tells the session of every finished stream write; what waited for it goes next.
+    if (value.kind === 5) session.reliable_blocked(now, value.conn, value.channel, false);
     if ((value.kind === 5 && value.channel === 0) || value.kind === 6) {
       signalingCounts.records += 1;
       signalingCounts.bytes += value.payload.byteLength;

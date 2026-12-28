@@ -4731,6 +4731,10 @@ impl Session {
         if let Some(sample) = sample {
             self.quality.input_ack(sample);
         }
+        // Room for a key that was one too many for any packet so far: it goes now, not on a retry.
+        if self.outbox.carried < self.outbox.len() && self.datagram_reach() > self.outbox.carried {
+            self.flush_input(now_ms, false);
+        }
         sample
     }
 
@@ -4788,6 +4792,12 @@ impl Session {
             .count()
     }
 
+    /// How many held records the next datagram carries.
+    fn datagram_reach(&self) -> usize {
+        let geometry = self.outbox.run_geometry();
+        self.datagram_records(geometry.map_or(0, |geometry| geometry.wire_len()))
+    }
+
     /// The carrier that held the reliable stream is gone, with whatever input was under way on it.
     fn stream_retired(&mut self) {
         self.outbox.reliable_sent = 0;
@@ -4798,11 +4808,7 @@ impl Session {
     /// something, and before that what no datagram carries.
     fn stream_owes_input(&self) -> bool {
         let held = self.outbox.len();
-        self.outbox.reliable_sent < held
-            && (self.has_lost || {
-                let geometry = self.outbox.run_geometry();
-                self.datagram_records(geometry.map_or(0, |geometry| geometry.wire_len())) < held
-            })
+        self.outbox.reliable_sent < held && (self.has_lost || self.datagram_reach() < held)
     }
 
     /// The input datagram sent after the first `before` actions goes out on the other live path
@@ -4857,6 +4863,7 @@ impl Session {
             geometry,
             self.outbox.run(from, count),
         );
+        self.outbox.carried = self.outbox.carried.max(from + count);
         send(self, &frame);
         frame.as_mut_slice().zeroize();
         frame.clear();
