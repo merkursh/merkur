@@ -1,0 +1,18 @@
+Security-Review-Diff: sha256:048fd5f3581cf175f080abd710f75f1eabe55c44aa5ef22e6166be1ecc769c6a
+
+Security review of the staged diff: a held key that no packet carried leaves with the answer that makes room for it.
+
+Reviewed by the author of the change, reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review.
+
+- The records, their numbers and their order do not change. The early send is the ordinary input run
+  from the first held record, sealed under the session's keys with its next counter.
+- Exactly once is kept where it was: the daemon admits a record by its sequence, and a run it has already
+  taken applies nothing. The client still holds each key until its acknowledgement.
+- The trigger is an acknowledgement the session has opened. It sends at most one run, and only when the
+  datagram now reaches a record that nothing has carried; that run marks it carried, so a repeated or
+  stale acknowledgement sends nothing.
+- A new daemon session starts with nothing carried. Retirement clears the count with the records.
+- No input is kept longer or copied elsewhere; the run still goes through the frame that is wiped.
+
+No change to keys, tokens, signatures or the handshake. Findings: none.
