@@ -623,6 +623,14 @@ every path quiet and a closing direct carrier with no live edge path both ask it
 window keeps the peer, a `Rebind` classification arms one, and anything else parks. A session
 the browser held on its direct path therefore survives a gap exactly as a relayed one does.
 
+A silence need not mean the browser left: its process may only have stopped sending. The hold
+therefore closes the edge tunnel only when the edge itself has stopped acknowledging it
+(`EdgeTunnel::edge_answers`, QUIC's probe timeout count since the last acknowledgement), asked when
+the window is armed and on every heartbeat tick until it ends. On a tunnel it kept, the next frame
+that opens under the session's keys ends the gap (`end_silence`): the edge path is available again, a
+probe leaves at once, and the session goes on without a dial or fresh keys. A counterpart attaching
+at the edge, or a frame that does not open, ends nothing.
+
 Within the window a `session_rebind` is admitted only on an exact generation match and a valid
 chaining-secret proof (`apps/daemon/dataplane/src/session/rebind_flow.rs`). Invalid proofs leave
 the lineage unchanged; identical retransmissions reuse the held answer. Each signed authorization

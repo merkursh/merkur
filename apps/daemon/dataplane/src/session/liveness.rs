@@ -512,15 +512,46 @@ pub(crate) fn hold_for_rebind(peer: &mut PeerDisplayState, now_ms: f64) -> bool 
         deadline_ms: now_ms + SessionPolicy::carrier_gap_window_ms(),
         rebinds_used: peer.rebind.as_ref().map_or(0, |state| state.counter),
     });
-    // Closed, NOT taken: the tunnel's bridge task is awaiting exactly this,
-    // and the `EdgeLaneClosed` it publishes is what drives the redial and the
-    // rest of the lane-close accounting. Taking the Arc here would leave
-    // `handle_edge_lane_closed` with no owning peer, so it would request no
-    // dial at all.
-    if let Some(tunnel) = peer.edge_tunnel.as_ref() {
+    close_if_edge_silent(peer);
+    true
+}
+
+/// Close the edge tunnel of a peer whose browser is quiet if its edge is quiet
+/// too. One whose edge still answers is kept: the silence is on the browser's
+/// side of it, and the browser's next frame ends the gap (`end_silence`). A new
+/// one would cost that frame a dial and fresh keys.
+///
+/// Closed, NOT taken: the tunnel's bridge task is awaiting exactly this, and
+/// the `EdgeLaneClosed` it publishes is what drives the redial and the rest of
+/// the lane-close accounting. Taking the Arc here would leave
+/// `handle_edge_lane_closed` with no owning peer, so it would request no dial
+/// at all.
+fn close_if_edge_silent(peer: &PeerDisplayState) {
+    if let Some(tunnel) = peer.edge_tunnel.as_ref()
+        && !tunnel.edge_answers()
+    {
         tunnel.close();
     }
-    true
+}
+
+/// A frame the session's own keys opened came over the edge tunnel this peer
+/// kept through a silence: the browser never left, so the gap ends and the
+/// session goes on where it was. Rows sent into the silence are owed as any
+/// unconfirmed ones are.
+///
+/// Nothing less ends it. The edge's word that a browser attached is a routing
+/// fact, and a frame that does not open says nothing about who sent it.
+pub(crate) fn end_silence(peer: &mut PeerDisplayState, now_ms: f64) {
+    if peer.edge_rebind.is_none()
+        || !peer
+            .edge_tunnel
+            .as_ref()
+            .is_some_and(|tunnel| tunnel.has_reliable_counterpart())
+    {
+        return;
+    }
+    peer.edge_rebind = None;
+    peer.paths.edge.resume_after_silence(now_ms);
 }
 
 /// Converge each peer's rebind window against what the edge reports about its
@@ -557,8 +588,14 @@ fn reconcile_rebind_windows(peers: &mut PeerMap, now_ms: f64) {
                 // session id can produce this signal. Disarming here would also
                 // race the legitimate browser: its rebind request arrives on
                 // the very carrier that produced this event, and admission
-                // requires the window to still be armed. Only a proven rebind
-                // or the deadline closes it.
+                // requires the window to still be armed. Only a proven rebind, a
+                // frame under the session's keys or the deadline closes it.
+                //
+                // A tunnel kept through a silence is worth keeping only while
+                // its edge answers: the keep-alive goes on asking.
+                if peer.is_rebinding() {
+                    close_if_edge_silent(peer);
+                }
             }
             crate::edge_tunnel::CounterpartState::Detached {
                 rebind_window_remaining_ms,
@@ -1830,6 +1867,79 @@ mod tests {
             peer.edge_rebind.map(|window| window.deadline_ms),
             Some(now_ms + 5_000.0)
         );
+    }
+
+    fn captured_tunnel() -> Arc<crate::edge_tunnel::EdgeTunnel> {
+        Arc::new(crate::edge_tunnel::EdgeTunnel::new_capture(
+            tokio::sync::mpsc::unbounded_channel().0,
+        ))
+    }
+
+    /// The hold keeps a tunnel whose edge answers, and closes one whose edge
+    /// does not as soon as it begins.
+    #[test]
+    fn a_silence_costs_only_a_tunnel_whose_edge_is_silent_too() {
+        let now_ms = 90_000.0;
+        for edge_answers in [true, false] {
+            let mut peer = lineage_peer(now_ms);
+            let tunnel = captured_tunnel();
+            tunnel.set_edge_answers_for_test(edge_answers);
+            peer.edge_tunnel = Some(Arc::clone(&tunnel));
+            assert!(hold_for_rebind(&mut peer, now_ms));
+            assert!(peer.edge_rebind.is_some());
+            assert_eq!(tunnel.has_reliable_counterpart(), edge_answers);
+            assert!(peer.edge_tunnel.is_some(), "the close owns its accounting");
+        }
+    }
+
+    /// An edge that dies after the hold began is found by the next tick, and
+    /// the window waits on for the tunnel dialled in its place. Outside a
+    /// window an unanswered probe closes nothing.
+    #[test]
+    fn a_kept_tunnel_is_closed_when_its_edge_dies_later() {
+        let now_ms = 90_000.0;
+        let mut peers = PeerMap::new();
+        peers.insert(Arc::from("quiet-browser"), lineage_peer(now_ms));
+        let tunnel = captured_tunnel();
+        let peer = peers.get_mut("quiet-browser").expect("the peer");
+        peer.edge_tunnel = Some(Arc::clone(&tunnel));
+
+        tunnel.set_edge_answers_for_test(false);
+        reconcile_rebind_windows(&mut peers, now_ms);
+        assert!(tunnel.has_reliable_counterpart(), "no silence, no close");
+
+        tunnel.set_edge_answers_for_test(true);
+        let peer = peers.get_mut("quiet-browser").expect("the peer");
+        assert!(hold_for_rebind(peer, now_ms));
+        reconcile_rebind_windows(&mut peers, now_ms + 2_000.0);
+        assert!(tunnel.has_reliable_counterpart(), "its edge answers");
+
+        tunnel.set_edge_answers_for_test(false);
+        reconcile_rebind_windows(&mut peers, now_ms + 4_000.0);
+        assert!(!tunnel.has_reliable_counterpart());
+        assert!(peers["quiet-browser"].edge_rebind.is_some());
+    }
+
+    /// An opened frame on the kept tunnel ends the gap and asks at once whether
+    /// answers arrive. Without the tunnel it came over there is nothing to
+    /// resume, and the window stays.
+    #[test]
+    fn a_frame_over_the_kept_tunnel_ends_the_silence() {
+        let now_ms = 90_000.0;
+        let mut peer = lineage_peer(now_ms);
+        peer.paths.edge.oldest_unanswered_send_ms = 70_000.0;
+        assert!(hold_for_rebind(&mut peer, now_ms));
+        end_silence(&mut peer, now_ms + 5_000.0);
+        assert!(peer.edge_rebind.is_some(), "no tunnel was kept");
+
+        peer.edge_tunnel = Some(captured_tunnel());
+        end_silence(&mut peer, now_ms + 6_000.0);
+        assert!(peer.edge_rebind.is_none());
+        assert!(peer.rebind.is_some(), "the lineage is untouched");
+        let edge = peer.paths.edge;
+        assert!(edge.available && edge.heartbeat_probe_requested);
+        assert_eq!(edge.last_ack_at_ms, now_ms + 6_000.0);
+        assert_eq!(edge.oldest_unanswered_send_ms, 0.0);
     }
 
     /// A ping that echoes the last pong completes its round trip, less the time

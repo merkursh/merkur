@@ -1,5 +1,5 @@
 diff --git a/packages/merkur-client-native/src/carrier.rs b/packages/merkur-client-native/src/carrier.rs
-index f813130..afa5e25 100644
+index f813130c..afa5e252 100644
 --- a/packages/merkur-client-native/src/carrier.rs
 +++ b/packages/merkur-client-native/src/carrier.rs
 @@ -749,6 +749,12 @@ async fn read_record_credited(
@@ -16,7 +16,7 @@ index f813130..afa5e25 100644
          .quic_config_mut()
          .transport_config(std::sync::Arc::new(transport));
 diff --git a/packages/quinn-patch/src/lib.rs b/packages/quinn-patch/src/lib.rs
-index b3a768c..bf6cc85 100644
+index b3a768c6..bf6cc859 100644
 --- a/packages/quinn-patch/src/lib.rs
 +++ b/packages/quinn-patch/src/lib.rs
 @@ -138,3 +138,6 @@ const IO_LOOP_BOUND: usize = 160;
@@ -27,7 +27,7 @@ index b3a768c..bf6cc85 100644
 +#[cfg(merkur_sim)]
 +pub use proto::CENSUS;
 diff --git a/packages/quinn-proto-patch/src/config/transport.rs b/packages/quinn-proto-patch/src/config/transport.rs
-index b7fb65c..aa37b4e 100644
+index b7fb65c3..aa37b4ed 100644
 --- a/packages/quinn-proto-patch/src/config/transport.rs
 +++ b/packages/quinn-proto-patch/src/config/transport.rs
 @@ -42,6 +42,7 @@ pub struct TransportConfig {
@@ -68,7 +68,7 @@ index b7fb65c..aa37b4e 100644
              keep_alive_interval,
              crypto_buffer_size,
 diff --git a/packages/quinn-proto-patch/src/connection/packet_builder.rs b/packages/quinn-proto-patch/src/connection/packet_builder.rs
-index 3d3a80e..d9aa025 100644
+index 3d3a80ee..d9aa0251 100644
 --- a/packages/quinn-proto-patch/src/connection/packet_builder.rs
 +++ b/packages/quinn-proto-patch/src/connection/packet_builder.rs
 @@ -327,6 +327,14 @@ impl PacketBuilder {
@@ -100,7 +100,7 @@ index 3d3a80e..d9aa025 100644
              self.exact_number,
              len,
 diff --git a/packages/quinn-proto-patch/src/frame.rs b/packages/quinn-proto-patch/src/frame.rs
-index 554a3f5..50b19d6 100644
+index 554a3f57..50b19d6c 100644
 --- a/packages/quinn-proto-patch/src/frame.rs
 +++ b/packages/quinn-proto-patch/src/frame.rs
 @@ -572,6 +572,26 @@ impl Iter {
@@ -131,7 +131,7 @@ index 554a3f5..50b19d6 100644
          let ty = self.bytes.get::<FrameType>()?;
          self.last_ty = Some(ty);
 diff --git a/packages/quinn-proto-patch/src/lib.rs b/packages/quinn-proto-patch/src/lib.rs
-index 4b2d019..d498347 100644
+index 4b2d019e..d498347b 100644
 --- a/packages/quinn-proto-patch/src/lib.rs
 +++ b/packages/quinn-proto-patch/src/lib.rs
 @@ -345,3 +345,8 @@ const MAX_UDP_PAYLOAD: u16 = 65527;
@@ -144,7 +144,7 @@ index 4b2d019..d498347 100644
 +pub static CENSUS: std::sync::Mutex<std::collections::BTreeMap<[u8; 16], Vec<(u64, u32)>>> =
 +    std::sync::Mutex::new(std::collections::BTreeMap::new());
 diff --git a/packages/quinn-proto-patch/src/transport_parameters.rs b/packages/quinn-proto-patch/src/transport_parameters.rs
-index b58d388..e395bb5 100644
+index b58d3889..e395bb56 100644
 --- a/packages/quinn-proto-patch/src/transport_parameters.rs
 +++ b/packages/quinn-proto-patch/src/transport_parameters.rs
 @@ -171,9 +171,9 @@ impl TransportParameters {
@@ -161,7 +161,7 @@ index b58d388..e395bb5 100644
              grease_transport_parameter: Some(ReservedTransportParameter::random(rng)),
              write_order: Some({
 diff --git a/tools/sim/src/socket.rs b/tools/sim/src/socket.rs
-index 1bc97ae..2908f45 100644
+index 1bc97aee..2908f45b 100644
 --- a/tools/sim/src/socket.rs
 +++ b/tools/sim/src/socket.rs
 @@ -116,7 +116,7 @@ impl AsyncUdpSocket for SimSocket {
@@ -174,7 +174,7 @@ index 1bc97ae..2908f45 100644
          );
          if admitted {
 diff --git a/tools/sim/src/trace.rs b/tools/sim/src/trace.rs
-index 4029033..dd09b49 100644
+index 40290331..dd09b494 100644
 --- a/tools/sim/src/trace.rs
 +++ b/tools/sim/src/trace.rs
 @@ -53,7 +53,7 @@ pub(crate) fn finish() -> Summary {
@@ -216,7 +216,7 @@ index 4029033..dd09b49 100644
      }
  }
 diff --git a/tools/sim/tests/census.rs b/tools/sim/tests/census.rs
-index aa05699..8e65197 100644
+index e1898d03..12692a53 100644
 --- a/tools/sim/tests/census.rs
 +++ b/tools/sim/tests/census.rs
 @@ -131,14 +131,16 @@ fn census() {
@@ -283,7 +283,7 @@ index aa05699..8e65197 100644
              })
              .collect();
          println!(
-@@ -214,6 +234,7 @@ fn echo() {
+@@ -218,6 +238,7 @@ fn echo() {
          );
          let server = world.server();
          let shown = Arc::new(std::sync::Mutex::new((Vec::new(), None)));
@@ -291,10 +291,10 @@ index aa05699..8e65197 100644
          let seen = Arc::clone(&shown);
          world.client("browser", async move {
              server.edge_ready().await;
-@@ -263,6 +284,30 @@ fn echo() {
-             Ok(())
-         });
-         world.sim.run().expect("the simulation completes");
+@@ -273,6 +294,30 @@ fn echo() {
+             world.sim.run()
+         }
+         .expect("the simulation completes");
 +        if let Ok(path) = std::env::var("ECHO_TRACE") {
 +            let hosts = ["browser", "edge", "daemon"].map(|host| (world.sim.lookup(host), host));
 +            let host = |ip| {

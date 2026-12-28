@@ -1781,6 +1781,7 @@ pub struct EdgeTunnel {
 struct BlockedControls {
     upstream: watch::Sender<bool>,
     downstream: watch::Sender<Option<EdgeDownstreamDeliveryQuote>>,
+    edge_answers: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -2935,6 +2936,17 @@ impl EdgeTunnel {
         })
     }
 
+    /// Whether the edge acknowledges what this tunnel sends: no probe timeout since the last
+    /// acknowledgement (`pto_count`, RFC 9002 section 6.2.1).
+    pub(crate) fn edge_answers(&self) -> bool {
+        #[cfg(test)]
+        if let Some(controls) = &self.blocked_controls {
+            return controls.edge_answers.load(Ordering::Relaxed);
+        }
+        self.quic_delivery_state()
+            .is_some_and(|state| state.pto_count == 0)
+    }
+
     /// Whether a browser half can still pair with this tunnel: it is open and
     /// the edge's pairing reports still reach it. Waiting for a pairing on a
     /// tunnel that cannot pair would never end; its successor's link does.
@@ -3029,6 +3041,7 @@ impl EdgeTunnel {
             blocked_controls: Some(BlockedControls {
                 upstream,
                 downstream,
+                edge_answers: AtomicBool::new(true),
             }),
             counterpart_absent: Arc::new(AtomicBool::new(false)),
             edge_heard: watch::channel(true).1,
@@ -3102,6 +3115,16 @@ impl EdgeTunnel {
             .expect("a capture tunnel")
             .upstream
             .send_replace(blocked);
+    }
+
+    /// Model the edge acknowledging the capture tunnel or falling silent.
+    #[cfg(test)]
+    pub(crate) fn set_edge_answers_for_test(&self, answers: bool) {
+        self.blocked_controls
+            .as_ref()
+            .expect("a capture tunnel")
+            .edge_answers
+            .store(answers, Ordering::Relaxed);
     }
 
     /// Model the edge quoting the capture tunnel's browser leg.

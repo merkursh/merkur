@@ -290,6 +290,13 @@ impl PathHealth {
         self.consecutive_send_failures = 0;
     }
 
+    /// A frame of the session came over this path after a silence that had ended it. The path starts
+    /// over: what went unanswered went into the silence, and a probe now asks whether answers come.
+    pub fn resume_after_silence(&mut self, now_ms: f64) {
+        self.record_authenticated_activity(now_ms);
+        self.heartbeat_probe_requested = true;
+    }
+
     /// Note that an ack-eliciting frame just went out on this path.
     ///
     /// Idempotent while a send is already outstanding: the suspect point is

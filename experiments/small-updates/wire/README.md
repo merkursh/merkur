@@ -66,10 +66,24 @@ simulator, 60 seeds; Mosh ran in real time, 24 seeds, so a millisecond or two of
 - **A late answer is asked for again inside its deadline.** With a ping that is one datagram, one loss
   started a spare connection: 58 of 120 idle minutes at 3% loss, against 5 before. Asked again on the stream
   when the answer is late, it is 46 of 1,800, against 85 before.
-- **Keeping the daemon's relay link through a silence was tried and dropped.** Kept, the first key after a
-  cut in which typing went on came no sooner at 20 s (546 ms against 549) or 28 s (2,567 both), because the
-  browser's own connection had stopped sending and a new one won. It did when nobody typed during the cut
-  (`QUIET=1`): 84, 110 and 150 ms at 15, 20 and 28 s, against 2,504, 2,568 and 4,942. Medians of 24 seeds.
+- **The daemon keeps its relay link through a silence while the relay answers.** First key shown after a cut
+  of the browser's link, ms from its return, median of 24 seeds (worst), in `results/silence.jsonl`:
+
+  | Cut | Nobody typed (`QUIET=1`): closed | kept | Typing went on: closed | kept |
+  | --- | --- | --- | --- | --- |
+  | 5 s | 84 (84) | 84 (84) | 84 (84) | 84 (84) |
+  | 10 s | 2,246 (2,285) | 84 (84) | 182 (184) | 182 (184) |
+  | 15 s | 2,504 (2,814) | 84 (84) | 694 (5,187) | 434 (567) |
+  | 20 s | 2,569 (2,773) | 110 (111) | 550 (1,400) | 546 (1,267) |
+  | 28 s | 4,918 (5,184) | 150 (185) | 2,567 (2,817) | 2,567 (2,817) |
+  | 40 s | 4,142 (5,150) | 4,200 (5,100) | 1,700 (2,767) | 1,718 (2,384) |
+  | 70 s | 2,384 (4,917) | 1,967 (5,117) | 1,684 (5,284) | 1,984 (5,284) |
+
+  With typing through a cut of 20 s or more the browser's own connection has stopped sending, and a new one
+  wins either way. At 40 and 70 s single seeds go both ways by seconds and the paired mean is within its
+  noise (nobody typed: +164 ± 448 and -98 ± 616). An edge that restarts 17 s into the cut (`RELAY_DIES=17`),
+  after the daemon chose to keep its link, costs what it did: paired, +6 ± 87, -735 ± 1,198 and
+  +10 ± 404 at 20, 28 and 40 s. A session resumed this way keeps its keys; one rebuilt draws fresh ones.
 
 Whole IPv4 packets, both directions, on a path of 74 ms, at each program's own pace. Merkur is the
 real client core, edge and dataplane in the simulator (`tools/sim`), with a client that acknowledges
@@ -112,7 +126,8 @@ Delay from key to screen, ms. Paired seeds, 200 each; plus or minus is two stand
 Idle for a minute at 3% loss, a client dialled a spare carrier in 76 of 1,800 runs before and 74
 after, so the later acknowledgements do not make a healthy path look dead more often.
 
-First key shown after a cut of the browser's link, ms from its return. Merkur over 24 seeds; Mosh
+First key shown after a cut of the browser's link in which typing goes on, ms from its return, before the
+rules of "Everything together". Merkur over 24 seeds; Mosh
 at four phases of its retry clock, one run each (three seeds at 5 s).
 
 | Cut | Merkur, median (worst) | Mosh, range |
@@ -155,9 +170,8 @@ shipped by [koh](https://docs.rs/crate/koh/0.9.0).
   over screens shown, Mosh and Merkur: flood 1,013 and 676, `bat` 946 and 405, git log 526 and 295, btop 417
   and 258, typing in bash 222 and 119. Only the status clock costs more so, 126 and 162: alone on the
   path, a screen of it takes two packets down, the second for QUIC's acknowledgements, and Mosh's one.
-- **After 15 s of silence.** The daemon closes its own healthy tunnel to the edge when the browser
-  has been quiet that long, so the first key waits for a new one and a new key agreement. Past 30 s
-  the browser's QUIC connection has expired too, and only a new handshake brings it back.
+- **After a long silence.** Past 30 s the browser's QUIC connection has expired, and only a new handshake
+  brings it back; with typing through the cut the client gives it up sooner, from about 20 s.
 
 ## Running it
 
