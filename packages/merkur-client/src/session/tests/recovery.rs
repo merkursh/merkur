@@ -148,10 +148,7 @@ fn a_candidate_publishes_only_on_the_commit_acknowledgement() {
     let sent = drain(&mut harness.session);
     assert_eq!(
         received_runs(&mut incumbent, &sent),
-        vec![
-            (true, 1, vec![(build::press('z'), true)]),
-            (false, 1, vec![(build::press('z'), true)])
-        ]
+        vec![(true, 1, vec![(build::press('z'), true)])]
     );
 
     let candidate = escalate(&mut harness);

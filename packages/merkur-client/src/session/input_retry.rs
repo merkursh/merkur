@@ -10,6 +10,11 @@ pub(super) struct Retry {
     deadline: Option<u64>,
 }
 impl Retry {
+    /// The round trip the pings measured, until input has timed its own: the first key of a
+    /// session would otherwise be sent again before an answer could come.
+    pub(super) fn seed(&mut self, rtt: Option<f64>) {
+        self.srtt = self.srtt.or(rtt);
+    }
     /// How long after it is sent input is overdue.
     pub(super) fn delay(&self) -> u64 {
         (self.srtt.map_or(40.0, |rtt| rtt * 1.5).max(40.0) * 1.5f64.powi(self.attempt))

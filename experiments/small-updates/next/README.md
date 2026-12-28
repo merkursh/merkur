@@ -7,7 +7,7 @@ When should each state leave the daemon, and what should protect it, so that no 
 | word | what it does |
 |---|---|
 | (empty) | the source as it ships |
-| `hold=MS` | how long input waits for its echo to state it, instead of 1 ms |
+| `hold=MS` | how long input waits for its echo to state it, which was 1 ms in these runs |
 | `noecho` | no spare for the state that answers input |
 | `within=F` | that spare leaves within this share of the re-send deadline, instead of half; 1 leaves it a period |
 | `notie` | no least margin on the re-send deadline |
@@ -79,7 +79,7 @@ That simulator has the real QUIC, 1 ms of jitter and four seeds, and was built w
 
 **At least four states in an opening.** It is a budget for one redraw: what a program writes less than a period apart. `redraws.py` counts owner turns per redraw. Chosen on `recordings/`, where all take at most 3; checked on `heldout/` (99.79% take at most 4, the longest 7) and `training/` (99.93%, the longest 5). It belongs to the programs, not the path, so 10 ms or 120 Hz changes nothing in it. A longer redraw waits at most one period. Replaying `heldout/`, 4 against 2 takes the p99 of visidata at 120x40 on 10 ms from 36 to 23 ms; one maximum is worse (visidata at 200x60 on 30 ms, 34 to 49). The rule without a number, leave everything as produced for a period (`first`), costs 1.4 to 2.7 times the bytes on bursts.
 
-**1 ms for the echo.** The shortest wait the owner's timer keeps. 4 and 17 ms save almost nothing more (nvim 439, 417 and 408 datagrams).
+**5 ms for the echo.** The replays answer a key at once, so they say little about this number: 1, 4 and 17 ms give nvim 439, 417 and 408 datagrams. Real programs on this machine while it was idle, from a key to the first output (`harness/echo_delay.py`, two runs, and vim and nvim again on two of this repository's files): bash, nano, node and Python take 0.3 to 0.7 ms in the median, vim 0.9 to 1.3 and nvim 1.1 to 1.3. vim is past 1 ms with 14 to 97% of its keys and nvim with 86 to 97%. Two of about 900 keys took longer than 5 ms, 11 and 25. While a compiler ran beside them both editors were faster, 6 to 14% past 1 ms: the processor was awake. A longer wait comes close to the 40 ms after which a browser sends its input again on a 27 ms path.
 
 **Half the re-send deadline.** On 10 ms the deadline is 11 ms and a period is 17, so a spare a period later never left. Typing's slowest echo at 3% loss was then 2.5 to 3.2 ms later than before (40 seeds, two standard errors 1.6 to 1.8). With half it is level or sooner. 1 ms later is as good against single losses and worse against silences: on 74 ms it loses what the spare gained.
 

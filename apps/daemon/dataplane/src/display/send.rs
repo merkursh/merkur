@@ -7288,8 +7288,9 @@ fn record_repair_exposed_original(
 /// When what leaves now may go again. A state past its run's opening that left
 /// with neither parity nor a copy has one spare, a presentation period later:
 /// the instant its successor would leave, which carries the rows itself if it
-/// comes. So has what `answers` input, being the first to state it: it saved the
-/// datagram that would have said so on its own. That is an echo's rows or the
+/// comes. So, once the path has lost something, has what `answers` input, being the
+/// first to state it: before that, one for every key would cost a third of typing's
+/// bytes and heal nothing. That is an echo's rows or the
 /// cursor a key only moved, so that a watcher cannot count the two apart; a key
 /// that changed neither sends nothing new, which earns none
 /// ([`RowResend::after_ms`]). An answer's spare leaves no later than halfway to
@@ -7302,6 +7303,7 @@ fn display_resend(
     protection: DisplayDatagramProtection,
     answers: bool,
 ) -> RowResend {
+    let answers = answers && peer.has_lost;
     let interval_ms = peer_row_resend_interval_ms(peer, now_ms);
     let period_ms = peer.adaptive.presentation_period_ms;
     let spare_ms = if answers {

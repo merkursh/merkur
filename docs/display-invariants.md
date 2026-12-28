@@ -283,7 +283,7 @@ flushes in the same turn; a "now" decision runs at the bottom of that turn, neve
 through a zero-delay timer rearm. The only waits on the flush path are refusal evidence
 (snapshot backoff, zero-progress admission retry), a re-send deadline, which is always at least
 one step of the owner's timer longer than the path's measured round trip except for a state's one
-spare (below), the one step an input waits for its echo to state it, and the end of the newest
+spare (below), the wait of an input for its echo to state it, and the end of the newest
 state's presentation period. (On a path without jitter the re-send deadline used to fall on the
 millisecond the ACK was due, and typing's echoes often went twice.)
 
@@ -306,13 +306,13 @@ the terminal is idle, with the cursor and the browser's input barrier left behin
 A display frame states the newest input admitted, so it is that input's ACK. The owner turn
 flushes the display first and then sends an input ACK only to a peer whose pending one no frame
 admitted states: one with nothing to draw to, or a display held by pacing, a carrier or a repair.
-Neither that ACK nor a header-only frame states an input sooner than one step of the owner's timer
-(1 ms) after the program was given it, because most programs answer within that and the echo then
-states it: one datagram for a key, not two. The step is counted from the oldest input not yet
-stated, however many follow. The frame says how long the input was held, so round trips read as
-before; an input ACK does not, so the resend timer's sample may include the step. An input stated
+Neither that ACK nor a header-only frame states an input sooner than `ECHO_WAIT_MS` (5 ms)
+after the program was given it, because its echo then states it: one datagram for a key, not two,
+and one ACK. Shells mostly echo within 1 ms, vim and nvim within 2. The wait is counted from the oldest
+input not yet stated, however many follow. The frame says how long the input was held, so round
+trips read as they are; an input ACK does not, so the resend timer's sample may include the wait. An input stated
 before is a resend and is answered at once, as is one whose peer has no display ready, or whose
-grid or carrier is held. A key that draws nothing has its prediction barrier released up to a step
+grid or carrier is held. A key that draws nothing has its prediction barrier released that much
 later. Input that asked for a reliable answer gets its ACK on the reliable lane
 either way ([transport](transport.md)). Direct sends admit through the session the peer owns,
 synchronously: no registry lookup, lock or await stands between the owner turn and the
@@ -408,8 +408,11 @@ present, and the user's own interrupt and its echo queued behind them.)
 - An output run starts with the first output after at least one presentation period (the
   peer's reported period) of silence, once no paced state of the previous run is still
   unacknowledged. It is free until at least one period has passed and the browser has
-  acknowledged one of its datagrams: before that acknowledgement no grant can reflect the
-  run. (Pacing a sub-frame burst by grants delayed its tail by a grant cycle and exposed it
+  acknowledged a datagram its grants can follow, one sent with a grant banked or one that says
+  there is none: before that acknowledgement no grant can reflect the run. The run's first state
+  does not say that nothing is banked, nor does its repair; every later one does. (Most output is
+  one state a run and needs no grant. A spinner that asked for one with each frame drew two more
+  packets up for it, one of them reliable.) (Pacing a sub-frame burst by grants delayed its tail by a grant cycle and exposed it
   across frames; closing the window after one period at a long round trip left the run
   waiting a whole loop for its first grants.)
 - A free run's opening leaves as produced: `ceil(network RTT / presentation period) + 1`
@@ -428,8 +431,9 @@ present, and the user's own interrupt and its echo queued behind them.)
   are never held. A longer burst's last screen can leave up to one period after its output
   stopped, so it can be shown one frame later than unpaced delivery would.
 - A state sent after its run's opening, in a datagram with neither parity nor a copy, has one
-  spare, and so has the first state to state an input by rows or a moved cursor, wherever in its
-  run (its echo): what is still unacknowledged goes again one presentation period later, in the
+  spare. Once anything of the session has gone missing on the path (an ACK naming a hole or
+  parity's recovery, or input sent again), so has the first state to state an input by rows or a
+  moved cursor, wherever in its run (its echo). What is still unacknowledged goes again one presentation period later, in the
   next state if one leaves by then. A repair, the spare included, earns no spare, because it
   carries the screen as it is then: a peer waiting for a grant would otherwise be sent a state
   every period. (Pacing leaves few states, so a lost one, above all a burst's last, had no
@@ -440,7 +444,9 @@ present, and the user's own interrupt and its echo queued behind them.)
   at 3% loss typing's latest echoes came 2 to 3 ms later than with the separate datagram.) Other
   states of the opening have none: they leave as unpaced delivery sends them, and a lone lost
   update that answers no input waits its measured re-send deadline. Healing that sooner takes a
-  second datagram for every update.
+  second datagram for every update. (On a path that loses nothing, echoes' spares
+  and their acknowledgements were a third of typing's bytes down and more than that up. The first
+  lost echo waits its re-send deadline, once a session. A burst has one spare, so it always has it.)
 - Output that arrives in the free window while the next state is not yet due is owed one
   state, which leaves at the end of the period without a grant even if the window has closed
   by then. (Left to a grant, the last screen of a burst waited a loop.)

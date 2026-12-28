@@ -1315,7 +1315,7 @@ interpreting it.
 | Id | Channel | Carries |
 | --- | --- | --- |
 | `0x00` | Signaling | Plaintext, reliable: capability, delegation proof, ML-KEM authentication, signed daemon response, Noise bootstrap, path-management JSON |
-| `0x01` | PTY input | Noise-sealed `input_run`s of input records and the inline 8-byte input ACK, on the datagram lane and the reliable stream alike. The ACK is sent only for input no display frame states within one step (1 ms) of the daemon's timer |
+| `0x01` | PTY input | Noise-sealed `input_run`s of input records and the inline 8-byte input ACK, on the datagram lane, and on the reliable stream too when no datagram holds them or the path has lost something. The ACK is sent only for input no display frame states within `ECHO_WAIT_MS` (5 ms) |
 | `0x02` | Control | Reliable Noise-sealed heartbeat pings, pong twins, resize, geometry ownership, display resume/resync, session control and typed terminal title/bell/notification/clipboard events; the pong's RTT-sample copy is a datagram |
 | `0x03` | Display datagram | Low-latency sealed row deltas with FEC repair |
 | `0x04` | Display commit | Reliable sealed snapshots, jumbo rows, and repair |
@@ -1337,7 +1337,13 @@ owning copy of a keystroke. No timer stands between a keystroke and the wire. Th
 the input path is loss recovery for the last run before a pause (`merkur-client::input_retry`):
 while typing continues, each run re-sends every unacknowledged entry, so the timer fires only
 after the keys stop. It waits 1.5 × the input-ACK round trip (at least 40 ms) and backs off from
-there. The round trip is sampled by Karn's algorithm: a sample is voided once its input is sent
+there. Each run also goes on the reliable stream at once, in full from the first record that stream
+has not carried, from the session's first sign of loss: a display ACK that names a hole or a
+recovery, input that went unanswered, or a carrier that ended with input held. Before that the
+stream carries only what no datagram holds, a paste for one. (A key's own copy doubled what
+typing sends and helps only when a lone key is lost; the first such key waits the timer.) Until
+input has timed a round trip the timer uses the pings', so a session's first key is not sent
+again before its answer could come. The round trip is sampled by Karn's algorithm: a sample is voided once its input is sent
 again, and the backoff holds until an unambiguous sample lands. Idle retries and carrier-loss
 replays set the retransmit mark so an already applied duplicate requests a replacement ACK.
 

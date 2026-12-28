@@ -93,7 +93,7 @@ impl Sent {
 }
 
 /// Whether a datagram is missing between two that `ack` reports.
-fn names_a_loss(ack: &DisplayAckPayload) -> bool {
+pub(super) fn names_a_loss(ack: &DisplayAckPayload) -> bool {
     let received = ack
         .received
         .iter()

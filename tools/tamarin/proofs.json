@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "119b5de71ec68424b22cafee275be63643fd255de3b1edd4de002a554dcce954",
-        "basis": "How rows are coded and levelled, when a row, a header, an input ACK and the reliable copy of a display ACK go, and how long QUIC waits to acknowledge changed. All of it is timing or the abstract body of a record; each datagram is still sealed as a new record under its own counter, with the keys, lanes, associated data, replay set and reference rules as they were."
+        "sha256": "4bf4170089122b85b7dbe9d43f26ef361cd40ddb29ddd5ae4a9d32058469d5d3",
+        "basis": "the record layer, its counters and its forms are unchanged; only when a copy of a record's content is sent again moved"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "16f2603bb4b10eb45a1543242e5243456990846c77a896380dd05e9c90c3eead",
-        "basis": "Only when an input is stated or acknowledged, when a row or header may go again, and how far a cursor frame is padded changed; each datagram is still sealed as a new record under its own counter"
+        "sha256": "d69f85ce30c58d8a0c4bdf4d19d282b68b3283fd76e6d7ac59580a7d9d6823fa",
+        "basis": "the record layer, its counters and its forms are unchanged; only when a copy of a record's content is sent again moved"
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "0d0b5c66c4ffb253660fa8e24d765553847b0c69bfc673d11218f20d612fe004",
-        "basis": "Which display rows are coded without reading the text, when a row goes again, how rows are coded and how the length is levelled changed. Rows are part of the abstract body of a record; each datagram is still sealed as a new record under its own counter, with the keys, lanes, associated data, replay set and reference rules as they were."
+        "sha256": "b63015441aea4e194bedf80b3152e6707dbbd52168dbe3132543337c507f5669",
+        "basis": "the record layer, its counters and its forms are unchanged; only when a copy of a record's content is sent again moved"
       }
     },
     "merkur_box_link.spthy": {

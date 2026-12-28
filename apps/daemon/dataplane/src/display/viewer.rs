@@ -2845,8 +2845,8 @@ mod tests {
     }
 
     /// A keystroke that changes nothing visible releases the browser's
-    /// prediction barrier on the next flush, not after the echoed row's
-    /// re-send deadline.
+    /// prediction barrier once its echo has had its time, not after the
+    /// echoed row's re-send deadline.
     ///
     /// The advertisement of `latest_input_seq` is a header-only reason to
     /// emit, and the row the previous keystroke echoed is unconfirmed and
@@ -2881,8 +2881,8 @@ mod tests {
             .expect("a stale input_seq advertisement arms the flush timer");
         assert_eq!(
             due_ms,
-            crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS,
-            "the barrier release waits one timer step for an echo to carry it, never for the \
+            crate::display::policy::DisplayPolicy::ECHO_WAIT_MS,
+            "the barrier release waits only for an echo to carry it, never for the \
              echoed row's re-send deadline"
         );
     }
@@ -2898,6 +2898,7 @@ mod tests {
             let peer = sim_peer_id(0);
             sim.write_pty(b"x");
             viewers.settle(&mut sim, &peer, SETTLE_BUDGET_MS).await;
+            sim.set_has_lost();
             let start_ms = sim.now_ms();
             sim.note_keystroke(&peer, 1);
             if !echo.is_empty() {
@@ -2920,7 +2921,7 @@ mod tests {
         assert_eq!(instants[0], instants[1]);
         assert_eq!(
             instants[2].first(),
-            Some(&crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS)
+            Some(&crate::display::policy::DisplayPolicy::ECHO_WAIT_MS)
         );
     }
 

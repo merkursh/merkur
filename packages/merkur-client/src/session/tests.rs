@@ -591,18 +591,15 @@ fn a_session_reaches_ready_and_delivers_input_the_daemon_opens() {
     );
     assert_eq!(actions[2], Action::Status(Status::Ready));
     assert!(harness.session.is_ready());
-    // The held keystroke leaves once on each lane, numbered from the daemon's
-    // next expected sequence.
+    // The held keystroke leaves, numbered from the daemon's next expected sequence.
     assert_eq!(
         received_input(&mut daemon, &actions[3..]),
-        vec![
-            (true, 1, vec![build::press('a')]),
-            (false, 1, vec![build::press('a')])
-        ]
+        vec![(true, 1, vec![build::press('a')])]
     );
 
-    // The next record: the datagram carries the whole unacknowledged run, the
-    // reliable stream only what it has not carried yet.
+    // The path loses something. The next record: the datagram carries the whole
+    // unacknowledged run, and the reliable stream what it has not carried yet.
+    harness.session.has_lost = true;
     harness
         .session
         .send_input(NOW + 35, 2, build::press('b'), false);
@@ -611,7 +608,7 @@ fn a_session_reaches_ready_and_delivers_input_the_daemon_opens() {
         received_input(&mut daemon, &actions),
         vec![
             (true, 1, vec![build::press('a'), build::press('b')]),
-            (false, 2, vec![build::press('b')]),
+            (false, 1, vec![build::press('a'), build::press('b')]),
         ]
     );
 
@@ -657,9 +654,8 @@ fn input_goes_out_under_the_daemons_numbering_and_frames_name_it_in_the_hosts() 
         .session
         .send_input(NOW + 32, 501, build::press('b'), false);
     let runs = received_runs(&mut daemon, &drain(&mut harness.session));
-    let last = runs.last().expect("the second record's run");
-    assert_eq!(last.1, 2);
-    let datagram = runs.iter().rev().find(|run| run.0).expect("a datagram run");
+    let datagram = runs.last().expect("the second record's run");
+    assert!(runs.iter().all(|run| run.0), "nothing was lost, so no copy");
     assert_eq!(
         (datagram.1, datagram.2.clone()),
         (
@@ -1868,6 +1864,7 @@ fn carrier_retirement_bypasses_blocked_io_without_reordering_other_actions() {
 #[test]
 fn stalled_reliable_input_keeps_datagram_ack_progress_and_flushes_only_the_unsent_suffix() {
     let (mut h, mut daemon) = ready();
+    h.session.has_lost = true;
     drain(&mut h.session);
     h.session
         .set_reliable_blocked(NOW + 30, h.interactive, CHANNEL_PTY, true);
@@ -2575,14 +2572,57 @@ fn carrier_retirement_resumes_graphics_without_finite_end() {
     );
 }
 
+/// Until something is lost, input takes the reliable stream only when its datagram cannot hold
+/// it all.
+#[test]
+fn input_is_copied_to_the_stream_from_the_first_loss() {
+    let copied = |h: &mut Harness, daemon: &mut NoiseTransport| {
+        let sent = drain(&mut h.session);
+        received_input(daemon, &sent).iter().any(|run| !run.0)
+    };
+    let ack = |applied: u32, recovered: u32| {
+        let mut ack = DisplayAckPayload {
+            generation: 1,
+            largest_seq: 3,
+            received: [0; _],
+            recovered: [0; _],
+            grant: 0,
+            mz_refusals: 0,
+        };
+        ack.received[0] = applied;
+        ack.recovered[0] = recovered;
+        ack
+    };
+    for (applied, recovered, lost) in [(0b111, 0, false), (0b101, 0, true), (0b111, 0b10, true)] {
+        let (mut h, mut daemon) = ready();
+        drain(&mut h.session);
+        h.session.send_input(NOW + 31, 1, build::press('a'), false);
+        assert!(!copied(&mut h, &mut daemon));
+        h.session
+            .send_display_ack(NOW + 32, &ack(applied, recovered), false);
+        drain(&mut h.session);
+        h.session.send_input(NOW + 33, 2, build::press('b'), false);
+        assert_eq!(
+            copied(&mut h, &mut daemon),
+            lost,
+            "{applied:b} {recovered:b}"
+        );
+    }
+    let (mut h, mut daemon) = ready();
+    drain(&mut h.session);
+    h.session
+        .send_input(NOW + 31, 1, build::text(&"p".repeat(5_000)), false);
+    assert!(copied(&mut h, &mut daemon), "no datagram holds a paste");
+}
+
 #[test]
 fn idle_retry_marks_duplicates_for_ack_replacement() {
     let (mut h, mut daemon) = ready();
     drain(&mut h.session);
     h.session.send_input(NOW + 31, 1, build::press('a'), false);
     let original = drain(&mut h.session);
-    // The daemon applies the first copy; both acknowledgements are lost.
-    assert_eq!(received_input(&mut daemon, &original).len(), 2);
+    // The daemon applies it; the acknowledgement is lost.
+    assert_eq!(received_input(&mut daemon, &original).len(), 1);
     h.session.handle(
         NOW + 32,
         Event::InputDatagramSent {
@@ -2627,7 +2667,7 @@ fn idle_retry_marks_duplicates_for_ack_replacement() {
         );
         retries += 1;
     }
-    assert!(retries > 0);
+    assert_eq!(retries, 2, "input unanswered goes on the stream too");
     let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
     let ack = encode_proto_frame(MSG_TYPE_INPUT_ACK, &1u32.to_be_bytes());
     let mut packet = vec![CHANNEL_CTRL];

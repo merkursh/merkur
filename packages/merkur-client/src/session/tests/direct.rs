@@ -823,10 +823,7 @@ fn the_fastest_handshake_in_the_grace_window_wins_and_its_upgrade_adopts_the_pat
     );
     assert_eq!(
         received_input(&mut daemon, &sent),
-        vec![
-            (true, 1, vec![build::press('d')]),
-            (false, 1, vec![build::press('d')])
-        ]
+        vec![(true, 1, vec![build::press('d')])]
     );
 }
 
@@ -838,7 +835,7 @@ fn a_lost_direct_path_hands_input_back_to_the_relay_and_races_again() {
         .send_input(NOW + 170, 1, build::press('e'), false);
     assert_eq!(
         received_input(&mut daemon, &drain(&mut harness.session)).len(),
-        2
+        1
     );
 
     harness
@@ -1254,7 +1251,7 @@ fn authenticated_provider_floors_choose_the_primary_without_retiring_the_alterna
             local
         };
         assert!(sent.iter().filter(|action| matches!(action, Action::SendInputDatagram { .. } | Action::SendReliable { channel: CHANNEL_PTY, .. })).all(|action| matches!(action, Action::SendInputDatagram { conn, .. } | Action::SendReliable { conn, .. } if *conn == primary)));
-        assert_eq!(received_input(&mut daemon, &sent).len(), 2);
+        assert_eq!(received_input(&mut daemon, &sent).len(), 1);
     }
 }
 
@@ -1310,7 +1307,7 @@ fn stalled_reliable_counter_custody_survives_primary_switch_and_more_than_a_repl
         // The independently keyed input datagram and authenticated ACK still run.
         h.session.send_input(NOW + 200, 1, build::press('x'), true);
         let sent: Vec<_> = std::iter::from_fn(|| h.session.poll_available_io_action()).collect();
-        assert_eq!(received_input(&mut daemon, &sent).len(), 2);
+        assert_eq!(received_input(&mut daemon, &sent).len(), 1);
         let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
         let mut ack = vec![CHANNEL_CTRL];
         ack.extend(
