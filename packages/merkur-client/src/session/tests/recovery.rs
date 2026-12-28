@@ -769,8 +769,10 @@ fn a_candidate_the_edge_does_not_take_repins_from_the_server_and_rebinds() {
     answer_signatures(&mut harness.session, NOW + 140, &mut harness.entropy);
     drain(&mut harness.session);
 
-    // The retry pins what the edge serves now, and rebinds the same lineage.
+    // The retry pins what the edge serves now, and rebinds the same lineage. It
+    // repeats no failed dial, so it waits for no backoff.
     let retry = harness.session.next_deadline().unwrap();
+    assert_eq!(retry, NOW + 140);
     harness.session.handle_timeout(retry, &mut harness.entropy);
     let actions = drain(&mut harness.session);
     let second = candidate_dial(&actions).0;
@@ -792,6 +794,7 @@ fn an_answer_without_a_registration_keeps_the_pins() {
         .session
         .handle(NOW + 120, Event::DialFailed(first), &mut harness.entropy);
     drain(&mut harness.session);
+    let backoff = harness.session.next_deadline().unwrap();
     harness.session.handle(
         NOW + 140,
         Event::Renewed(Some(capability())),
@@ -800,6 +803,7 @@ fn an_answer_without_a_registration_keeps_the_pins() {
     answer_signatures(&mut harness.session, NOW + 140, &mut harness.entropy);
     drain(&mut harness.session);
     let retry = harness.session.next_deadline().unwrap();
+    assert_eq!(retry, backoff, "the same dial again waits its backoff");
     harness.session.handle_timeout(retry, &mut harness.entropy);
     let actions = drain(&mut harness.session);
     let second = candidate_dial(&actions).0;
