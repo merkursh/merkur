@@ -1,0 +1,13 @@
+[package]
+name = "probe"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+wtransport = { version = "0.7", features = ["quinn", "self-signed"] }
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+[patch.crates-io]
+wtransport = { path = "../../../../packages/wtransport-patch" }
+quinn-proto = { path = "../../../../packages/quinn-proto-patch" }
+quinn = { path = "../../../../packages/quinn-patch" }

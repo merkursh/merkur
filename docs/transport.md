@@ -741,6 +741,15 @@ attachment's 51 segments hold at most 64 MiB unread at the edge.
 The datagrams one QUIC packet carried are read as one batch and, when there are several,
 admitted to the destination under one egress hold, so they leave the edge in one packet too.
 
+A QUIC acknowledgement rides in the next packet the other way, and waits for one: up to 100 ms
+toward a browser, from the edge and from the daemon's direct listener (`BROWSER_ACK_DELAY`), and
+5 ms or one packet between the daemon and the edge, which ask it of each other by ACK_FREQUENCY.
+Toward a browser it leaves at once for a gap, or for two full packets' worth of bytes
+(`ACK_AT_ONCE_BYTES`); counting packets instead would answer every pair of keystrokes with a
+packet of its own. The browser adds the delay
+to its probe timeout, so the loss of a stream packet nothing follows costs it 75 ms more than at
+QUIC's default of 25 ms. Input and display ACKs have their own resends.
+
 Credit is hop by hop: the relay reads a source batch only once its destination write returns, so
 a daemon cannot put a whole image transfer ahead of every session's input and echoes. Finite
 streams have lower priority than durable lanes, and interactive packets never wait on the image

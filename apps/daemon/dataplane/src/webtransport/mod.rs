@@ -271,6 +271,10 @@ impl Drop for CloseConnectionOnDrop {
     }
 }
 
+/// How long an acknowledgement owed to a browser on the direct path waits for a packet to ride
+/// in. Mirrored in the edge's `relay.rs`, which says why.
+const BROWSER_ACK_DELAY: Duration = Duration::from_millis(100);
+
 /// Latency-tuned QUIC transport parameters shared by the daemon's QUIC
 /// endpoints (direct WT server and the daemon->edge tunnel client).
 ///
@@ -284,7 +288,7 @@ impl Drop for CloseConnectionOnDrop {
 /// - ACK-frequency extension with a 5ms max ack delay (default: extension
 ///   off, 25ms delayed ACKs): quinn<->quinn hops (daemon<->edge) ack
 ///   promptly, tightening RTT estimates and loss detection for the reliable
-///   display lane. A non-quinn peer (browser) simply doesn't negotiate it.
+///   display lane. A browser doesn't negotiate it and gets `BROWSER_ACK_DELAY`.
 /// - keep-alive/idle mirror the values previously set per-site.
 pub(crate) fn tuned_quic_transport_config() -> wtransport::config::QuicTransportConfig {
     let mut config = wtransport::config::QuicTransportConfig::default();
@@ -299,6 +303,7 @@ pub(crate) fn tuned_quic_transport_config() -> wtransport::config::QuicTransport
         ));
     let mut ack_frequency = wtransport::quinn::AckFrequencyConfig::default();
     ack_frequency.max_ack_delay(Some(Duration::from_millis(5)));
+    config.max_ack_delay(BROWSER_ACK_DELAY);
     config.ack_frequency_config(Some(ack_frequency));
     config
 }

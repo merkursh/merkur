@@ -14,7 +14,7 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::server::{Account, Control, cert_hashes_base64, edge_url};
-use crate::shell::Transcript;
+use crate::shell::{Terminal, Transcript};
 
 /// The server renews a daemon's control lease, and with it the edge ticket and
 /// the registered edges, this often.
@@ -59,16 +59,15 @@ pub async fn serve(
     control: Arc<tokio::sync::Mutex<mpsc::Receiver<Control>>>,
     log: EventLog,
     transcript: Transcript,
-    cols: u16,
-    rows: u16,
+    terminal: Terminal,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (dataplane, owner) = merkur_dataplane::sim::start(cols, rows);
+    let (dataplane, owner) = merkur_dataplane::sim::start(terminal.cols, terminal.rows);
     let Dataplane {
         commands,
         events,
         shell,
     } = dataplane;
-    tokio::spawn(crate::shell::run(shell, transcript));
+    tokio::spawn(crate::shell::run(shell, transcript, terminal.program));
     tokio::spawn(async move {
         let mut control = control.lock().await;
         bun(&commands, events, &account, &edge, &mut control, log).await;
@@ -159,5 +158,7 @@ async fn lease(
             REVOCATION_GENERATION.to_be_bytes().to_vec(),
         )
         .await
-        && commands.send(command::UPDATE_EDGE_ADMISSION, admission).await
+        && commands
+            .send(command::UPDATE_EDGE_ADMISSION, admission)
+            .await
 }

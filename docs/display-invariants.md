@@ -368,6 +368,11 @@ reclaimed only before original/probe sends while the exact reservation tip is st
 owned. Retained history is bounded; eviction and age pruning use actual admission time,
 not numeric map order across wrap.
 
+Every ACK is a datagram. A copy goes on the reliable lane at once for a new generation, a sequence
+rebuilt from parity and a durable grant, which nothing would restate, and every 400 ms while the
+bitmap has a hole. With no hole a lost ACK datagram costs what it always did: the next one
+restates it, or the row's own resend draws another.
+
 ## A settled screen is checked once
 
 The daemon checks that the browser's grid is the one it sent with a single 64-bit XXH3 over the row

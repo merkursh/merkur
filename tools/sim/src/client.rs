@@ -12,7 +12,8 @@ use merkur_client::uuid_v4;
 use merkur_client::viewer::{self, Viewer};
 use merkur_client_native::driver::{self, Command, OsEntropy, Output};
 use merkur_client_native::grid::NativeGrid;
-use merkur_wire::input_record::{build, keys};
+use merkur_wire::input_record::{build, keys, mods};
+use merkur_wire::protocol::{MSG_TYPE_TRANSPORT_HINT, encode_proto_frame};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -30,6 +31,10 @@ const CELL_HEIGHT: f64 = 20.0;
 pub enum Key {
     Char(char),
     Enter,
+    /// A functional key, by its number in `merkur_wire::input_record::keys`.
+    Functional(u32),
+    /// A letter with Control held.
+    Control(char),
 }
 
 /// What the client presents, and what its session last said about itself.
@@ -67,6 +72,18 @@ impl Client {
         relay_only: bool,
         browser_node_id: String,
     ) -> Self {
+        Self::connect_sized(server, account, relay_only, browser_node_id, (COLS, ROWS))
+    }
+
+    /// As [`Client::connect_as`], in a window of `size` columns and rows.
+    pub fn connect_sized(
+        server: Arc<Server>,
+        account: &Account,
+        relay_only: bool,
+        browser_node_id: String,
+        size: (u16, u16),
+    ) -> Self {
+        let (cols, rows) = size;
         let session = Session::new(
             Config {
                 browser_node_id: browser_node_id.clone(),
@@ -78,8 +95,8 @@ impl Client {
         let (commands, session_commands) = driver::Commands::channel();
         let _ = commands.send(Command::Focused(true));
         let _ = commands.send(Command::Viewport {
-            cols: COLS,
-            rows: ROWS,
+            cols,
+            rows,
             cell: Some((CELL_WIDTH, CELL_HEIGHT)),
         });
         let (outputs, output) = driver::Outputs::channel();
@@ -99,7 +116,8 @@ impl Client {
         let (keys, key_input) = mpsc::unbounded_channel();
         let (presented_tx, presented) = watch::channel(Presented::default());
         // The viewer is not `Send`; turmoil runs every host on a `LocalSet`.
-        let task = tokio::task::spawn_local(present(commands, output, key_input, presented_tx));
+        let task =
+            tokio::task::spawn_local(present(size, commands, output, key_input, presented_tx));
         Self {
             browser_node_id,
             keys,
@@ -149,6 +167,7 @@ pub fn shows(presented: &Presented, text: &str) -> bool {
 }
 
 async fn present(
+    (cols, rows): (u16, u16),
     commands: driver::Commands,
     mut output: mpsc::UnboundedReceiver<driver::Delivery>,
     mut key_input: mpsc::UnboundedReceiver<Key>,
@@ -157,7 +176,7 @@ async fn present(
     let epoch = Instant::now();
     let now_ns = || epoch.elapsed().as_nanos() as u64;
     let now_ms = || ms(now_ns());
-    let mut viewer = Viewer::new(NativeGrid::new(COLS, ROWS));
+    let mut viewer = Viewer::new(NativeGrid::new(cols, rows));
     viewer.set_cell_size(now_ms(), CELL_WIDTH, CELL_HEIGHT);
     let mut frame_owed = false;
     let mut commands = Some(commands);
@@ -171,6 +190,12 @@ async fn present(
                 Some(key) => {
                     let record = match key {
                         Key::Char(key) => build::press(key),
+                        Key::Functional(key) => build::functional(key, 0, 0),
+                        Key::Control(letter) => build::key(build::Key {
+                            key: u32::from(letter),
+                            mods: mods::CTRL,
+                            ..Default::default()
+                        }),
                         Key::Enter => build::functional(keys::ENTER, 0, 0),
                     };
                     local_seq += 1;
@@ -188,6 +213,11 @@ async fn present(
                 let (event, _lease) = delivery.into_parts();
                 match event {
                     Output::Status(status) => {
+                        if matches!(status, Status::Ready)
+                            && let Some(commands) = &commands
+                        {
+                            let _ = commands.send(Command::Observation(transport_hint()));
+                        }
                         let closed = matches!(status, Status::Closed(_));
                         state.statuses.push(format!("{status:?}"));
                         if closed {
@@ -266,6 +296,16 @@ async fn present(
     }
     state.closed = true;
     presented.send_replace(state);
+}
+
+/// What a browser says of its own host: the tuner's balanced profile, 12 KiB chunks, 4 MiB
+/// snapshots, the default receive queue, and the period it presents at.
+fn transport_hint() -> Vec<u8> {
+    let mut body = [0; 11];
+    body[1..3].copy_from_slice(&(12u16 * 1024).to_be_bytes());
+    body[3..7].copy_from_slice(&(4u32 * 1024 * 1024).to_be_bytes());
+    body[9..].copy_from_slice(&((PRESENT_PERIOD_NS / 1_000) as u16).to_be_bytes());
+    encode_proto_frame(MSG_TYPE_TRANSPORT_HINT, &body)
 }
 
 fn ms(ns: u64) -> f64 {

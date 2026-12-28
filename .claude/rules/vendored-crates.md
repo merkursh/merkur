@@ -56,6 +56,9 @@ transport patches are deliberately not workspace members; read it before moving 
   every loss consumer report `lost_packets - spurious_lost_packets`, and its stream data is
   acknowledged, so a queued retransmission is dropped (`SendBuffer::ack` returns the bytes
   it newly acknowledges; an original and its retransmission can both arrive).
+  To a peer that names no count by ACK_FREQUENCY (every browser), an ACK leaves at once by bytes
+  (`ACK_AT_ONCE_BYTES`), so keystroke-sized packets wait for `TransportConfig::max_ack_delay` or a
+  packet to ride in. That delay is advertised, and both browser-facing endpoints raise it.
   A receive stream can carry its own window (`RecvStream::set_receive_window`, and
   `Connection::set_stream_receive_window` in `quinn-patch`): the edge sizes each flow segment's
   stream to what its destination drains; a window set below what was granted adds nothing

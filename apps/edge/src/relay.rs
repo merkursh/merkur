@@ -108,11 +108,22 @@ const MAX_PEER_UNI_STREAMS: usize = MAX_RELIABLE_LANES_PER_PEER
 /// proof. Lanes are unidirectional, so no peer has a use for a fourth.
 const MAX_PEER_BIDI_STREAMS: u32 = 3;
 
+/// How long an acknowledgement owed to a browser waits for a packet to ride in. Mirrored in the
+/// daemon's `webtransport/mod.rs`.
+///
+/// A wire fact: the transport parameter that says so. A keystroke's answer comes back within the
+/// path's round trip to the daemon and carries the acknowledgement, so one sent sooner is a packet
+/// of its own, 60 bytes to acknowledge a keystroke of 25. A gap, or two full packets, are still
+/// acknowledged at once. The browser adds the delay to its probe timeout: what a lost packet with
+/// nothing sent after it costs a stream is 75 ms more than at QUIC's 25 ms. Input has its own
+/// resend and does not wait for that.
+const BROWSER_ACK_DELAY: Duration = Duration::from_millis(100);
+
 /// Latency-tuned QUIC transport parameters (mirrors
 /// `tuned_quic_transport_config` in the daemon dataplane): a 100ms
 /// `initial_rtt` instead of quinn's 333ms default, and the ACK-frequency
 /// extension with a 5ms max ack delay so the quinn<->quinn daemon tunnel acks
-/// promptly. Browsers don't negotiate the extension and are unaffected by it.
+/// promptly. Browsers don't negotiate the extension; they get `BROWSER_ACK_DELAY`.
 /// Congestion control stays on quinn's default (Cubic): quinn's experimental
 /// BBR under-paced tiny app-limited terminal flows (typing lag) when tried.
 fn tuned_quic_transport_config() -> wtransport::config::QuicTransportConfig {
@@ -136,6 +147,7 @@ fn tuned_quic_transport_config() -> wtransport::config::QuicTransportConfig {
         ));
     let mut ack_frequency = wtransport::quinn::AckFrequencyConfig::default();
     ack_frequency.max_ack_delay(Some(Duration::from_millis(5)));
+    config.max_ack_delay(BROWSER_ACK_DELAY);
     config.ack_frequency_config(Some(ack_frequency));
     config
 }

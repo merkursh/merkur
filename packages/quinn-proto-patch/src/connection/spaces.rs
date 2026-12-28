@@ -649,6 +649,12 @@ impl SendableFrames {
     }
 }
 
+/// How many bytes of ack-eliciting packets are acknowledged at once: two full-size packets, the
+/// rule TCP has (RFC 5681, section 4.2). A sender that fills packets is clocked as often as by
+/// counting them. One that sends a keystroke or a terminal row in each has no window to open, and
+/// each acknowledgement would cost more than what it acknowledges.
+const ACK_AT_ONCE_BYTES: usize = 2 * crate::INITIAL_MTU as usize;
+
 #[derive(Debug)]
 pub(super) struct PendingAcks {
     /// Whether we should send an ACK immediately, even if that means sending an ACK-only packet
@@ -658,10 +664,16 @@ pub(super) struct PendingAcks {
     immediate_ack_required: bool,
     /// The number of ack-eliciting packets received since the last ACK frame was sent
     ///
-    /// Once the count _exceeds_ `ack_eliciting_threshold`, an immediate ACK is required
+    /// Once the count _exceeds_ `ack_eliciting_threshold` and the packets come to
+    /// `ack_at_once_bytes`, an immediate ACK is required
     ack_eliciting_since_last_ack_sent: u64,
     non_ack_eliciting_since_last_ack_sent: u64,
     ack_eliciting_threshold: u64,
+    /// The payload of the packets counted by `ack_eliciting_since_last_ack_sent`
+    unacked_bytes: usize,
+    /// How much of it an immediate ACK also takes: `ACK_AT_ONCE_BYTES`, until the peer names a
+    /// count of its own by ACK_FREQUENCY
+    ack_at_once_bytes: usize,
     /// The reordering threshold, controlling how we respond to out-of-order ack-eliciting packets
     ///
     /// Different values enable different behavior:
@@ -692,6 +704,8 @@ impl PendingAcks {
             ack_eliciting_since_last_ack_sent: 0,
             non_ack_eliciting_since_last_ack_sent: 0,
             ack_eliciting_threshold: 1,
+            unacked_bytes: 0,
+            ack_at_once_bytes: ACK_AT_ONCE_BYTES,
             reordering_threshold: 1,
             earliest_ack_eliciting_since_last_ack_sent: None,
             ranges: ArrayRangeSet::default(),
@@ -703,6 +717,7 @@ impl PendingAcks {
 
     pub(super) fn set_ack_frequency_params(&mut self, frame: &frame::AckFrequency) {
         self.ack_eliciting_threshold = frame.ack_eliciting_threshold.into_inner();
+        self.ack_at_once_bytes = 0;
         self.reordering_threshold = frame.reordering_threshold.into_inner();
     }
 
@@ -744,6 +759,7 @@ impl PendingAcks {
         packet_number: u64,
         ack_eliciting: bool,
         dedup: &Dedup,
+        size: usize,
     ) -> bool {
         if !ack_eliciting {
             self.non_ack_eliciting_since_last_ack_sent += 1;
@@ -760,8 +776,10 @@ impl PendingAcks {
 
         // Handle ack_eliciting_threshold
         self.ack_eliciting_since_last_ack_sent += 1;
-        self.immediate_ack_required |=
-            self.ack_eliciting_since_last_ack_sent > self.ack_eliciting_threshold;
+        self.unacked_bytes += size;
+        self.immediate_ack_required |= self.ack_eliciting_since_last_ack_sent
+            > self.ack_eliciting_threshold
+            && self.unacked_bytes >= self.ack_at_once_bytes;
 
         // Handle out-of-order packets
         self.immediate_ack_required |=
@@ -828,6 +846,7 @@ impl PendingAcks {
         // occasional redundant retransmits.
         self.immediate_ack_required = false;
         self.ack_eliciting_since_last_ack_sent = 0;
+        self.unacked_bytes = 0;
         self.non_ack_eliciting_since_last_ack_sent = 0;
         self.earliest_ack_eliciting_since_last_ack_sent = None;
         self.largest_acked = self.largest_ack_eliciting_packet;
@@ -1097,7 +1116,7 @@ mod test {
         let mut acks = PendingAcks::new();
         let mut dedup = Dedup::new();
         dedup.insert(0);
-        acks.packet_received(Instant::now(), 0, true, &dedup);
+        acks.packet_received(Instant::now(), 0, true, &dedup, 1200);
         assert!(!acks.immediate_ack_required);
     }
 
@@ -1110,7 +1129,7 @@ mod test {
         dedup.insert(0);
         let now = Instant::now();
         acks.insert_one(0, now);
-        acks.packet_received(now, 0, true, &dedup);
+        acks.packet_received(now, 0, true, &dedup, 1200);
 
         // Sanity check
         assert!(!acks.ranges.is_empty());
@@ -1119,6 +1138,27 @@ mod test {
         // Can send ACK after max_ack_delay exceeded
         acks.set_immediate_ack_required();
         assert!(acks.can_send());
+    }
+
+    #[test]
+    fn pending_acks_count_only_full_packets() {
+        let mut dedup = Dedup::new();
+        (0..64).for_each(|number| drop(dedup.insert(number)));
+        let now = Instant::now();
+        let after = |sizes: &[usize]| {
+            let mut acks = PendingAcks::new();
+            for (number, &size) in sizes.iter().enumerate() {
+                acks.packet_received(now, number as u64, true, &dedup, size);
+            }
+            acks.immediate_ack_required
+        };
+        assert!(!after(&[1200]));
+        assert!(after(&[1200, 1200]));
+        // One jumbo packet is one packet.
+        assert!(!after(&[4000]));
+        // Keystrokes wait for a packet to ride in, however many there are.
+        assert!(!after(&[70; 30]));
+        assert!(after(&[70; 35]));
     }
 
     #[test]
@@ -1136,7 +1176,7 @@ mod test {
         // In-order packet
         dedup.insert(0);
         acks.insert_one(0, t1);
-        acks.packet_received(t1, 0, true, &dedup);
+        acks.packet_received(t1, 0, true, &dedup, 1200);
         assert_eq!(acks.ack_delay(t1), Duration::from_millis(0));
         assert_eq!(acks.ack_delay(t2), Duration::from_millis(2));
         assert_eq!(acks.ack_delay(t3), Duration::from_millis(7));
@@ -1144,14 +1184,14 @@ mod test {
         // Out of order (higher than expected)
         dedup.insert(3);
         acks.insert_one(3, t2);
-        acks.packet_received(t2, 3, true, &dedup);
+        acks.packet_received(t2, 3, true, &dedup, 1200);
         assert_eq!(acks.ack_delay(t2), Duration::from_millis(0));
         assert_eq!(acks.ack_delay(t3), Duration::from_millis(5));
 
         // Out of order (lower than expected, so previous instant is kept)
         dedup.insert(2);
         acks.insert_one(2, t3);
-        acks.packet_received(t3, 2, true, &dedup);
+        acks.packet_received(t3, 2, true, &dedup, 1200);
         assert_eq!(acks.ack_delay(t3), Duration::from_millis(5));
     }
 
