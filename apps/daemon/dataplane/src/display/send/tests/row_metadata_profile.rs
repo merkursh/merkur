@@ -113,14 +113,12 @@ fn full_pipeline() {
             terminal.publish_graphics_projection(vec![image]);
         }
         let (mut peer, mut browser) = benchmark_noise_pair();
+        let mut link = merkur_codec::link::LinkReceiver::default();
         peer.display_cache.resize(120, 40);
         peer.display_cache
             .references
             .shared()
-            .push(crate::display::mz_peer::MzFact::Generation {
-                generation: peer.generation,
-                previous_floor: None,
-            });
+            .push(crate::display::mz_peer::MzFact::Generation(peer.generation));
         let mut hashes = Vec::new();
         let mut dirty = Vec::new();
         terminal.update_hashes_for_dirty_rows(&mut hashes, &mut dirty);
@@ -138,7 +136,6 @@ fn full_pipeline() {
         let mut scratch = PrepareScratch::default();
         scratch.pin_sender_service(20.0);
         let mut datagrams = Vec::new();
-        let mut opened = vec![0; 65_536];
         let mut fingerprint = std::collections::hash_map::DefaultHasher::new();
         let mut retired = 0u64;
         let mut nanos = 0u128;
@@ -226,15 +223,9 @@ fn full_pipeline() {
             for datagram in &mut datagrams {
                 let plaintext = datagram.frame.wire_frame();
                 let wire = peer.seal_display_wire(plaintext).unwrap();
-                let len = browser
-                    .open_into(
-                        crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).unwrap(),
-                        true,
-                        &wire[1..],
-                        &mut opened,
-                    )
-                    .unwrap();
-                assert_eq!(&opened[..len], plaintext);
+                let opened =
+                    open_linked_datagram(&mut browser, &mut link, wire[0], &wire[1..]).unwrap();
+                assert_eq!(opened, plaintext);
                 black_box(wire);
             }
             let tally = test_allocations::end_thread();
@@ -367,7 +358,10 @@ fn rejected_attempts() {
         let mut terminal = TerminalState::new(120, 40, tx);
         terminal.apply_bytes(&terminal_fixture(120, 40, b'Q'));
         let (mut peer, mut browser) = benchmark_noise_pair();
+        let mut link = merkur_codec::link::LinkReceiver::default();
         peer.display_cache.resize(120, 40);
+        let mz = peer.display_cache.references.shared();
+        mz.lock().raw_for_census = true;
         let mut hashes = Vec::new();
         let mut dirty = Vec::new();
         terminal.update_hashes_for_dirty_rows(&mut hashes, &mut dirty);
@@ -384,7 +378,6 @@ fn rejected_attempts() {
         let mut scratch = PrepareScratch::default();
         scratch.pin_sender_service(20.0);
         let mut batches: Vec<PackedBatch> = Vec::new();
-        let mut opened = vec![0; 65_536];
         let mut fingerprint = std::collections::hash_map::DefaultHasher::new();
         let mut retired = 0u64;
         let mut allocations = 0usize;
@@ -422,39 +415,38 @@ fn rejected_attempts() {
                 &mut cache,
                 &mut captures,
             );
-            let policy =
-                display_compression_policy(&peer, 10_000.0, true, ExecutionLane::Inline, 0);
+            let policy = display_compression_policy(&peer, 10_000.0, ExecutionLane::Inline, 0);
             let header = terminal.current_display_header(merkur_codec::FrameKind::Delta);
             let reserve = packed_header_reserve(&header, 1, captures.len());
-            emit_fitted_batches(
+            let attempts = compressor.display_frame_compression_attempts();
+            let mut mz_state = mz.lock();
+            let mut mz_context =
+                MzContext::of_flush(&mut mz_state, terminal.answerable_inputs(), false);
+            let compressed = emit_fitted_batches(
                 header,
                 &captures,
                 DisplayUtility::Critical,
                 &policy,
-                &policy.planning_profiles,
-                DisplayWorkload::Stream,
                 &mut compressor,
                 &mut scratch.planner,
                 &mut frames,
                 &mut batches,
                 DisplayPolicy::FEC_PROTECTED_DATAGRAM_PAYLOAD_BYTES,
                 reserve,
-                Representation::Compressed,
-                None,
+                Some(&mut mz_context),
+            );
+            drop(mz_state);
+            assert!(!compressed);
+            assert_eq!(
+                compressor.display_frame_compression_attempts(),
+                attempts + 1
             );
             assert_eq!(batches.len(), 1);
             let (payload, _, _, _) = &batches[0];
-            assert_eq!(payload.compression, BatchCompression::AttemptedRejected);
             let wire = peer.seal_display_wire(&payload.frame).unwrap();
-            let len = browser
-                .open_into(
-                    crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).unwrap(),
-                    true,
-                    &wire[1..],
-                    &mut opened,
-                )
-                .unwrap();
-            assert_eq!(&opened[..len], payload.frame);
+            let opened =
+                open_linked_datagram(&mut browser, &mut link, wire[0], &wire[1..]).unwrap();
+            assert_eq!(opened, payload.frame);
             let tally = test_allocations::end_thread();
             let count = instructions() - before;
             if round >= 128 {
