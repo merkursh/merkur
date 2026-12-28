@@ -14,6 +14,7 @@ mod layout;
 mod model_data;
 mod predict;
 mod screen;
+mod shade;
 mod sync;
 #[doc(hidden)]
 pub mod train;

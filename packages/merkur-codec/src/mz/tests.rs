@@ -33,6 +33,17 @@ struct Screen {
     rows: u16,
     cells: Vec<CellRepr>,
     shown: Shown,
+    draws: Draws,
+}
+
+/// What a program draws, beside words.
+#[derive(Clone, Copy, PartialEq)]
+enum Draws {
+    Words,
+    /// Cells that each bring a colour near the one before, in one or both grounds.
+    Pictures,
+    /// Any character in any of sixteen colours.
+    Noise,
 }
 
 const WORDS: [&str; 8] = [
@@ -59,6 +70,7 @@ impl Screen {
             rows,
             cells,
             shown,
+            draws: Draws::Words,
         }
     }
 
@@ -70,6 +82,25 @@ impl Screen {
         };
         let start = usize::from(row) * usize::from(self.cols);
         let end = (col + 1 + rng.below(60) as usize).min(self.cols.into());
+        if self.draws != Draws::Words && rng.chance(80) {
+            let (mut cell, both) = (CellRepr::BLANK, rng.chance(50));
+            cell.fg = [rng.next() as u8, 90, 200];
+            for col in col..end {
+                if self.draws == Draws::Noise {
+                    cell.codepoint = 33 + rng.below(90) as u32;
+                    cell.fg = crate::ANSI_PALETTE[rng.below(16) as usize];
+                } else {
+                    cell.codepoint = if rng.chance(95) { 0x2584 } else { 'x'.into() };
+                    let step = rng.below(9) as u8;
+                    cell.fg = cell.fg.map(|channel| channel.wrapping_add(step));
+                    if both {
+                        cell.bg = cell.fg.map(|channel| !channel);
+                    }
+                }
+                self.cells[start + col] = cell;
+            }
+            col = end;
+        }
         while col < end {
             let mut cell = CellRepr::BLANK;
             cell.fg = [
@@ -130,6 +161,8 @@ struct Packet {
 fn session(seed: u64, loss: u64, disorder: u64, steps: u32) -> (usize, usize, usize) {
     let mut rng = Rng(seed);
     let mut screen = Screen::new(80, 24);
+    let draws = [Draws::Words, Draws::Pictures, Draws::Noise][(seed % 3) as usize];
+    screen.draws = draws;
     let (mut encoder, mut sender) = (MzEncoder::default(), MzSender::default());
     let mut receiver = MzReceiver::default();
     let (mut down, mut up) = (
@@ -144,6 +177,7 @@ fn session(seed: u64, loss: u64, disorder: u64, steps: u32) -> (usize, usize, us
         let snapshot = seq == 0 || rng.chance(1);
         if snapshot && seq != 0 && rng.chance(30) {
             screen = Screen::new([80, 120][rng.below(2) as usize], 24);
+            screen.draws = draws;
         }
         for _ in 0..rng.below(4) {
             if rng.chance(20) {
@@ -429,6 +463,77 @@ fn a_typed_row_is_as_long_whatever_was_typed() {
 }
 
 /// Any bytes at all give rows or a refusal, never a panic.
+#[test]
+fn blanks_typed_through_the_end_of_a_row_are_as_long_as_letters() {
+    let mut lengths = std::collections::BTreeSet::new();
+    for end in ["  ", "e ", " e", "qz"] {
+        let mut screen = Screen::new(80, 24);
+        for (at, letter) in end.bytes().enumerate() {
+            screen.cells[80 * 5 + 78 + at].codepoint = letter.into();
+        }
+        let mut rows = Vec::new();
+        screen.entry(5, 0, &mut rows);
+        let cells = u16::from_be_bytes([rows[4], rows[5]]) | crate::ROW_FLAG_WRAPPED;
+        rows[4..6].copy_from_slice(&cells.to_be_bytes());
+        let shown = Shown {
+            typed: true,
+            cursor_row: 6,
+            cursor_col: 1,
+            ..screen.shown
+        };
+        let (mut sender, mut payload) = (MzSender::default(), Vec::new());
+        MzEncoder::default().encode(&mut sender, false, shown, 1, &rows, &mut payload);
+        lengths.insert(payload.len());
+    }
+    assert_eq!(lengths.len(), 1, "{lengths:?}");
+}
+
+#[test]
+fn cells_written_apart_are_the_cells_together() {
+    // Letters of few kinds, so neighbours often are alike, and enough of them for every bound.
+    let (cols, rows) = (160u16, 150u16);
+    let mut rng = Rng(7);
+    let mut apart = Vec::new();
+    for row in 0..rows {
+        for field in [row, 0, cols, 1 + 2 * cols] {
+            apart.extend(field.to_be_bytes());
+        }
+        apart.push(crate::encode::COLOR_MODE_INDEXED);
+        for _ in 0..cols {
+            apart.extend([0, b'a' + rng.below(20) as u8]);
+        }
+    }
+    let shown = Shown {
+        cols,
+        rows,
+        cursor_col: 0,
+        cursor_row: 0,
+        scroll_serial: 0,
+        typed: false,
+    };
+    let coded = |cells: &[u8]| {
+        let mut payload = Vec::new();
+        MzEncoder::default()
+            .encode(
+                &mut MzSender::default(),
+                false,
+                shown,
+                rows,
+                cells,
+                &mut payload,
+            )
+            .expect("the rows code");
+        payload
+    };
+    let payload = coded(&apart);
+    let mut together = Vec::new();
+    MzReceiver::default()
+        .decode(1, 1, shown, &payload, rows, &mut together)
+        .expect("the payload reads");
+    assert!(together.len() < apart.len());
+    assert!(coded(&together) == payload);
+}
+
 #[test]
 fn garbage_is_refused() {
     let mut rng = Rng(9);

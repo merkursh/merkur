@@ -25,10 +25,10 @@ function replaceExactly(source: string, before: string, after: string): string {
 export function wholeSpanDeliveryOverlay(source: string): string {
   let result = replaceExactly(
     source,
-    '    #[cfg(test)]\n    if *experiment == PackingExperiment::WholeSpan\n        && presentation_workload != DisplayWorkload::Interactive\n    {',
+    '    #[cfg(test)]\n    if *experiment == PackingExperiment::WholeSpan\n        && rows.len() > 1\n    {',
     '    #[cfg(test)]\n    let whole_span_delivery = *experiment == PackingExperiment::WholeSpan;\n' +
       '    #[cfg(not(test))]\n    let whole_span_delivery = true;\n' +
-      '    if whole_span_delivery && presentation_workload != DisplayWorkload::Interactive {',
+      '    if whole_span_delivery && rows.len() > 1 {',
   );
   result = replaceExactly(
     result,

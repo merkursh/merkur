@@ -76,8 +76,13 @@ pub(super) fn parse(bytes: &[u8], count: u16, rows: &mut Rows) -> Option<()> {
             if tag & RLE != 0 {
                 item.run = u16::try_from(crate::decode_varint_u32(bytes, &mut at).ok()?).ok()?;
             }
+            let begun = covered != 0;
             covered = covered.checked_add(item.run)?;
-            rows.items.push(item);
+            // One form for the same cells: neighbours that are alike are one item, as they are read.
+            match rows.items.last_mut() {
+                Some(last) if begun && last.same_cells(&item) => last.run += item.run,
+                _ => rows.items.push(item),
+            }
         }
         if covered != entry.cells || entry.cells == 0 {
             return None;

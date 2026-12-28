@@ -368,6 +368,7 @@ MORE = {
     "train-logs": (["python3", SCREENS, "logs", "12"], quiet(13), {}),
     "train-picture": (["python3", SCREENS, "picture", "8"], quiet(9), {}),
     "train-chat": (["python3", SCREENS, "chat", "25"], quiet(26), {}),
+    "train-clouds": (["python3", SCREENS, "clouds", "8"], quiet(6), {}),
     "held-tools": (["bash", "--noprofile", "--norc", "-i"], held_tools, {}),
     "held-nano": (["nano", "-l", "src/server.py"], held_nano, {}),
     "held-micro": (["micro", "src/report.py"], presses(*times(8, (":down", 0.12, 0)), ("total = 0", 0.15, 0.3), (":enter", 0.3, 0.3), *times(3, (":pgdn", 0.5, 0)), ("\x06", 0.3, 0.3), ("retry", 0.15, 0.5), (":enter", 0.3, 0.5)), {}),
@@ -376,6 +377,7 @@ MORE = {
     "held-calcurse": (["calcurse", "-D", "cal"], presses(*times(4, (":down", 0.3, 0)), *times(4, (":right", 0.3, 0)), (":tab", 0.4, 0.5), ("t", 0.4, 0.5), *times(3, (":down", 0.3, 0)), (":tab", 0.4, 0.5)), {}),
     "held-lynx": (["lynx", "page.html"], presses(*times(6, (":down", 0.25, 0)), *times(3, (" ", 0.6, 0)), *times(3, (":up", 0.25, 0)), ("b", 0.5, 0.6)), {}),
     "held-rich": (["python3", SCREENS, "jobs", "25"], quiet(26), {}),
+    "held-tunnel": (["python3", SCREENS, "tunnel", "16"], quiet(6), {}),
     # Of the machine they run on: record these with `btop-isolated.sh` and keep them out of the repository.
     "train-btop": (["btop"], presses(("", 0, 6.0), *times(6, (":down", 0.4, 0)), ("", 0, 6.0), ("4", 0.5, 3.0), ("3", 0.5, 4.0)), {}),
     "train-htop": (["htop"], presses(("", 0, 6.0), *times(6, (":down", 0.4, 0)), ("", 0, 8.0)), {}),
