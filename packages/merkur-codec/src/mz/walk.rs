@@ -351,6 +351,8 @@ pub(super) struct Model {
     carried: Vec<(u16, u16)>,
     /// Each screen row's place in the ring before the frame, of the rows the screen has.
     stood: Vec<u32>,
+    /// Which of those hold cells told flat, in a frame that may be an echo.
+    marked: Vec<u16>,
 }
 
 #[derive(Clone, Copy)]
@@ -374,6 +376,7 @@ impl Model {
             streaks: Vec::new(),
             carried: Vec::new(),
             stood: Vec::new(),
+            marked: Vec::new(),
         };
         model.reset();
         model
@@ -480,6 +483,17 @@ impl Model {
         self.stood.clear();
         self.stood
             .extend((GRID..GRID + usize::from(last_row)).map(|at| self.p.arena.get(at)));
+        self.marked.clear();
+        if shown.typed {
+            self.marked.extend(
+                (0..)
+                    .zip(&self.stood)
+                    .filter(|&(_, &stood)| RING_OF.holds_flat(&self.p.arena, stood))
+                    .map(|(row, _)| row),
+            );
+        }
+        // The row below the one the last entry's cells told flat came from.
+        let mut moved_to = None;
         let mut matched = Place::default();
         let mut previous: Option<Entry> = None;
         // How the last entry lay: nothing, inside, from the edge, to the edge, across.
@@ -595,13 +609,37 @@ impl Model {
             {
                 matched = RING_OF.place(&self.p.arena, stood, 0, sight);
             }
-            let stood = scrolled_from
+            let below_moved = moved_to
+                .take()
+                .filter(|_| adjacent)
+                .and_then(|row: usize| self.stood.get(row).copied());
+            let mut stood = scrolled_from
+                .or(below_moved)
                 .or(stood)
                 .or_else(|| self.stood.get(usize::from(row)).copied())
                 .unwrap_or(0);
             self.carried.clear();
             if shown.typed && shown.passes(row).is_none() {
-                self.carry_flat(io, stood, &entry, rows.items.get(item_at..).unwrap_or(&[]));
+                let items = rows.items.get(item_at..).unwrap_or(&[]);
+                self.carry_flat(io, stood, false, &entry, items);
+                // Nothing may say where a row came from: then the nearest that holds such cells is
+                // asked about.
+                if self.carried.is_empty()
+                    && let Some(nearest) = self
+                        .marked
+                        .iter()
+                        .filter_map(|&at| Some((at, *self.stood.get(usize::from(at))?)))
+                        .filter(|&(_, place)| place != stood)
+                        .min_by_key(|&(at, _)| at.abs_diff(row))
+                {
+                    self.carry_flat(io, nearest.1, true, &entry, items);
+                    if !self.carried.is_empty() {
+                        stood = nearest.1;
+                    }
+                }
+                if !self.carried.is_empty() {
+                    moved_to = Some(RING_OF.number(&self.p.arena, stood) + 1);
+                }
             }
             let first = item_at;
             entry.items_end = given.items_end;
@@ -640,8 +678,16 @@ impl Model {
     }
 
     /// Say of each stretch of cells told flat in the row `stood`, now in `entry`, whether it is as it
-    /// was, for a price that does not follow from what it is.
-    fn carry_flat<I: Io>(&mut self, io: &mut I, stood: u32, entry: &Entry, items: &[Item]) {
+    /// was, for a price that does not follow from what it is: little when it is, or where the row is
+    /// only a guess, `guessed`, when it is not.
+    fn carry_flat<I: Io>(
+        &mut self,
+        io: &mut I,
+        stood: u32,
+        guessed: bool,
+        entry: &Entry,
+        items: &[Item],
+    ) {
         let mut col = entry.left;
         let end = entry.left + entry.cells;
         while let Some((from, to)) = RING_OF.next_flat(&self.p.arena, stood, col, end) {
@@ -665,7 +711,7 @@ impl Model {
                 }
                 same
             };
-            if !io.bit(CHANGES, !same) {
+            if io.bit(CHANGES, same == guessed) == guessed {
                 self.carried.push((from, to));
             }
             col = to;
