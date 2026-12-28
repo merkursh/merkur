@@ -56,7 +56,7 @@ pub(crate) enum MzFact {
 ///
 /// When a declaration starts, which frames carry it and when it ends all show in datagram
 /// lengths, so none of the three may follow a typed key's echo. A frame of a flush that may
-/// be one ([`MzPeerState::may_echo`]) is therefore [`Self::Apart`], and every
+/// be one ([`MzPeerState::may_echo`]) or repeats a row is therefore [`Self::Apart`], and every
 /// other one counts towards the next declaration whether its rows went raw or as MZ.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum MzFold {

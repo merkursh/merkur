@@ -24,11 +24,14 @@ health. The one-line versions:
   complete, valid membership through END, a met closure claim or the paced close can use
   the existing early presentation opportunity. An unmet closure claim blocks every release;
   incomplete transactions retain their real-frame bound. There is no release timer.
-- The daemon waits on one clock: past a free run's opening, and between grants that came
+- The daemon holds output on one clock: past a free run's opening, and between grants that came
   together, a state leaves one presentation period after the newest; damage is not an emit reason; write
   completions are confirmed before the read that echoes them is applied.
-- A state past its run's opening, sent with neither parity nor a copy, goes once more a period
-  later unless acknowledged or replaced. A repair earns no such spare.
+- A state past its run's opening, or the first to state an input by rows or a moved cursor, sent with neither parity
+  nor a copy, goes once more a period later, an input's no later than halfway to its re-send
+  deadline, unless acknowledged or replaced. A repair earns no such spare, and a flush that repeats a row takes no part in an epoch declaration.
+- An input waits one owner timer step for its echo to state it before a header-only frame or an
+  input ACK does; a row's re-send deadline is at least one such step past the round trip.
 - The ACK is a selective 128-bit bitmap; loss is declared after `LOSS_PACKET_THRESHOLD`
   actually applied successors, never from sequence distance.
 - A flush is bounded by the carrier's measured free datagram-buffer space, never a byte

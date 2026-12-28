@@ -1306,7 +1306,7 @@ interpreting it.
 | Id | Channel | Carries |
 | --- | --- | --- |
 | `0x00` | Signaling | Plaintext, reliable: capability, delegation proof, ML-KEM authentication, signed daemon response, Noise bootstrap, path-management JSON |
-| `0x01` | PTY input | Noise-sealed `input_run`s of input records and the inline 8-byte input ACK, on the datagram lane and the reliable stream alike. The ACK is sent only for input no display frame states in the same turn |
+| `0x01` | PTY input | Noise-sealed `input_run`s of input records and the inline 8-byte input ACK, on the datagram lane and the reliable stream alike. The ACK is sent only for input no display frame states within one step (1 ms) of the daemon's timer |
 | `0x02` | Control | Reliable Noise-sealed heartbeat pings, pong twins, resize, geometry ownership, display resume/resync, session control and typed terminal title/bell/notification/clipboard events; the pong's RTT-sample copy is a datagram |
 | `0x03` | Display datagram | Low-latency sealed row deltas with FEC repair |
 | `0x04` | Display commit | Reliable sealed snapshots, jumbo rows, and repair |

@@ -1093,8 +1093,7 @@ impl DisplaySim {
         let now_ms = self.now_ms;
         let peer = self.peers.get_mut(peer_id).expect("peer exists");
         peer.note_input_heard(seq, true, now_ms);
-        peer.latest_input_seq = seq;
-        peer.latest_input_display_revision = self.terminal.display_revision();
+        peer.note_input_written(seq, self.terminal.display_revision(), now_ms);
         self.arm_flush_earlier_only();
     }
 
@@ -1135,8 +1134,7 @@ impl DisplaySim {
         let now_ms = self.now_ms;
         let peer = self.peers.get_mut(peer_id).expect("peer exists");
         peer.note_input_heard(seq, true, now_ms);
-        peer.latest_input_seq = seq;
-        peer.latest_input_display_revision = self.terminal.display_revision();
+        peer.note_input_written(seq, self.terminal.display_revision(), now_ms);
         self.arm_flush_earlier_only();
     }
 

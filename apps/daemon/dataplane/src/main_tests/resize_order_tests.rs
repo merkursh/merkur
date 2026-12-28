@@ -429,6 +429,7 @@ async fn geometry_fence_waits_for_preceding_write_completion() {
             &mut ParkedPeers::new(),
             &mut input::InputRefill::default(),
             &mut PerfTimingTracker::default(),
+            0.0,
         )
         .unwrap();
         assert_eq!(pair.master.get_size().unwrap().cols, 80);

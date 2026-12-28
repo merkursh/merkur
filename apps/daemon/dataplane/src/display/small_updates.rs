@@ -320,14 +320,17 @@ impl InputAcks {
         self.travelling.push((arrives_ms, seq));
     }
 
-    /// The owner turn that queued an ack is over: send it unless a display frame stated it.
+    /// The wait for the echo that queued an ack is over: send it unless a display frame stated it.
     fn turn_over(&mut self, now_ms: f64, advertised: u32, one_way_ms: f64, cost: &mut Cost) {
-        if let Some((at_ms, owed)) = self.owed
-            && now_ms > at_ms
-        {
+        let Some((at_ms, owed)) = self.owed else {
+            return;
+        };
+        let due_ms = at_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
+        // The owner's timer keeps whole milliseconds, so its turn may come up to one late.
+        if now_ms > due_ms.ceil() + 1.0 || now_ms > due_ms && owed.stated_by_display(advertised) {
             self.owed = None;
             if !owed.stated_by_display(advertised) {
-                self.pair(at_ms + one_way_ms, owed.ack_seq, cost);
+                self.pair(due_ms + one_way_ms, owed.ack_seq, cost);
             }
         }
     }
@@ -1264,8 +1267,9 @@ async fn a_typed_space_sends_what_a_letter_sends() {
                     ));
                     continue;
                 }
-                let spans =
-                    gaps_ms.iter().all(|&gap| gap > 2.0 * one_way_ms) && !places.contains(&12);
+                // An echo whose first copy was lost is acknowledged a period later.
+                let acked_ms = 2.0 * one_way_ms + if loss_pct > 0 { 1000.0 / 60.0 } else { 0.0 };
+                let spans = gaps_ms.iter().all(|&gap| gap > acked_ms) && !places.contains(&12);
                 for (index, &(at_ms, len)) in space.sent.iter().enumerate() {
                     let slack = if spans { 0 } else { ROW_SLACK };
                     let near = letters
@@ -1296,6 +1300,31 @@ async fn a_typed_space_sends_what_a_letter_sends() {
         differ.len(),
         differ.join("\n")
     );
+}
+
+/// A key that only moves the cursor leaves the datagrams a letter leaves: as many, at the same
+/// instants and as long, the spare too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cursor_key_sends_what_a_letter_sends() {
+    for one_way_ms in [5.0, 37.0, 120.0] {
+        let link = Link {
+            one_way_ms,
+            loss_pct: 0,
+            seed: 11,
+            damage_every_ms: None,
+            refresh_hz: None,
+        };
+        let line = |echo: &[u8]| {
+            let mut line = typed_line(b"thequick", 120, [400.0; 2], 1.0);
+            // The last key, so that nothing later is told against another row.
+            line.output.last_mut().expect("an echo").1 = echo.to_vec();
+            line
+        };
+        let letter = replay(&line(b"k"), &link).await;
+        let cursor = replay(&line(b"\x1b[C"), &link).await;
+        assert_eq!(cursor.diverged_rows, 0);
+        assert_eq!(cursor.sent, letter.sent, "{one_way_ms} ms one way");
+    }
 }
 
 /// The same holds on long lines whose keys outrun their acknowledgements, also where a program's

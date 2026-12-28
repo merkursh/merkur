@@ -1,0 +1,39 @@
+IP packets in the simulator with the real QUIC, daemon side of the edge and browser: bytes of IP (packets), v down ^ up, f display frames.
+60 Hz, 74 ms, mean of four seeds, 1 ms jitter, a browser's QUIC (no ACK-frequency extension, 32-packet window), the wire session's packing included. old = d70987d, before any spare; prior = fe584a28f; now = as shipped; all = everything at once; aim = held states leave just in time for the frame; aims1 = that and one spare for every row.
+bash-typing-120x40     74  0% prior v  81,961 (  957) ^ 128,408 ( 1449) f720 | now v  72,001 (  785) ^ 119,836 ( 1282) f702 | all v  81,961 (  957) ^ 128,408 ( 1449) f720
+bash-typing-120x40     74  3% prior v 103,813 ( 1001) ^ 148,918 ( 1570) f715 | now v  95,088 (  856) ^ 139,544 ( 1466) f703 | all v 103,813 ( 1001) ^ 148,918 ( 1570) f715
+heavy-bat-120x40       74  0% prior v  11,683 (   21) ^   2,822 (   29) f20 | now v  11,676 (   21) ^   2,843 (   29) f20 | all v 103,844 (  107) ^  13,295 (   83) f147
+heavy-bat-120x40       74  3% prior v  11,969 (   22) ^   2,918 (   30) f20 | now v  11,728 (   22) ^   2,930 (   30) f20 | all v 103,184 (  108) ^  13,977 (   89) f145
+heavy-bat-200x60       74  0% prior v  14,277 (   24) ^   3,100 (   31) f24 | now v  14,332 (   24) ^   3,121 (   31) f24 | all v 106,397 (  117) ^  11,605 (   79) f130
+heavy-bat-200x60       74  3% prior v  14,034 (   24) ^   3,198 (   32) f24 | now v  14,118 (   25) ^   3,252 (   33) f24 | all v 104,996 (  116) ^  11,018 (   74) f128
+heavy-flood-120x40     74  0% prior v  31,520 (   38) ^   4,416 (   42) f38 | now v  31,479 (   38) ^   4,328 (   41) f38 | all v 110,212 (  109) ^  12,138 (   73) f144
+heavy-flood-120x40     74  3% prior v  31,404 (   40) ^   4,571 (   44) f38 | now v  31,363 (   40) ^   4,482 (   43) f38 | all v 108,727 (  109) ^  12,838 (   81) f142
+heavy-flood-200x60     74  0% prior v  30,459 (   44) ^   4,598 (   43) f40 | now v  29,809 (   43) ^   4,545 (   42) f39 | all v 113,557 (  144) ^  12,202 (   81) f132
+heavy-flood-200x60     74  3% prior v  30,001 (   44) ^   5,037 (   48) f40 | now v  29,351 (   42) ^   4,984 (   47) f40 | all v 111,420 (  142) ^  12,574 (   86) f130
+heavy-gitlog-120x40    74  0% prior v  49,496 (  164) ^  27,121 (  275) f174 | now v  44,326 (  138) ^  25,686 (  250) f160 | all v  49,496 (  164) ^  27,121 (  275) f174
+heavy-gitlog-120x40    74  3% prior v  50,050 (  171) ^  29,674 (  293) f174 | now v  46,800 (  153) ^  29,266 (  278) f161 | all v  50,050 (  171) ^  29,674 (  293) f174
+heavy-gradient-120x40  74  0% prior v 283,728 (  301) ^  23,935 (  206) f297 | now v 264,585 (  278) ^  22,993 (  201) f276 | all v 280,942 (  298) ^  23,896 (  206) f294
+heavy-gradient-120x40  74  3% prior v 287,208 (  304) ^  26,264 (  216) f331 | now v 261,451 (  282) ^  22,962 (  201) f274 | all v 287,974 (  306) ^  26,613 (  220) f326
+idle-prompt-120x40     74  0% prior v  12,307 (  126) ^  11,756 (  150) f11 | now v  12,135 (  124) ^  11,632 (  149) f9 | all v  12,307 (  126) ^  11,756 (  150) f11
+idle-prompt-120x40     74  3% prior v  18,070 (  145) ^  21,064 (  174) f11 | now v  12,660 (  132) ^  13,816 (  156) f8 | all v  18,070 (  145) ^  21,064 (  174) f11
+nvim-insert-120x40     74  0% prior v  70,219 (  612) ^ 108,807 ( 1113) f660 | now v  60,739 (  552) ^ 103,537 ( 1037) f626 | all v  70,219 (  612) ^ 108,807 ( 1113) f660
+nvim-insert-120x40     74  3% prior v  83,869 (  646) ^ 114,160 ( 1147) f658 | now v  80,881 (  595) ^ 107,870 ( 1056) f637 | all v  83,869 (  646) ^ 114,160 ( 1147) f658
+password-120x40        74  0% prior v  16,442 (  201) ^  28,229 (  318) f126 | now v  15,257 (  180) ^  27,236 (  302) f123 | all v  16,442 (  201) ^  28,229 (  318) f126
+password-120x40        74  3% prior v  19,485 (  211) ^  31,148 (  340) f124 | now v  18,420 (  199) ^  30,374 (  327) f124 | all v  19,485 (  211) ^  31,148 (  340) f124
+spinner-120x40         74  0% prior v  44,192 (  512) ^ 101,907 ( 1054) f416 | now v  42,956 (  498) ^ 100,089 ( 1034) f397 | all v  44,192 (  512) ^ 101,907 ( 1054) f416
+spinner-120x40         74  3% prior v  57,266 (  551) ^ 101,133 ( 1047) f417 | now v  56,566 (  548) ^ 100,922 ( 1044) f408 | all v  57,266 (  551) ^ 101,133 ( 1047) f417
+tui-input-120x40       74  0% prior v  60,428 (  572) ^  78,426 (  870) f445 | now v  52,780 (  496) ^  74,407 (  796) f427 | all v  60,428 (  572) ^  78,426 (  870) f445
+tui-input-120x40       74  3% prior v  72,811 (  606) ^  86,843 (  932) f439 | now v  70,234 (  548) ^  86,027 (  900) f428 | all v  72,811 (  606) ^  86,843 (  932) f439
+vim-motions-120x40     74  0% prior v  33,324 (  324) ^  51,588 (  548) f221 | now v  28,331 (  273) ^  47,564 (  490) f212 | all v  33,324 (  324) ^  51,588 (  548) f221
+vim-motions-120x40     74  3% prior v  38,377 (  340) ^  56,184 (  580) f221 | now v  33,948 (  290) ^  53,416 (  542) f210 | all v  38,377 (  340) ^  56,184 (  580) f221
+
+== a 0.1 ms clock, no loss, two seeds; jitter in ms
+jitter 0
+bash-typing-120x40     74  0% prior v 443,898 ( 4870) ^ 544,856 ( 5485) f4338 | now v 197,192 ( 2208) ^ 296,670 ( 2508) f681
+vim-motions-120x40     74  0% prior v 181,939 ( 1934) ^ 242,208 ( 2325) f2007 | now v  74,516 (  772) ^ 122,947 (  940) f244
+jitter 0.25
+bash-typing-120x40     74  0% prior v 443,898 ( 4870) ^ 544,856 ( 5485) f4338 | now v 197,192 ( 2208) ^ 296,670 ( 2508) f681
+vim-motions-120x40     74  0% prior v 181,939 ( 1934) ^ 242,208 ( 2325) f2007 | now v  74,516 (  772) ^ 122,947 (  940) f244
+jitter 1
+bash-typing-120x40     74  0% prior v 214,710 ( 2444) ^ 308,050 ( 2640) f788 | now v 208,549 ( 2373) ^ 302,920 ( 2574) f722
+vim-motions-120x40     74  0% prior v  84,128 (  844) ^ 128,572 (  992) f401 | now v  78,750 (  834) ^ 125,346 (  962) f256

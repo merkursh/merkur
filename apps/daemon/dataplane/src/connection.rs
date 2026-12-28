@@ -3226,6 +3226,9 @@ pub struct PeerDisplayState {
     /// Terminal revision when that input write was confirmed. A prepared row
     /// from this revision or earlier cannot be its later PTY feedback.
     pub(crate) latest_input_display_revision: u64,
+    /// Until then the newest input goes unstated for its echo to state it
+    /// ([`Self::note_input_written`]).
+    pub(crate) input_statement_due_ms: f64,
     /// The newest input of this peer queued for the PTY when the terminal last
     /// applied PTY output. Output applied then was read before any later input
     /// was queued, so no grid captured before the next application can show a
@@ -3280,10 +3283,10 @@ pub struct PeerDisplayState {
 
     pub last_input_at_ms: f64,
     pub(crate) input_answers: InputAnswers,
-    /// The input ack this peer is owed by the end of the current owner-loop
-    /// turn, newest-wins. Queued by a PTY write completion or a marked
-    /// retransmission and taken by the flush at the bottom of the same turn, so
-    /// it is `None` between turns. Living on the peer means a queue is one
+    /// The input ack this peer is owed unless a display frame states its input,
+    /// newest-wins. Queued by a PTY write completion or a marked
+    /// retransmission and taken by the flush at the bottom of a turn, once the
+    /// echo has had its chance. Living on the peer means a queue is one
     /// store — no id clone, no hash, no map — and a flush is one `take`.
     pub pending_input_ack: Option<PendingInputAck>,
     pub(crate) reliable_inputs: crate::input::ReliableInputs,
@@ -3815,6 +3818,7 @@ impl PeerDisplayState {
             presentation_row_coverage_overflow: false,
             latest_input_seq: 0,
             latest_input_display_revision: 0,
+            input_statement_due_ms: 0.0,
             echo_horizon: 0,
             last_display_seq_sent: 0,
             last_admitted_critical_header_signal: 0,
@@ -4604,8 +4608,24 @@ impl PeerDisplayState {
         self.keystroke_next_expected_seq != self.keystroke_next_queued_seq
     }
 
-    /// Queue the input ack this peer is owed by the end of the current owner
-    /// turn. Newest wins: the ack is cumulative, so several completions in one
+    /// The program was given input through `ack_seq` while the grid stood at
+    /// `display_revision`. A display frame that states it releases the browser's
+    /// prediction barrier and acknowledges the input. The echo is such a frame,
+    /// and most programs answer within a millisecond, so nothing states the input
+    /// on its own before the owner's timer could next fire: one step for the
+    /// oldest input not yet stated, however many follow it. A frame says how long
+    /// it held the input, so its round trip is timed as before.
+    pub(crate) fn note_input_written(&mut self, ack_seq: u32, display_revision: u64, now_ms: f64) {
+        if self.latest_input_seq == self.last_advertised_input_seq {
+            self.input_statement_due_ms =
+                now_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
+        }
+        self.latest_input_seq = ack_seq;
+        self.latest_input_display_revision = display_revision;
+    }
+
+    /// Queue the input ack this peer is owed unless a display frame states the
+    /// input first. Newest wins: the ack is cumulative, so several completions in one
     /// turn coalesce into the one record that covers all of them, and the
     /// carrier of the most recent confirmation is the one the ack is routed on.
     pub fn queue_input_ack(&mut self, ack_seq: u32, via_transport: PeerTransport) {
@@ -4675,15 +4695,14 @@ pub(crate) enum CompactInbound {
     Lost,
 }
 
-/// One input ack owed to a peer, held on the peer until the owner turn that
-/// queued it ends. There is deliberately no deadline in here: the ack is
-/// flushed on the turn it was queued in, never on a clock.
+/// One input ack owed to a peer, held on the peer until its input's echo has had
+/// its chance to state it ([`PeerDisplayState::note_input_written`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingInputAck {
     pub ack_seq: u32,
     pub via_transport: PeerTransport,
     /// What the peer's display frames had advertised when the ack was queued. One that
-    /// advertises `ack_seq` since then went out in the same turn, and is the ack.
+    /// advertises `ack_seq` since then is the ack.
     pub advertised: u32,
 }
 

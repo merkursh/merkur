@@ -326,6 +326,20 @@ fn a_cursor_move_is_as_long_as_a_letter() {
     assert_eq!(told(21, Some(b'e')), LEAST_BYTES);
     assert_eq!(told(21, None), LEAST_BYTES);
     assert!(told(20, None) < LEAST_BYTES);
+
+    // Sent again before the browser has acknowledged it, it is as long again, and so is a move back
+    // and that sent again.
+    let mut sender = LinkSender::default();
+    let mut compact = Vec::new();
+    for (counter, col) in [20, 21, 21, 20, 20].into_iter().enumerate() {
+        let message = frame(counter as u32 + 1, col, None);
+        assert!(sender.compact(counter as u64, &message, &Beside::default(), &mut compact));
+        if counter > 0 {
+            assert_eq!(compact.len(), LEAST_BYTES, "datagram {counter}");
+        } else {
+            sender.note_acknowledged(parse_wire(&message).unwrap().stream.generation, 1);
+        }
+    }
 }
 
 /// Every distance to the predecessor comes back, or the frame goes whole: half the range away has

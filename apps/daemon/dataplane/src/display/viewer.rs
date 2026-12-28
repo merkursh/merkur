@@ -2805,7 +2805,10 @@ mod tests {
                  {floor_ms} ms floor ({interval_ms} ms)"
             );
         } else {
-            assert_eq!(interval_ms, floor_ms);
+            assert_eq!(
+                interval_ms,
+                floor_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS
+            );
         }
 
         let before_bytes = sim.wire_bytes();
@@ -2908,10 +2911,47 @@ mod tests {
             .flush_due_in_ms()
             .expect("a stale input_seq advertisement arms the flush timer");
         assert_eq!(
-            due_ms, 0.0,
-            "the barrier release was slept {due_ms} ms behind the echoed row's re-send \
-             deadline; a keystroke that changes nothing visible is still local-echo dead \
-             for that long"
+            due_ms,
+            crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS,
+            "the barrier release waits one timer step for an echo to carry it, never for the \
+             echoed row's re-send deadline"
+        );
+    }
+
+    /// A key that writes a cell and one that only moves the cursor leave as many
+    /// datagrams, at the same instants; one that changes nothing is stated once.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_cursor_key_goes_as_often_as_a_letter() {
+        let mut instants = Vec::new();
+        for echo in [&b"y"[..], b"\x1b[D", b""] {
+            let mut sim = DisplaySim::new(80, 24);
+            let mut viewers = SimViewers::attach(&mut sim, 80, 24);
+            let peer = sim_peer_id(0);
+            sim.write_pty(b"x");
+            viewers.settle(&mut sim, &peer, SETTLE_BUDGET_MS).await;
+            let start_ms = sim.now_ms();
+            sim.note_keystroke(&peer, 1);
+            if !echo.is_empty() {
+                sim.write_pty(echo);
+            }
+            // Nobody acknowledges within a round trip.
+            let mut sent = Vec::new();
+            while sim.now_ms() - start_ms < 19.0 {
+                let before = sim.wire_bytes();
+                if sim.step().await.is_none() {
+                    break;
+                }
+                if sim.wire_bytes() != before && sim.now_ms() - start_ms < 19.0 {
+                    sent.push(sim.now_ms() - start_ms);
+                }
+            }
+            instants.push(sent);
+        }
+        assert_eq!(instants[0].len(), 2, "an echo and its spare");
+        assert_eq!(instants[0], instants[1]);
+        assert_eq!(
+            instants[2].first(),
+            Some(&crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS)
         );
     }
 
@@ -3070,7 +3110,8 @@ mod tests {
         assert!(SIM_ACK_DELAY_MS <= sim.peer_round_trip_floor_ms(&peer));
         assert_eq!(
             sim.peer_row_resend_interval_ms(&peer),
-            sim.peer_round_trip_floor_ms(&peer),
+            sim.peer_round_trip_floor_ms(&peer)
+                + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS,
             "on the default viewer the round-trip floor binds"
         );
 
@@ -3106,6 +3147,7 @@ mod tests {
         assert_eq!(
             sim.peer_row_resend_interval_ms(&peer),
             SIM_SLOW_ACK_DELAY_MS
+                + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS
         );
     }
 
@@ -4309,8 +4351,10 @@ mod tests {
                          p90_ms={adaptive_p90}/{unconditional_p90} \
                          max_ms={adaptive_max}/{unconditional_max}"
                     );
+                    // An echo's spare costs what its copy does, so typing alone saves
+                    // nothing. Output beside it has neither until something is lost.
                     assert!(
-                        adaptive_bytes < unconditional_bytes,
+                        !during_output || adaptive_bytes < unconditional_bytes,
                         "adaptive replay saved no wire bytes: adaptive={adaptive:?} \
                          unconditional={unconditional:?}"
                     );
@@ -4387,7 +4431,7 @@ mod tests {
                          max_ms={adaptive_max}/{unconditional_max}"
                     );
                     assert!(
-                        adaptive_bytes < unconditional_bytes,
+                        !during_output || adaptive_bytes < unconditional_bytes,
                         "adaptive replay saved no aggregate wire bytes"
                     );
                     assert!(
@@ -4495,13 +4539,14 @@ mod tests {
         viewers.acknowledge(&mut sim);
 
         // Queued out of instant order, released in it — with the paced rows'
-        // re-send deadline (the blind round-trip floor) landing on the second
-        // acknowledgement's instant, where the tie rule puts the ACK first.
+        // re-send deadline (the blind round-trip floor) landing one timer step
+        // behind the second acknowledgement's instant.
         let floor_ms = sim.peer_round_trip_floor_ms(&sim_peer_id(0));
         assert_eq!(
             floor_ms, 20.0,
             "the fixture's second viewer confirms at the floor"
         );
+        let resend_ms = floor_ms + crate::display::policy::DisplayPolicy::OWNER_TIMER_RESOLUTION_MS;
         let mut wakes = Vec::new();
         for _ in 0..4 {
             let wake = sim.step().await.expect("an event is due");
@@ -4512,7 +4557,7 @@ mod tests {
             vec![
                 (SimWake::Ack, 10.0),
                 (SimWake::Ack, 20.0),
-                (SimWake::Timer, floor_ms),
+                (SimWake::Timer, resend_ms),
                 (SimWake::Ack, 30.0),
             ]
         );
@@ -4528,14 +4573,14 @@ mod tests {
         let mut sim = DisplaySim::new(80, 24);
         let mut viewers = SimViewers::attach(&mut sim, 80, 24);
         let peer = sim_peer_id(0);
-        viewers.viewer(&peer).set_ack_delay_ms(floor_ms);
+        viewers.viewer(&peer).set_ack_delay_ms(resend_ms);
         sim.write_pty(b"x");
         assert_eq!(sim.step().await, Some(SimWake::Timer));
         viewers.pump(&sim);
         viewers.acknowledge(&mut sim);
         assert_eq!(
             sim.flush_due_in_ms(),
-            Some(floor_ms),
+            Some(resend_ms),
             "the paced row's deadline is armed"
         );
         assert_eq!(

@@ -97,9 +97,9 @@ impl DisplayPolicy {
     /// floor is now the physical one: the path's own measured round trip, which
     /// the heartbeat knows before the first display datagram is ever sent.
     pub const ROW_RESEND_MAX_MS: f64 = 400.0;
-    /// Whole-millisecond timer resolution of the owner loop. A re-send deadline
-    /// below this cannot be scheduled any earlier than this anyway.
-    pub const ROW_RESEND_TIMER_RESOLUTION_MS: f64 = 1.0;
+    /// Whole-millisecond timer resolution of the owner loop: no deadline can be
+    /// kept more finely than this.
+    pub const OWNER_TIMER_RESOLUTION_MS: f64 = 1.0;
     /// The one known re-send interval the deterministic fixtures stamp on a
     /// sent row so a virtual clock can be advanced past it. Production derives
     /// the interval from measurements; nothing outside tests reads this.
@@ -132,9 +132,11 @@ impl DisplayPolicy {
     ///   datagram is sent. It is what stops the blind first round from
     ///   duplicating every row it sends.
     ///
-    /// Each term adds twice its own jitter EWMA. A re-send earlier than the
-    /// result is provably wasted, because the ACK cannot have arrived yet. The
-    /// only floor is the owner loop's timer resolution.
+    /// Each term adds twice its own jitter EWMA, and no less than the owner
+    /// loop's timer resolution, as RFC 6298 adds its clock's: on a path without
+    /// jitter the deadline would otherwise fall on the instant the ACK is due,
+    /// and the timer often won. A re-send earlier than the result is provably
+    /// wasted, because the ACK cannot have arrived yet.
     #[inline]
     pub fn row_resend_interval_ms(
         confirm_ewma_ms: f64,
@@ -142,12 +144,12 @@ impl DisplayPolicy {
         path_rtt_ewma_ms: f64,
         path_jitter_ewma_ms: f64,
     ) -> f64 {
-        let confirm = confirm_ewma_ms + 2.0 * confirm_jitter_ewma_ms;
-        let round_trip = path_rtt_ewma_ms + 2.0 * path_jitter_ewma_ms;
-        confirm.max(round_trip).clamp(
-            Self::ROW_RESEND_TIMER_RESOLUTION_MS,
-            Self::ROW_RESEND_MAX_MS,
-        )
+        let margin = |jitter_ms: f64| (2.0 * jitter_ms).max(Self::OWNER_TIMER_RESOLUTION_MS);
+        let confirm = confirm_ewma_ms + margin(confirm_jitter_ewma_ms);
+        let round_trip = path_rtt_ewma_ms + margin(path_jitter_ewma_ms);
+        confirm
+            .max(round_trip)
+            .clamp(Self::OWNER_TIMER_RESOLUTION_MS, Self::ROW_RESEND_MAX_MS)
     }
 }
 
@@ -199,7 +201,7 @@ mod tests {
     fn a_blind_confirmation_estimate_never_resends_inside_one_round_trip() {
         assert_eq!(
             DisplayPolicy::row_resend_interval_ms(0.0, 0.0, 55.0, 0.0),
-            55.0
+            55.0 + DisplayPolicy::OWNER_TIMER_RESOLUTION_MS
         );
         assert_eq!(
             DisplayPolicy::row_resend_interval_ms(0.0, 0.0, 55.0, 4.0),
@@ -217,13 +219,13 @@ mod tests {
         );
     }
 
-    /// The only floor is the timer's own resolution; the only ceiling is the
+    /// The least margin is the timer's own resolution; the only ceiling is the
     /// bound on how long a lost datagram may go unrepaired by the deadline.
     #[test]
     fn the_interval_is_clamped_only_by_resolution_and_the_ceiling() {
         assert_eq!(
             DisplayPolicy::row_resend_interval_ms(0.2, 0.0, 0.3, 0.0),
-            DisplayPolicy::ROW_RESEND_TIMER_RESOLUTION_MS
+            0.3 + DisplayPolicy::OWNER_TIMER_RESOLUTION_MS
         );
         assert_eq!(
             DisplayPolicy::row_resend_interval_ms(900.0, 0.0, 55.0, 0.0),

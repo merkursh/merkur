@@ -117,10 +117,11 @@ struct OutputRun {
 
 /// States a new output run may send at once: the browser's own grant window for
 /// this path (`merkur_client::viewer::demand`), as if its bank were full. A
-/// budget from the measured round trip and presentation period, no less than the
-/// four reads one key's redraw takes in an editor and no more than a window can
-/// hold. (With the browser's cold window of two as the floor, a redraw on a
-/// round trip shorter than two frames could show a frame late.)
+/// budget from the measured round trip and presentation period, no more than a
+/// window can hold and no less than one redraw takes: what a program writes less
+/// than a period apart. That is a fact about programs, so it does not move with
+/// the path or the refresh rate. In the recordings (`next/redraws.py`) over 99.7%
+/// of redraws take at most four owner turns; a longer one waits one period.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -338,12 +339,13 @@ impl DisplayCredit {
     /// What leaves now may be the only datagram to carry a state that came after
     /// its run's opening and so had to wait for its period: a burst's last one has
     /// nothing behind it. Sent unprotected, it goes once more a period later unless
-    /// it was acknowledged or replaced. The spare itself, and any other repair,
+    /// it was acknowledged or replaced. So does the first state to answer input
+    /// (`answers`), wherever in its run. The spare itself, and any other repair,
     /// earns none: it may carry newer rows, and a peer waiting for a grant would be
     /// sent a state every period.
     #[inline]
-    pub(crate) fn owes_a_spare(&self) -> bool {
-        self.run.sent > i64::from(self.run.opening) && !self.run.spared
+    pub(crate) fn owes_a_spare(&self, answers: bool) -> bool {
+        (answers || self.run.sent > i64::from(self.run.opening)) && !self.run.spared
     }
 
     /// Rows whose re-send deadline passed are about to go again.
@@ -787,23 +789,30 @@ mod tests {
     }
 
     #[test]
-    fn only_a_state_past_its_opening_owes_one_spare() {
+    fn only_a_state_past_its_opening_or_a_keys_answer_owes_one_spare() {
         let mut credit = DisplayCredit::new(1);
         credit.note_output(0.0, PERIOD_MS, 4, 0);
         for state in 1..=4u32 {
             credit.note_state(f64::from(state), state);
-            assert!(!credit.owes_a_spare(), "state {state} left as produced");
+            assert!(
+                !credit.owes_a_spare(false),
+                "state {state} left as produced"
+            );
         }
         credit.note_state(20.0, 5);
-        assert!(credit.owes_a_spare());
+        assert!(credit.owes_a_spare(false));
         credit.note_repair();
-        assert!(!credit.owes_a_spare(), "a spare earns no spare");
+        assert!(!credit.owes_a_spare(false), "a spare earns no spare");
         credit.note_state(40.0, 6);
-        assert!(credit.owes_a_spare());
-        // A key starts the opening again: its echo leaves as today.
+        assert!(credit.owes_a_spare(false));
+        // A key starts the opening again, and its states leave as produced.
         credit.note_output(41.0, PERIOD_MS, 4, 1);
         credit.note_state(41.0, 7);
-        assert!(!credit.owes_a_spare());
+        assert!(!credit.owes_a_spare(false));
+        // Unless the echo is the first to state a key, which saved a datagram.
+        assert!(credit.owes_a_spare(true));
+        credit.note_repair();
+        assert!(!credit.owes_a_spare(true), "a spare earns no spare");
     }
 
     #[test]

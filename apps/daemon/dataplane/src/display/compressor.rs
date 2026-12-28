@@ -107,9 +107,15 @@ pub(crate) struct MzContext<'a> {
 
 impl<'a> MzContext<'a> {
     /// A flush of output that followed `inputs` inputs
-    /// ([`crate::pty::terminal::TerminalState::answerable_inputs`]).
-    pub(crate) fn of_flush(state: &'a mut MzPeerState, presentation_id: u32, inputs: u32) -> Self {
-        let apart = state.may_echo(inputs);
+    /// ([`crate::pty::terminal::TerminalState::answerable_inputs`]). One that `repeats` a row
+    /// not yet confirmed may repeat an echo, also after a wider flush answered the key.
+    pub(crate) fn of_flush(
+        state: &'a mut MzPeerState,
+        presentation_id: u32,
+        inputs: u32,
+        repeats: bool,
+    ) -> Self {
+        let apart = repeats || state.may_echo(inputs);
         Self { state, presentation_id, snapshot: false, apart }
     }
 

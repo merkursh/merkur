@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "1284959bbe59b0fc32026f7e5ec68ce3c4a071686bc8aa771fcb42c0c4d47bc5",
-        "basis": "Only when a display state is admitted changed: the refund of a cancelled preparation, a timing argument to the grant bookkeeping in the ACK handler, and a scheduling comment; no message, key, nonce, associated data, replay or acknowledgement rule of the modelled protocol changes"
+        "sha256": "8eeac70c8d83331263d131ca7431f5b0562130fb5bc2f96ade151d4531a5625a",
+        "basis": "Only when an input is stated or acknowledged, when a row or header may go again, and how far a cursor frame is padded changed; each datagram is still sealed as a new record under its own counter"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "020550c100ee9544fd3d5d15ca74806fa900e509ad8f9933208d6350f9e16079",
-        "basis": "Only when a display state is admitted changed: the refund of a cancelled preparation, a timing argument to the grant bookkeeping in the ACK handler, and a scheduling comment; no message, key, nonce, associated data, replay or acknowledgement rule of the modelled protocol changes"
+        "sha256": "16f2603bb4b10eb45a1543242e5243456990846c77a896380dd05e9c90c3eead",
+        "basis": "Only when an input is stated or acknowledged, when a row or header may go again, and how far a cursor frame is padded changed; each datagram is still sealed as a new record under its own counter"
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "e7b15d76fa26b5f7a3648e663995e8e0e9bb1c743cb7cc6feb8aa3294176e01b",
-        "basis": "Only when an unacknowledged row may be sent again changed; a row sent again is sealed as a new record under its own counter, as before."
+        "sha256": "1412561fb65d4b2001025dd4cf8cea40261e94d5880a6e59cec4e142d1485542",
+        "basis": "Only when an input is stated or acknowledged, when a row or header may go again, and how far a cursor frame is padded changed; each datagram is still sealed as a new record under its own counter"
       }
     },
     "merkur_box_link.spthy": {
