@@ -6,6 +6,7 @@ const LENGTH_HIGH_SHIFT = 16;
 const LENGTH_MIDDLE_SHIFT = 8;
 const LENGTH_MASK = 0xff;
 const MAX_PAYLOAD_BYTES = 0x00ff_ffff;
+const UINT16_BYTES = 2;
 const UINT32_BYTES = 4;
 const UINT64_BYTES = 8;
 const TRANSPORT_HINT_BYTES = 11;
@@ -304,9 +305,23 @@ function heartbeatFrame(kind: number, token: number, extra: number): Uint8Array<
   return frame;
 }
 
-/** The client's ping: the low bytes of its token. */
-export function encodeHeartbeatPingFrame(token: number): ArrayBuffer {
-  return heartbeatFrame(MESSAGE_TYPE_HEARTBEAT_PING, token, 0).buffer;
+/** The newest timed pong the client has: the low bytes of its clock, and how long it was held. */
+export interface PongEcho {
+  readonly clockUs: number;
+  readonly heldMs: number;
+}
+
+/** The client's ping: the low bytes of its token, then the pong it echoes, if it has one. */
+export function encodeHeartbeatPingFrame(token: number, echo?: PongEcho): ArrayBuffer {
+  if (echo === undefined) {
+    return heartbeatFrame(MESSAGE_TYPE_HEARTBEAT_PING, token, 0).buffer;
+  }
+  validateUint32(echo.clockUs, 'echoed clock');
+  validateUint16(echo.heldMs, 'held time');
+  const frame = heartbeatFrame(MESSAGE_TYPE_HEARTBEAT_PING, token, UINT32_BYTES + UINT16_BYTES);
+  writeU32BE(frame, HEADER_SIZE_BYTES + HEARTBEAT_TOKEN_BYTES, echo.clockUs);
+  writeU16BE(frame, HEADER_SIZE_BYTES + HEARTBEAT_TOKEN_BYTES + UINT32_BYTES, echo.heldMs);
+  return frame.buffer;
 }
 
 /** The daemon's pong; only its datagram copy carries the daemon's clock. */

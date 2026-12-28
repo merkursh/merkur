@@ -54,6 +54,22 @@ simulator, 60 seeds; Mosh ran in real time, 24 seeds, so a millisecond or two of
 - **The input timer starts from the pings' round trip.** A session's first key was sent again after 40 ms,
   before its answer could come.
 
+- **An idle session asks once and answers once.** The browser's ping is a datagram the daemon answers with
+  one, and it echoes the last answer, so the daemon needs no ping of its own; `signaling_ping` is gone; the
+  browser asks every 4 s, not 2, and the relay keeps links alive every 12 s, not 4. One idle minute in IP
+  bytes, down and up: 11,464 and 10,466 before, 3,740 and 4,852 after (six seeds), against Mosh's 2,782 and
+  2,714. At 3% loss, over 1,800 seeds: 12,672 and 11,880 before, 4,650 and 5,540 after; Mosh, three seeds,
+  2,805 and 2,737. Of the 3,900 and 4,934 bytes of one run, 1,552 and 1,624 are the session's first five
+  seconds. A cycle is three packets: ping, answer, and QUIC's acknowledgement of the answer.
+  A dead path is noticed up to 2 s later when nobody types.
+- **A late answer is asked for again inside its deadline.** With a ping that is one datagram, one loss
+  started a spare connection: 58 of 120 idle minutes at 3% loss, against 5 before. Asked again on the stream
+  when the answer is late, it is 46 of 1,800, against 85 before.
+- **Keeping the daemon's relay link through a silence was tried and dropped.** Kept, the first key after a
+  cut in which typing went on came no sooner at 20 s (546 ms against 549) or 28 s (2,567 both), because the
+  browser's own connection had stopped sending and a new one won. It did when nobody typed during the cut
+  (`QUIET=1`): 84, 110 and 150 ms at 15, 20 and 28 s, against 2,504, 2,568 and 4,942. Medians of 24 seeds.
+
 Whole IPv4 packets, both directions, on a path of 74 ms, at each program's own pace. Merkur is the
 real client core, edge and dataplane in the simulator (`tools/sim`), with a client that acknowledges
 as a browser does. "Before" and "after" are this directory's change.
@@ -133,8 +149,7 @@ shipped by [koh](https://docs.rs/crate/koh/0.9.0).
 
 - **Up, everywhere.** A key costs Mosh 1.6 packets and Merkur about 2.5: the key, and an ACK
   for each display datagram. A QUIC DATAGRAM must itself be acknowledged, which Mosh's need not.
-- **Idle.** Three connections each way are kept alive every 4 s, and each end asks the other whether
-  it is there. Of the packets down, 31 of 123 are a `signaling_ping` that nothing reads.
+- **Idle.** An answer must itself be acknowledged, and two more connections are kept alive every 12 s.
 - **Floods and pagers.** Mosh shows 6 screens where Merkur shows 33. Per screen Merkur sends less of
   the gradient and more of the text ones.
 - **After 15 s of silence.** The daemon closes its own healthy tunnel to the edge when the browser
@@ -147,7 +162,7 @@ shipped by [koh](https://docs.rs/crate/koh/0.9.0).
 `tools/sim/tests/census.rs` are ignored tests that read their arguments from the environment:
 
     CENSUS=typing.mzpty RTT=74 LOSS=3 SEED=1 census --ignored --exact census --nocapture
-    RTT=74 LOSS=3 SEED=1 OUTAGE=20 KEYS=150 census --ignored --exact echo --nocapture
+    RTT=74 LOSS=3 SEED=1 OUTAGE=20 KEYS=320 census --ignored --exact echo --nocapture
 
 `census.patch` adds what only the measurement needs: the frames inside each packet, and `BROWSER=1`,
 a client without QUIC's ACK-frequency extension and with Chromium's first window. Every number above

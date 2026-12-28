@@ -91,8 +91,9 @@ pub enum Verdict {
 pub trait LivenessLink {
     fn control_open(&self) -> bool;
     /// Seal and send one ping under `token`; false when no carrier admitted it. A
-    /// local refusal is never an unanswered round trip.
-    fn send_ping(&mut self, token: u64) -> bool;
+    /// local refusal is never an unanswered round trip. `reliable` when one loss
+    /// must not silence it: an answer is overdue, or no time is left to ask twice.
+    fn send_ping(&mut self, now_ms: u64, token: u64, reliable: bool) -> bool;
     /// Highest input sequence the daemon acknowledged, or 0.
     fn progress_seq(&self) -> u32;
     /// Highest input sequence handed to a carrier, or 0 when none is
@@ -121,8 +122,9 @@ struct Ladder {
 }
 
 enum Stage {
-    /// The deadline of what armed the ladder. `pinged` once a ping asks beside it.
-    Deadline { pinged: bool },
+    /// The deadline of what armed the ladder. `pinged` once a ping asks beside it; a ping one loss
+    /// can silence is asked again at `again_ms`, in time for the answer to that to beat the deadline.
+    Deadline { pinged: bool, again_ms: Option<u64> },
     Probing {
         progress_seq: u32,
         first: bool,
@@ -195,11 +197,14 @@ impl Heartbeat {
     /// asked for again, after `overdue_ms`, and still come before it. Such input asks for a
     /// reliable answer.
     pub fn one_answer_only(&self, overdue_ms: u64) -> bool {
-        self.ladder.is_none()
-            && self
-                .rtt
-                .answer_ms()
-                .is_none_or(|answer| overdue_ms as f64 + answer > self.rtt.rto_ms())
+        self.ladder.is_none() && self.second_answer_late(overdue_ms as f64)
+    }
+
+    /// Whether what is asked again after `overdue_ms` could be answered only past the deadline.
+    fn second_answer_late(&self, overdue_ms: f64) -> bool {
+        self.rtt
+            .answer_ms()
+            .is_none_or(|answer| overdue_ms + answer > self.rtt.rto_ms())
     }
 
     /// The answer to the input that armed the deadline is overdue: ask every carrier, once
@@ -208,17 +213,20 @@ impl Heartbeat {
         let silent = matches!(
             &self.ladder,
             Some(Ladder {
-                stage: Stage::Deadline { pinged: false },
+                stage: Stage::Deadline { pinged: false, .. },
                 ..
             })
         );
         // A ping no carrier admitted asked nothing; the next resend or tick asks again.
         if silent
             && link.control_open()
-            && self.send_ping_frame(now_ms, link)
+            && self.send_ping_frame(now_ms, link, true)
             && let Some(ladder) = &mut self.ladder
         {
-            ladder.stage = Stage::Deadline { pinged: true };
+            ladder.stage = Stage::Deadline {
+                pinged: true,
+                again_ms: None,
+            };
         }
     }
 
@@ -240,7 +248,7 @@ impl Heartbeat {
             return;
         }
         if self.ladder.is_some() {
-            self.send_ping_frame(now_ms, link);
+            self.send_ping_frame(now_ms, link, true);
             return;
         }
         self.send_ping(now_ms, link);
@@ -310,7 +318,13 @@ impl Heartbeat {
     }
 
     pub fn next_deadline(&self) -> Option<u64> {
-        let ladder = self.ladder.as_ref().map(|ladder| ladder.at_ms);
+        let ladder = self.ladder.as_ref().map(|ladder| match ladder.stage {
+            Stage::Deadline {
+                again_ms: Some(again_ms),
+                ..
+            } => again_ms.min(ladder.at_ms),
+            Stage::Deadline { again_ms: None, .. } | Stage::Probing { .. } => ladder.at_ms,
+        });
         match (self.next_tick_ms, ladder) {
             (Some(tick), Some(ladder)) => Some(tick.min(ladder)),
             (tick, ladder) => tick.or(ladder),
@@ -326,6 +340,17 @@ impl Heartbeat {
             .is_some_and(|ladder| ladder.at_ms <= now_ms)
         {
             self.ladder_step(now_ms, link);
+        }
+        if let Some(Ladder {
+            stage: Stage::Deadline { again_ms, .. },
+            ..
+        }) = &mut self.ladder
+            && again_ms.is_some_and(|at| at <= now_ms)
+        {
+            *again_ms = None;
+            if link.control_open() {
+                self.send_ping_frame(now_ms, link, true);
+            }
         }
         let ticked = self.next_tick_ms.is_some_and(|at| at <= now_ms);
         if ticked {
@@ -344,12 +369,27 @@ impl Heartbeat {
         if !link.control_open() || self.ladder.is_some() {
             return;
         }
-        if self.send_ping_frame(now_ms, link) {
+        let answer_ms = self.rtt.answer_ms().unwrap_or(0.0);
+        let once = self.second_answer_late(answer_ms);
+        if self.send_ping_frame(now_ms, link, once) {
             self.arm_deadline(now_ms, link, true);
+            if let Some(ladder) = &mut self.ladder
+                && !once
+            {
+                ladder.stage = Stage::Deadline {
+                    pinged: true,
+                    again_ms: Some(now_ms + ceil_ms(answer_ms)),
+                };
+            }
         }
     }
 
-    fn send_ping_frame(&mut self, now_ms: u64, link: &mut impl LivenessLink) -> bool {
+    fn send_ping_frame(
+        &mut self,
+        now_ms: u64,
+        link: &mut impl LivenessLink,
+        reliable: bool,
+    ) -> bool {
         let cutoff = now_ms.saturating_sub(self.interval_ms * PING_RECORD_TTL_FACTOR);
         while self
             .records
@@ -366,7 +406,7 @@ impl Heartbeat {
             _ => candidate,
         };
         self.last_token = Some(token);
-        if !link.send_ping(token) {
+        if !link.send_ping(now_ms, token, reliable) {
             return false;
         }
         self.records.push_back(PingRecord {
@@ -387,7 +427,10 @@ impl Heartbeat {
             at_ms: now_ms + ceil_ms(rto_ms),
             rto_ms,
             armed_at_progress,
-            stage: Stage::Deadline { pinged },
+            stage: Stage::Deadline {
+                pinged,
+                again_ms: None,
+            },
         });
     }
 
@@ -426,7 +469,7 @@ impl Heartbeat {
                 }
             }
         }
-        let admitted = link.control_open() && self.send_ping_frame(now_ms, link);
+        let admitted = link.control_open() && self.send_ping_frame(now_ms, link, true);
         let Some(ladder) = self.ladder.as_mut() else {
             return;
         };

@@ -185,6 +185,7 @@ fn census() {
 
 /// Types a letter every 300 ms into the echoing editor, and times each to the screen that shows
 /// it. `OUTAGE` cuts the client from the edge for that many seconds, ten seconds into the typing.
+/// With `QUIET` nobody types from two seconds before the cut until its end.
 #[test]
 #[ignore = "times echoes for the environment it is given"]
 fn echo() {
@@ -194,6 +195,7 @@ fn echo() {
         number("SEED", 1.0) as u64,
     );
     let (outage, keys) = (number("OUTAGE", 0.0), number("KEYS", 100.0) as usize);
+    let quiet = outage > 0.0 && number("QUIET", 0.0) > 0.0;
     let link = Duration::from_micros((rtt_ms * 250.0) as u64);
     let step = Duration::from_millis(300);
     let typed = keys as u32 * step;
@@ -237,7 +239,8 @@ fn echo() {
                     turmoil::repair("browser", "edge");
                     down = false;
                 }
-                while sent < keys && now >= sent as u32 * step {
+                let away = now + Duration::from_secs(2) >= cut && now < healed;
+                while sent < keys && now >= sent as u32 * step && !(quiet && away) {
                     client.press(Key::Char(char::from(b'a' + (sent % 26) as u8)));
                     sent += 1;
                 }

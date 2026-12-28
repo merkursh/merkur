@@ -370,7 +370,7 @@ answers seconds late, prove liveness and rank nothing. Display ACK round trips n
 choice.
 
 Each provider's figure is its propagation floor: the lowest sample within `FLOOR_WINDOW_MS`
-(10 s, five heartbeat rounds, `packages/merkur-client/src/session/path_selection.rs`), kept by
+(20 s, five heartbeat rounds, `packages/merkur-client/src/session/path_selection.rs`), kept by
 a windowed minimum filter. A wake-up, a queue or a busy worker only raises a sample, so the
 floor ignores them; a route that really slowed rises once its old minimum leaves the window, and
 a move to another network restarts every floor. The lower floor carries the session, an exact
@@ -516,6 +516,21 @@ can stay open in the browser with a datagram write that never settles. The brows
 datagrams on one lane per carrier (`apps/web/src/transport/carrier-datagram-lanes.ts`): a stalled
 write holds only that carrier's later datagrams, and the candidate dial, account requests, and
 every other carrier's traffic proceed.
+
+An idle session exchanges one question and one answer every `HEARTBEAT_INTERVAL_MS` (4 s). The
+browser's ping is a datagram and the daemon answers with one. The next ping on that path echoes the
+clock of the answer and how long the browser held it, which completes the daemon's round trip too, so
+the daemon pings only a path that completed none for `PATH_HEARTBEAT_INTERVAL_MS` (5 s), or at once
+when a ping echoes nothing although an answer went out.
+
+One lost datagram must not start a candidate. An answer that has not come when it was expected is
+asked for again on the reliable stream, inside the same deadline, and the daemon answers a ping from
+the stream there as well as by datagram. Where a second answer would come only past the deadline
+(`Heartbeat::second_answer_late`: nothing measured yet, or an answer expected later than half the
+RTO) the first ping goes on the stream, as every relay ping does once the session has lost something
+(`has_lost`) or a deadline has lapsed. An adopted direct path's ping always does, because an answer
+missing there retires the path. Both ends of a relay connection send a QUIC keep-alive only
+after 12 s without other traffic, inside the 30 s idle timeout.
 
 The steady tick and the probe ladder send CTRL pings. An input emit arms the deadline and sends no
 ping: the display frame that states the input, or its input ACK, is the proof. That frame is
@@ -1316,7 +1331,7 @@ interpreting it.
 | --- | --- | --- |
 | `0x00` | Signaling | Plaintext, reliable: capability, delegation proof, ML-KEM authentication, signed daemon response, Noise bootstrap, path-management JSON |
 | `0x01` | PTY input | Noise-sealed `input_run`s of input records and the inline 8-byte input ACK, on the datagram lane, and on the reliable stream too when no datagram holds them or the path has lost something. The ACK is sent only for input no display frame states within `ECHO_WAIT_MS` (5 ms) |
-| `0x02` | Control | Reliable Noise-sealed heartbeat pings, pong twins, resize, geometry ownership, display resume/resync, session control and typed terminal title/bell/notification/clipboard events; the pong's RTT-sample copy is a datagram |
+| `0x02` | Control | Noise-sealed heartbeat pings and pongs, as datagrams or, on a path that has lost something, reliably too; reliable resize, geometry ownership, display resume/resync, session control and typed terminal title/bell/notification/clipboard events; the pong's RTT-sample copy is a datagram |
 | `0x03` | Display datagram | Low-latency sealed row deltas with FEC repair |
 | `0x04` | Display commit | Reliable sealed snapshots, jumbo rows, and repair |
 | `0x05` | Display ACK | Sealed selective datagram acknowledgements; the same body rides control when reliable delivery is needed. Its short datagrams carry input runs too |

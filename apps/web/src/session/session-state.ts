@@ -40,15 +40,15 @@ export interface ConnectionQuality {
 }
 
 // Display recovery marks the waveform and readout amber even when RTT is low.
-// Spans ~2 heartbeats (2s each).
+// Spans one heartbeat (4s) and a little.
 const RESYNC_DEGRADE_WINDOW_MS = 5_000;
 
 /**
- * How far back the RTT floor looks. Four heartbeats: long enough that one
+ * How far back the RTT floor looks. Three heartbeats: long enough that one
  * scheduling spike under heavy output cannot raise the floor, short enough that
  * a genuinely slower path is reflected within a couple of samples.
  */
-const RTT_FLOOR_WINDOW_MS = 8_000;
+const RTT_FLOOR_WINDOW_MS = 12_000;
 
 interface SessionStateStoreContext {
   onDormantChange?(isDormant: boolean): void;

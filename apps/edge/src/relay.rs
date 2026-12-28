@@ -87,8 +87,10 @@ mod finite_tests;
 #[path = "relay_liveness_tests.rs"]
 mod liveness_tests;
 
-/// Keep-alive / idle policy mirrored from the daemon WT server.
-const KEEP_ALIVE: Duration = Duration::from_secs(4);
+/// Keep-alive / idle policy mirrored from the daemon WT server. Two keep-alives fit in the idle
+/// time, so one may be lost, and the 30 s after which NATs commonly forget a mapping is never
+/// reached. Whether the other end is there is the heartbeat's question, not this one's.
+const KEEP_ALIVE: Duration = Duration::from_secs(12);
 const MAX_IDLE: Duration = Duration::from_secs(30);
 /// Keep only a small newest-wins QUIC datagram window. Quinn's default 1 MiB
 /// queue can turn transient edge congestion into visibly stale terminal state;

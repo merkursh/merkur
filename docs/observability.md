@@ -140,7 +140,7 @@ likely a change of consent as a regression.
 ### The link report and the upgrade report
 
 The link report says how a working session feels. One report is posted per transport
-heartbeat projection (`TRANSPORT_HEARTBEAT_INTERVAL_MS`, 2 s), plus a flush when the page is
+heartbeat projection (`TRANSPORT_HEARTBEAT_INTERVAL_MS`, 4 s), plus a flush when the page is
 hidden and on teardown. A projection reaches the main thread at every heartbeat round trip, and
 typing arms pings of its own, so a report per projection would send the server one request per
 keystroke round trip, timed by the keystroke. The session core therefore counts the first round
@@ -244,7 +244,7 @@ pinned by test in both directions, because the backend counts a field the first 
 sees one. A few derived quantities are worth knowing how to read:
 
 - **Keystroke residual.** `input_ack` carries `network_rtt_ms`, the windowed minimum of the
-  heartbeat RTT (`RTT_FLOOR_WINDOW_MS`, 8 s). `(ack.at_ms - sent.at_ms) - network_rtt_ms`
+  heartbeat RTT (`RTT_FLOOR_WINDOW_MS`, 12 s). `(ack.at_ms - sent.at_ms) - network_rtt_ms`
   is an upper bound on the non-network cost of that keystroke. The field is absent, never
   zero, when unmeasured.
 - **Resyncs.** `display_resync` is written each time the terminal worker abandons its

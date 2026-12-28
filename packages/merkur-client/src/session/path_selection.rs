@@ -5,7 +5,7 @@ use crate::liveness::PathKind;
 /// A budget from measured inputs: the window outlasts the longest delay a sample carries that
 /// the path itself does not (a sleeping cellular radio's paging wake, about 1–2 s; a display
 /// burst queued ahead of the pong) and stays short enough to follow a re-route. Five paired
-/// rounds at `HEARTBEAT_INTERVAL_MS`; BBR's min-RTT filter uses the same 10 s.
+/// rounds at `HEARTBEAT_INTERVAL_MS`: with three, the measured wake spikes below moved the choice.
 pub(super) const FLOOR_WINDOW_MS: u64 = 5 * super::HEARTBEAT_INTERVAL_MS;
 /// The readout's smoothing; selection never reads it.
 const RTT_EWMA_ALPHA: f64 = 0.3;
