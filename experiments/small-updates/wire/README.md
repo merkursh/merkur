@@ -8,25 +8,26 @@ rules below, in one tree. Same path, client and recordings as the scoreboard fur
 
 | Recording | Down: Mosh | Merkur | | Up: Mosh | Merkur | | Screens: Mosh, Merkur |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| typing in bash | 73,347 (637) | 57,109 (649) | 0.78 | 55,498 (529) | 71,518 (853) | 1.29 | 330, 417 |
-| typing in Cyrillic | 56,452 (500) | 43,180 (528) | 0.76 | 43,377 (415) | 54,520 (645) | 1.26 | 251, 296 |
-| fast typist | 82,409 (722) | 57,933 (675) | 0.70 | 58,227 (550) | 87,744 (1,059) | 1.51 | 441, 521 |
-| nvim insert | 59,285 (388) | 57,259 (426) | 0.97 | 32,312 (311) | 53,080 (547) | 1.64 | 198, 447 |
-| vim motions | 24,610 (166) | 22,389 (225) | 0.91 | 19,604 (192) | 24,873 (283) | 1.27 | 94, 134 |
-| input line of a TUI | 49,595 (387) | 42,764 (416) | 0.86 | 28,772 (280) | 43,137 (505) | 1.50 | 239, 291 |
-| password | 12,656 (116) | 12,744 (153) | 1.01 | 11,866 (117) | 17,538 (208) | 1.48 | 39, 92 |
-| spinner | 47,390 (376) | 40,369 (452) | 0.85 | 18,393 (188) | 40,065 (477) | 2.18 | 376, 398 |
-| gradient | 567,392 (470) | 72,634 (83) | 0.13 | 2,758 (29) | 8,339 (75) | 3.02 | 54, 107 |
-| git log | 23,655 (89) | 32,653 (115) | 1.38 | 10,306 (101) | 14,485 (151) | 1.41 | 45, 107 |
-| status clock | 16,096 (129) | 27,555 (330) | 1.71 | 12,202 (128) | 20,131 (243) | 1.65 | 128, 139 |
-| btop | 8,749 (22) | 15,289 (94) | 1.75 | 2,029 (21) | 9,391 (103) | 4.63 | 21, 50 |
-| bat | 3,785 (4) | 7,788 (18) | 2.06 | 191 (2) | 2,796 (29) | 14.6 | 4, 20 |
-| flood | 6,078 (7) | 27,884 (33) | 4.59 | 193 (2) | 4,282 (41) | 22.2 | 6, 38 |
-| idle, 62 s | 2,782 (27) | 11,441 (117) | 4.11 | 2,714 (28) | 10,430 (136) | 3.84 | 4, 7 |
+| typing in bash | 73,347 (637) | 51,682 (594) | 0.70 | 55,498 (529) | 68,088 (791) | 1.23 | 330, 434 |
+| typing in Cyrillic | 56,452 (500) | 38,975 (492) | 0.69 | 43,377 (415) | 51,573 (598) | 1.19 | 251, 312 |
+| fast typist | 82,409 (722) | 54,052 (639) | 0.66 | 58,227 (550) | 86,261 (1,015) | 1.48 | 441, 534 |
+| nvim insert | 59,285 (388) | 55,568 (396) | 0.94 | 32,312 (311) | 49,200 (494) | 1.52 | 198, 476 |
+| vim motions | 24,610 (166) | 19,236 (198) | 0.78 | 19,604 (192) | 21,663 (245) | 1.11 | 94, 138 |
+| input line of a TUI | 49,595 (387) | 40,184 (389) | 0.81 | 28,772 (280) | 40,248 (471) | 1.40 | 239, 314 |
+| password | 12,656 (116) | 11,471 (143) | 0.91 | 11,866 (117) | 16,195 (190) | 1.36 | 39, 97 |
+| spinner | 47,390 (376) | 38,267 (437) | 0.81 | 18,393 (188) | 37,067 (442) | 2.02 | 376, 418 |
+| gradient | 567,392 (470) | 81,968 (87) | 0.14 | 2,758 (29) | 8,412 (77) | 3.05 | 54, 114 |
+| git log | 23,655 (89) | 34,542 (102) | 1.46 | 10,306 (101) | 13,011 (129) | 1.26 | 45, 118 |
+| status clock | 16,096 (129) | 23,849 (295) | 1.48 | 12,202 (128) | 15,248 (183) | 1.25 | 128, 147 |
+| btop | 8,749 (22) | 14,281 (74) | 1.63 | 2,029 (21) | 7,680 (79) | 3.79 | 21, 55 |
+| bat | 3,785 (4) | 8,109 (17) | 2.14 | 191 (2) | 2,682 (27) | 14.0 | 4, 20 |
+| flood | 6,078 (7) | 26,353 (31) | 4.34 | 193 (2) | 4,491 (44) | 23.3 | 6, 39 |
+| idle, 62 s | 2,782 (27) | 3,703 (42) | 1.33 | 2,714 (28) | 4,814 (61) | 1.77 | 4, 9 |
 
 These are whole runs at each program's own pace, not screen for screen: where Merkur sends more down it
-also shows more screens, except idle and the clock, where the difference is keepalives. At 3% loss
-typing is 1.00 of Mosh's bytes down and 2.20 up.
+also shows more screens, except idle and the clock, where the difference is pings and their
+acknowledgements. At 3% loss typing in bash is 0.94 of Mosh's bytes down and 2.12 up; editors are 0.97 to
+1.23 down.
 
 Key to screen, ms, 150 letters a run, predictions off (`results/combined-echo.jsonl`). Merkur is in the
 simulator, 60 seeds; Mosh ran in real time, 24 seeds, so a millisecond or two of its delay is the machine's.
@@ -34,12 +35,12 @@ simulator, 60 seeds; Mosh ran in real time, 24 seeds, so a millisecond or two of
 | Loss | | Mosh | Merkur before the first-loss rule | now |
 | --- | --- | --- | --- | --- |
 | 0.5% | p50 | 85.0 | 73.0 | 73.0 |
-| 0.5% | p95 | 90.6 | 74.3 | 74.4 |
-| 0.5% | p99 | 146.2 | 77.7 | 81.7 |
-| 0.5% | max | 215.4 | 122.0 | 145.7 |
-| 3% | p95 | 137.0 | 93.2 | 94.5 |
-| 3% | p99 | 263.1 | 162.9 | 177.0 |
-| 3% | max | 344.3 | 203.8 | 212.0 |
+| 0.5% | p95 | 90.6 | 74.3 | 74.6 |
+| 0.5% | p99 | 146.2 | 77.7 | 81.0 |
+| 0.5% | max | 215.4 | 122.0 | 144.7 |
+| 3% | p95 | 137.0 | 93.2 | 100.2 |
+| 3% | p99 | 263.1 | 162.9 | 170.3 |
+| 3% | max | 344.3 | 203.8 | 209.2 |
 
 - **A key's second datagrams start with the first loss.** Its copy on the reliable stream, and its echo's
   spare, are sent once the session has seen anything go missing, and from then on. In typing they and their
@@ -150,8 +151,10 @@ shipped by [koh](https://docs.rs/crate/koh/0.9.0).
 - **Up, everywhere.** A key costs Mosh 1.6 packets and Merkur about 2.5: the key, and an ACK
   for each display datagram. A QUIC DATAGRAM must itself be acknowledged, which Mosh's need not.
 - **Idle.** An answer must itself be acknowledged, and two more connections are kept alive every 12 s.
-- **Floods and pagers.** Mosh shows 6 screens where Merkur shows 33. Per screen Merkur sends less of
-  the gradient and more of the text ones.
+- **Floods and pagers, in total.** Mosh shows 6 screens of the flood where Merkur shows 39. Bytes down
+  over screens shown, Mosh and Merkur: flood 1,013 and 676, `bat` 946 and 405, git log 526 and 293, btop 417
+  and 258, typing in bash 222 and 119. Only the status clock costs more so, 126 and 162: alone on the
+  path, a screen of it takes two packets down, the second for QUIC's acknowledgements, and Mosh's one.
 - **After 15 s of silence.** The daemon closes its own healthy tunnel to the edge when the browser
   has been quiet that long, so the first key waits for a new one and a new key agreement. Past 30 s
   the browser's QUIC connection has expired too, and only a new handshake brings it back.
