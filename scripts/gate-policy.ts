@@ -154,6 +154,7 @@ export const RULES: readonly Rule[] = [
   {
     name: 'real-helper',
     globs: [
+      'packages/merkur-image-codec/**',
       'packages/merkur-image-worker/**',
       'packages/merkur-graphics/**',
       'packages/merkur-codec/**',

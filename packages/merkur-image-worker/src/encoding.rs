@@ -14,20 +14,30 @@ use merkur_graphics::{
     tile::{TILE_ENCODED_BYTES, TileShape, object_root},
 };
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use tokio::{sync::Notify, task::JoinHandle};
 use zeroize::Zeroize;
 
-/// Resource bound on simultaneously executing/queued native tile jobs, shared
-/// daemon-wide. Two contexts allow independent requests without saturating every
-/// CPU available to PTY, crypto, packet and display work.
-pub const ENCODERS: usize = 2;
+/// Resource bound on reusable encoders, and so on their memory: about 40 MiB.
+const MAX_ENCODERS: usize = 8;
+
+/// Tiles encoded at once, daemon-wide. A budget derived from the CPUs this process may
+/// use: half of them, which leaves the other half to PTY, crypto, packet and display
+/// work, but at least one and at most `MAX_ENCODERS`.
+fn encoders() -> usize {
+    static ENCODERS: OnceLock<usize> = OnceLock::new();
+    *ENCODERS.get_or_init(|| {
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        (cpus / 2).clamp(1, MAX_ENCODERS)
+    })
+}
+
 /// Resource bound for pool synchronization and fixed context slots.
 const POOL_METADATA_BYTES: usize = 4096;
 
-/// One pool context: a reusable encoder and the output span libdeflate writes into.
+/// One pool context: a reusable encoder and the output span it writes into.
 struct Context {
     encoder: Encoder,
     output: WipeBuffer,
@@ -50,26 +60,35 @@ pub enum Refusal {
 }
 
 impl Pool {
-    pub const fn charge() -> Usage {
+    /// What a pool of this machine's size reserves.
+    pub fn charge() -> Usage {
+        Self::charge_for(encoders())
+    }
+
+    const fn charge_for(encoders: usize) -> Usage {
         Usage {
-            bytes: ENCODERS * (tile::ENCODER_BYTES + TILE_ENCODED_BYTES) + POOL_METADATA_BYTES,
-            objects: 2 * ENCODERS + 1,
+            bytes: encoders * (tile::ENCODER_BYTES + TILE_ENCODED_BYTES) + POOL_METADATA_BYTES,
+            objects: 2 * encoders + 1,
         }
     }
 
     /// Allocation/initialization runs off the async owner. A cancelled constructor
     /// retains admission until the blocking initialization actually retires.
     pub async fn new(budget: &Budget) -> Option<Self> {
-        let mut metadata = budget.reserve(Self::charge())?;
+        Self::with(budget, encoders()).await
+    }
+
+    async fn with(budget: &Budget, encoders: usize) -> Option<Self> {
+        let mut metadata = budget.reserve(Self::charge_for(encoders))?;
         tokio::task::spawn_blocking(move || {
-            let mut idle = Vec::with_capacity(ENCODERS);
-            for _ in 0..ENCODERS {
+            let mut idle = Vec::with_capacity(encoders);
+            for _ in 0..encoders {
                 idle.push(Context {
                     encoder: Encoder::new(metadata.split(Encoder::charge())?)?,
                     output: WipeBuffer(vec![0; TILE_ENCODED_BYTES]),
                 });
             }
-            // The remainder covers pool metadata and both output spans.
+            // The remainder covers pool metadata and the output spans.
             Some(Self(Arc::new(State {
                 idle: Mutex::new(idle),
                 available: Notify::new(),
@@ -186,9 +205,8 @@ impl CheckedOut {
                         Refusal::Tile
                     }
                 })?;
-            // Only a completed encode wrote the span, and only its encoded prefix:
-            // libdeflate cannot overflow it, and a final word flush past the stream
-            // lands in the Adler-32 and IDAT CRC. Every exit below wipes that prefix.
+            // Only a completed encode wrote the span, and it left only its object there.
+            // Every exit below wipes that prefix.
             let encoded = Encoded(&mut output.0[..len]);
             if stopped() {
                 return Err(Refusal::Retired);
@@ -316,6 +334,8 @@ mod tests {
     };
     use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+    /// The tests hold every context at once, so their pool does not follow the machine.
+    const CONTEXTS: usize = 2;
     const EMPTY: Usage = Usage {
         bytes: 0,
         objects: 0,
@@ -369,7 +389,7 @@ mod tests {
         Pixels::new(1, 1, vec![27, 81, 243, 127].into()).unwrap()
     }
 
-    /// Incompressible pixels: every tile is close to its maximum encoded length.
+    /// Incompressible pixels: a tile codes about as badly as one can.
     fn noise(width: u32, height: u32, seed: u64) -> Pixels {
         let mut state = seed | 1;
         let mut rgba = vec![0; width as usize * height as usize * 4];
@@ -387,9 +407,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn levels_keep_clipped_edge_gutters_and_refusals_return_the_credit() {
+    async fn a_pool_fits_exactly_what_it_reserves() {
         let workspace = Budget::new(Pool::charge());
         let pool = Pool::new(&workspace).await.unwrap();
+        assert_eq!(pool.0.idle.lock().unwrap().len(), encoders());
+        assert!((1..=MAX_ENCODERS).contains(&encoders()));
+        assert_eq!(workspace.used(), Some(Pool::charge()));
+    }
+
+    #[tokio::test]
+    async fn levels_keep_clipped_edge_gutters_and_refusals_return_the_credit() {
+        let workspace = Budget::new(Pool::charge_for(CONTEXTS));
+        let pool = Pool::with(&workspace, CONTEXTS).await.unwrap();
         let storage = storage();
         let rgba = [255, 0, 0, 255].repeat(513 * 3);
         let (_scene, source) = source(&storage, Pixels::new(513, 3, rgba.into()).unwrap());
@@ -424,8 +453,8 @@ mod tests {
 
     #[tokio::test]
     async fn four_hundred_resident_sources_serve_every_cold_tile() {
-        let workspace = Budget::new(Pool::charge());
-        let pool = Pool::new(&workspace).await.unwrap();
+        let workspace = Budget::new(Pool::charge_for(CONTEXTS));
+        let pool = Pool::with(&workspace, CONTEXTS).await.unwrap();
         let storage = storage();
         let mut scene = Scene::new(TerminalIncarnation([1; 16]), storage.clone());
         let mut ingest = Ingest::new(4096);
@@ -470,12 +499,12 @@ mod tests {
     #[tokio::test]
     async fn retirement_revokes_encoding_but_not_an_encoded_tile() {
         let too_small = Budget::new(Usage {
-            bytes: Pool::charge().bytes - 1,
-            objects: Pool::charge().objects,
+            bytes: Pool::charge_for(CONTEXTS).bytes - 1,
+            objects: Pool::charge_for(CONTEXTS).objects,
         });
-        assert!(Pool::new(&too_small).await.is_none());
-        let workspace = Budget::new(Pool::charge());
-        let pool = Pool::new(&workspace).await.unwrap();
+        assert!(Pool::with(&too_small, CONTEXTS).await.is_none());
+        let workspace = Budget::new(Pool::charge_for(CONTEXTS));
+        let pool = Pool::with(&workspace, CONTEXTS).await.unwrap();
         let storage = storage();
         let (mut scene, source) = source(&storage, pixel());
         let credits = Arc::new(Semaphore::new(2));
@@ -505,8 +534,8 @@ mod tests {
 
     #[tokio::test]
     async fn reencoding_is_byte_identical_across_contexts() {
-        let workspace = Budget::new(Pool::charge());
-        let pool = Pool::new(&workspace).await.unwrap();
+        let workspace = Budget::new(Pool::charge_for(CONTEXTS));
+        let pool = Pool::with(&workspace, CONTEXTS).await.unwrap();
         let storage = storage();
         let (_scene, source) = source(&storage, noise(300, 200, 7));
         let credits = Arc::new(Semaphore::new(3));
@@ -533,14 +562,14 @@ mod tests {
 
     #[tokio::test]
     async fn returned_contexts_keep_no_image_bytes() {
-        let workspace = Budget::new(Pool::charge());
-        let pool = Pool::new(&workspace).await.unwrap();
+        let workspace = Budget::new(Pool::charge_for(CONTEXTS));
+        let pool = Pool::with(&workspace, CONTEXTS).await.unwrap();
         let storage = storage();
         let gradient: Vec<u8> = (0..300 * 200)
             .flat_map(|i: u32| [(i % 300) as u8, (i / 300) as u8, 64, 255])
             .collect();
         let credits = Arc::new(Semaphore::new(2));
-        // Stored, Huffman and passthrough blocks, at full and reduced resolution.
+        // Busy, smooth and tiny tiles, at full and reduced resolution.
         for (pixels, level) in [
             (noise(300, 200, 11), 0),
             (noise(300, 200, 13), 1),
@@ -563,8 +592,11 @@ mod tests {
             }
             // Both tiles are live, yet neither idle context's span holds a byte of them.
             let idle = pool.0.idle.lock().unwrap();
-            assert_eq!(idle.len(), ENCODERS);
-            assert!(idle.iter().all(|context| context.encoder.scratch_is_clear()));
+            assert_eq!(idle.len(), CONTEXTS);
+            assert!(
+                idle.iter()
+                    .all(|context| context.encoder.scratch_is_clear())
+            );
             assert!(
                 idle.iter()
                     .all(|context| context.output.0.iter().all(|byte| *byte == 0))
@@ -574,8 +606,8 @@ mod tests {
 
     #[tokio::test]
     async fn interrupted_reduction_returns_no_source_rows_to_the_pool() {
-        let workspace = Budget::new(Pool::charge());
-        let pool = Pool::new(&workspace).await.unwrap();
+        let workspace = Budget::new(Pool::charge_for(CONTEXTS));
+        let pool = Pool::with(&workspace, CONTEXTS).await.unwrap();
         let pixels = noise(2048, 2048, 17);
         for panic in [false, true] {
             let context = pool.0.idle.lock().unwrap().pop().unwrap();
@@ -602,8 +634,11 @@ mod tests {
             assert_eq!(result.is_err(), panic);
             assert_eq!(visits, 20);
             let idle = pool.0.idle.lock().unwrap();
-            assert_eq!(idle.len(), ENCODERS);
-            assert!(idle.iter().all(|context| context.encoder.scratch_is_clear()));
+            assert_eq!(idle.len(), CONTEXTS);
+            assert!(
+                idle.iter()
+                    .all(|context| context.encoder.scratch_is_clear())
+            );
         }
     }
 
@@ -613,8 +648,8 @@ mod tests {
             .max_blocking_threads(1)
             .build()
             .unwrap();
-        let workspace = Budget::new(Pool::charge());
-        let pool = runtime.block_on(Pool::new(&workspace)).unwrap();
+        let workspace = Budget::new(Pool::charge_for(CONTEXTS));
+        let pool = runtime.block_on(Pool::with(&workspace, CONTEXTS)).unwrap();
         let storage = storage();
         let (mut scene, source) = source(&storage, pixel());
         let charged = storage.used();
@@ -651,7 +686,7 @@ mod tests {
         drop(source);
         crate::retirement::drain();
         assert_eq!(credits.available_permits(), 1);
-        assert_eq!(workspace.used(), Some(Pool::charge()));
+        assert_eq!(workspace.used(), Some(Pool::charge_for(CONTEXTS)));
         assert_eq!(storage.used(), charged);
         release_tx.send(()).unwrap();
         runtime.block_on(blocker).unwrap();

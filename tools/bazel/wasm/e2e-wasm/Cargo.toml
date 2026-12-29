@@ -28,7 +28,7 @@ workspace = true
 
 [workspace]
 resolver = "3"
-members = ["crates/alacritty-terminal-patch","crates/merkur-authorization","crates/merkur-client","crates/merkur-codec","crates/merkur-e2e","crates/merkur-edge-protocol","crates/merkur-fec","crates/merkur-graphics","crates/merkur-wire","crates/vte-patch"]
+members = ["crates/alacritty-terminal-patch","crates/merkur-authorization","crates/merkur-client","crates/merkur-codec","crates/merkur-e2e","crates/merkur-edge-protocol","crates/merkur-fec","crates/merkur-graphics","crates/merkur-image-codec","crates/merkur-wire","crates/vte-patch"]
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(merkur_fuzz)", "cfg(merkur_libfuzzer)", "cfg(fuzzing_libfuzzer)", "cfg(kani)", "cfg(merkur_sim)"] }

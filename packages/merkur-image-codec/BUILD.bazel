@@ -1,0 +1,71 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//cargo:defs.bzl", "extract_cargo_lints")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_doc_test", "rust_library", "rust_test")
+load("//tools/bazel:files.bzl", "package_files")
+
+package(default_visibility = ["//visibility:public"])
+
+package_files()
+
+# The crate's sources, which the browser builds in `//tools/bazel/wasm` compile too.
+filegroup(
+    name = "srcs",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+# The table every tile starts from, which the crate embeds.
+filegroup(
+    name = "embedded",
+    srcs = ["src/start.bin"],
+)
+
+exports_files(["src/lib.rs"])
+
+extract_cargo_lints(
+    name = "lints",
+    manifest = "Cargo.toml",
+    workspace = "//:Cargo.toml",
+)
+
+rust_library(
+    name = "merkur_image_codec",
+    srcs = [":srcs"],
+    aliases = aliases(),
+    compile_data = [":embedded"],
+    lint_config = ":lints",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "unit",
+    crate = ":merkur_image_codec",
+    lint_config = ":lints",
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test(
+    name = "objects",
+    srcs = ["tests/objects.rs"],
+    lint_config = ":lints",
+    deps = [":merkur_image_codec"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_doc_test(
+    name = "doc",
+    crate = ":merkur_image_codec",
+)
+
+rust_binary(
+    name = "train",
+    srcs = ["examples/train.rs"],
+    lint_config = ":lints",
+    deps = [":merkur_image_codec"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)

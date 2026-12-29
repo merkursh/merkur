@@ -132,7 +132,7 @@ Build commands produce the same artifacts CI ships:
 | `bun run build:server` | Compiles `apps/server/src/index.ts` to a Bun executable. |
 | `bun run build:daemon` | This platform's release archive (`bazel build --config=release //tools/bazel/release:daemon`): the compiled CLI, the profile-guided dataplane, the image worker and the terminal client. |
 | `bun run build:native` | `merkur-dataplane`, `merkur-image-worker` and `merkur-tui` into apps/daemon/dist, `merkur-edge`, `delay_proxy` and `bulk_competitor` into apps/edge/dist, `merkur-keyd` into apps/keyd/dist, and the terminal client's live driver, `interactive_live`, into apps/tui/dist, through Bazel in the release profile (`bazel run //tools/bazel/native:sync`). |
-| `bun run build:wasm` | The terminal, end-to-end crypto, graphics and codec-probe WASM packages, through Bazel (`bazel run //tools/bazel/wasm:sync`), copied where the web app, the server and Bun import them. |
+| `bun run build:wasm` | The terminal, end-to-end crypto and image tile decoder WASM packages, through Bazel (`bazel run //tools/bazel/wasm:sync`), copied where the web app, the server and Bun import them. |
 | `bun run build:wasm-workspaces` | Regenerates each WASM package's own Cargo workspace and lock (`tools/bazel/wasm/<package>`) after a manifest or `Cargo.lock` change. |
 
 Bazel builds each WASM package in Cargo's release profile from a crate hub of its own: a

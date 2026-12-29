@@ -8,15 +8,9 @@ import type { ImageScene, TileDemand } from './scene';
 // stages would: select the edges, interpolate texture coordinates, sample with
 // a clamp-to-edge linear filter, and blend with the recorded factors.
 
-/** Straight-alpha RGBA in [0, 1]: the terminal worker decodes tiles with
- * `premultiplyAlpha: 'none'`, so this is what reaches `offer`. */
-interface FakeBitmap {
-  readonly width: number;
-  readonly height: number;
-  readonly rgba: Float64Array;
-  closed: number;
-  close(): void;
-}
+/** Premultiplied RGBA, as a graphics worker leaves it, but in [0, 1] so the
+ * 8-bit steps of real tiles do not blur what a test measures. */
+type FakePixels = Float64Array;
 
 interface FakePage {
   readonly width: number;
@@ -53,7 +47,7 @@ afterEach(() => {
 
 function fakeGpu() {
   const memory = new Map<object, Uint8Array>();
-  const copies: GPUCopyExternalImageDestInfo[] = [];
+  const copies: GPUTexelCopyTextureInfo[] = [];
   const pipelines: GPURenderPipelineDescriptor[] = [];
   const samplers: (GPUSamplerDescriptor | undefined)[] = [];
   const shaders: string[] = [];
@@ -112,26 +106,23 @@ function fakeGpu() {
       ) {
         bytes(buffer).set(new Uint8Array(data, dataOffset, size), offset);
       },
-      copyExternalImageToTexture(
-        source: GPUCopyExternalImageSourceInfo,
-        destination: GPUCopyExternalImageDestInfo,
+      writeTexture(
+        destination: GPUTexelCopyTextureInfo,
+        data: FakePixels,
+        layout: GPUTexelCopyBufferLayout,
         size: number[],
       ) {
         copies.push(destination);
-        const bitmap = source.source as unknown as FakeBitmap;
         const page = destination.texture as unknown as FakePage;
         const [x = 0, y = 0, layer = 0] = destination.origin as number[];
         const [width = 0, height = 0] = size;
+        const stride = layout.bytesPerRow ?? 0;
+        expect(data.length).toBe(stride * height);
         for (let row = 0; row < height; row++)
-          for (let column = 0; column < width; column++) {
-            const from = (row * bitmap.width + column) * 4;
-            const to = ((layer * page.height + y + row) * page.width + x + column) * 4;
-            const alpha = bitmap.rgba[from + 3] ?? 0;
-            const scale = destination.premultipliedAlpha === true ? alpha : 1;
-            for (let channel = 0; channel < 3; channel++)
-              page.texels[to + channel] = (bitmap.rgba[from + channel] ?? 0) * scale;
-            page.texels[to + 3] = alpha;
-          }
+          page.texels.set(
+            data.subarray(row * stride, row * stride + width * 4),
+            ((layer * page.height + y + row) * page.width + x) * 4,
+          );
       },
     },
   };
@@ -249,17 +240,9 @@ function sourceImage(width: number, height: number, seed: number): Float64Array 
   return rgba;
 }
 
-function bitmap(width: number, height: number, rgba = new Float64Array(width * height * 4)) {
-  const result: FakeBitmap = {
-    width,
-    height,
-    rgba,
-    closed: 0,
-    close() {
-      result.closed++;
-    },
-  };
-  return result;
+/** The pixels as `offer` takes them: the compositor hands them on without reading one. */
+function offered(pixels: FakePixels): Uint8Array<ArrayBuffer> {
+  return pixels as unknown as Uint8Array<ArrayBuffer>;
 }
 
 /** A level-zero tile as the image worker's pyramid encodes it: the interior
@@ -271,8 +254,8 @@ function tile(
   height: number,
   demand: TileDemand,
   gutters: 'neighbour' | 'empty',
-): FakeBitmap {
-  const result = bitmap(demand.width, demand.height);
+): FakePixels {
+  const result = new Float64Array(demand.width * demand.height * 4);
   for (let row = 0; row < demand.height; row++)
     for (let column = 0; column < demand.width; column++) {
       const gutter =
@@ -280,27 +263,25 @@ function tile(
       if (gutter && gutters === 'empty') continue;
       const x = Math.min(width - 1, Math.max(0, demand.x * 256 + column - 1));
       const y = Math.min(height - 1, Math.max(0, demand.y * 256 + row - 1));
-      result.rgba.set(
-        source.subarray((y * width + x) * 4, (y * width + x) * 4 + 4),
+      const [red = 0, green = 0, blue = 0, alpha = 0] = source.subarray((y * width + x) * 4);
+      result.set(
+        [red * alpha, green * alpha, blue * alpha, alpha],
         (row * demand.width + column) * 4,
       );
     }
   return result;
 }
 
-/** Offer every demanded tile and let each prepare upload one, as successive
- * frames do. */
+/** Offer every demanded tile and prepare frames until each is uploaded. */
 function upload(
   compositor: GraphicsCompositor,
   scene: ImageScene,
-  make: (demand: TileDemand) => FakeBitmap,
+  make: (demand: TileDemand) => FakePixels,
 ): void {
   for (const demand of scene.tiles)
-    expect(compositor.offer(demand.key, make(demand) as unknown as ImageBitmap)).toBe(true);
-  for (const demand of scene.tiles) {
-    compositor.prepare();
-    expect(compositor.hasTile(demand.key)).toBe(true);
-  }
+    expect(compositor.offer(demand.key, offered(make(demand)))).toBe(true);
+  while (compositor.prepare().uploaded.length > 0);
+  for (const demand of scene.tiles) expect(compositor.hasTile(demand.key)).toBe(true);
 }
 
 function record(compositor: GraphicsCompositor): FakeDraw[] {
@@ -582,7 +563,7 @@ test('16.16 fractional cell metrics tile a placement exactly: neighbours share f
     const scene = sceneFixture(rows, cellWidth, cellHeight);
     expect(compositor.setScene(scene)).toBe(true);
     // Only resident tiles draw; their pixels are irrelevant to coverage.
-    upload(compositor, scene, (demand) => bitmap(demand.width, demand.height));
+    upload(compositor, scene, ({ width, height }) => new Float64Array(width * height * 4));
     // Shared boundaries are one value in the scene and one f32 as drawn.
     const outer = exactGrid(scene.quads);
     const drawn = exactGrid(instances(gpu, record(compositor)));
@@ -613,7 +594,7 @@ function exactGrid(
   return [xs[0], xs.at(-1), ys[0], ys.at(-1)].map((edge) => edge ?? Number.NaN);
 }
 
-test('straight-alpha tiles premultiply on upload and composite without hidden colour', async () => {
+test('premultiplied tiles composite without hidden colour', async () => {
   const { gpu, compositor } = await harness();
   // Opaque red, transparent texel hiding pure green, half-transparent blue,
   // opaque white: a straight-alpha filter would bleed the green into red.
@@ -640,9 +621,7 @@ test('straight-alpha tiles premultiply on upload and composite without hidden co
   );
   expect(compositor.setScene(scene)).toBe(true);
   upload(compositor, scene, (demand) => tile(source, 4, 1, demand, 'neighbour'));
-  expect(gpu.copies.map((copy) => [copy.premultipliedAlpha, copy.colorSpace])).toEqual([
-    [true, 'srgb'],
-  ]);
+  expect(gpu.copies).toHaveLength(1);
   const blend = gpu.pipelines[0]?.fragment?.targets[0]?.blend;
   const over: GPUBlendComponent = {
     srcFactor: 'one',
@@ -708,9 +687,8 @@ test('failed atlas admission rolls back before a smaller whole scene is admitted
   expect(Math.max(...scene.quads.map((quad) => quad.right))).toBe(8192);
 });
 
-test('a replaced compositor closes late tiles and its completion wakes nothing', async () => {
-  const { compositor, wakes } = await harness();
-  const demand = (key: string): TileDemand => ({
+function square(key: string, side: number): TileDemand {
+  return {
     key,
     asset: 'tile',
     authority: new Uint8Array(32),
@@ -719,27 +697,57 @@ test('a replaced compositor closes late tiles and its completion wakes nothing',
     level: 0,
     x: 0,
     y: 0,
-    width: 3,
-    height: 3,
-  });
-  expect(compositor.setScene({ tiles: [demand('first'), demand('second')], quads: [] })).toBe(true);
-  const first = bitmap(3, 3);
-  const second = bitmap(3, 3);
-  expect(compositor.offer('first', first as unknown as ImageBitmap)).toBe(true);
-  expect(compositor.offer('second', second as unknown as ImageBitmap)).toBe(true);
-  expect(compositor.prepare().uploaded).toBe('first');
-  expect(first.closed).toBe(1);
-  // While alive, the submission's completion wakes the owner for the queue.
-  const alive = compositor.submitted();
+    width: side,
+    height: side,
+  };
+}
+
+test('one submission uploads tiles to its byte budget and completion wakes the rest', async () => {
+  const { gpu, compositor, wakes } = await harness();
+  const keys = Array.from({ length: 33 }, (_, index) => `tile${index}`);
+  expect(compositor.setScene({ tiles: keys.map((key) => square(key, 258)), quads: [] })).toBe(true);
+  const pixels = new Uint8Array(258 * 258 * 4);
+  for (const [index, key] of keys.entries()) {
+    expect(compositor.offerSpace()).toBe(32 - index);
+    expect(compositor.wantsTile(key)).toBe(true);
+    // The last finds the queue full and stays wanted.
+    expect(compositor.offer(key, pixels)).toBe(index < 32);
+    expect(compositor.wantsTile(key)).toBe(index === 32);
+  }
   const before = wakes();
-  alive?.();
-  expect(wakes()).toBe(before + 1);
-  expect(compositor.prepare().uploaded).toBe('second');
+  const frames: number[] = [];
+  for (;;) {
+    const work = compositor.prepare();
+    const completion = compositor.submitted();
+    if (work.uploaded.length === 0) {
+      expect(completion).toBeNull();
+      break;
+    }
+    expect(work.bytes).toBe(work.uploaded.length * pixels.length);
+    frames.push(work.uploaded.length);
+    completion?.();
+  }
+  expect(frames).toEqual([15, 15, 2]);
+  // Nothing is left to upload after the last, so only two completions wake a frame.
+  expect(wakes()).toBe(before + 2);
+  expect(gpu.copies).toHaveLength(32);
+  expect(compositor.offerSpace()).toBe(32);
+});
+
+test('a replaced compositor takes no late tile and its completion wakes nothing', async () => {
+  const { compositor, wakes } = await harness();
+  const side = 258;
+  const keys = Array.from({ length: 16 }, (_, index) => `tile${index}`);
+  expect(compositor.setScene({ tiles: keys.map((key) => square(key, side)), quads: [] })).toBe(
+    true,
+  );
+  const pixels = new Uint8Array(side * side * 4);
+  for (const key of keys) expect(compositor.offer(key, pixels)).toBe(true);
+  expect(compositor.prepare().uploaded).toHaveLength(15);
+  const before = wakes();
   const completion = compositor.submitted();
   compositor.destroy();
-  const late = bitmap(3, 3);
-  expect(compositor.offer('first', late as unknown as ImageBitmap)).toBe(false);
-  expect(late.closed).toBe(1);
+  expect(compositor.offer('tile0', pixels)).toBe(false);
   completion?.();
-  expect(wakes()).toBe(before + 1);
+  expect(wakes()).toBe(before);
 });

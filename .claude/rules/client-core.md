@@ -85,8 +85,8 @@ WebTransport carrier and the loop.
   While the host records performance evidence (`PERF_ENABLE`), the session tells each
   job's transitions as `Action::GraphicsJob`, an I/O action so its time never waits behind
   host output. A job is told whole or not at all, and ends in the session at `Published`;
-  the browser's transport worker records `consumed` and `retired` once the terminal worker
-  answers for the asset (`client_graphics_consumed`).
+  the browser's transport worker hands the asset over without waiting, and records `consumed`
+  and `retired` once the terminal worker answers for it (`client_graphics_consumed`).
 - Animations (`viewer::playback`) play the daemon's own
   timeline from its manifest, sampled on the daemon's clock, which each datagram heartbeat
   answer maps onto the host's (`Action::GraphicsClock`). The host reports the tiles it

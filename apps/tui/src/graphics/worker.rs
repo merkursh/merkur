@@ -3,6 +3,8 @@
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
+use merkur_image_codec::{Decoder, Header};
+
 use super::*;
 
 static COMPLETED: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -10,8 +12,8 @@ pub(crate) async fn completed() {
     COMPLETED.notified().await;
 }
 
+/// A decoded tile.
 pub(super) struct Source {
-    pub png: Zeroizing<Vec<u8>>,
     pub pixels: Zeroizing<Vec<u8>>,
     pub width: u32,
     pub height: u32,
@@ -38,7 +40,7 @@ enum Job {
     Tile {
         generation: Arc<AtomicBool>,
         key: String,
-        png: Zeroizing<Vec<u8>>,
+        object: Object,
         storage: Lease,
     },
     Raster {
@@ -50,19 +52,25 @@ enum Job {
         storage: Lease,
     },
 }
+/// A verified tile as it was transferred. Its reservation ends with its bytes.
+pub(super) struct Object {
+    pub bytes: Zeroizing<Vec<u8>>,
+    pub header: Header,
+    pub _storage: Lease,
+}
 impl Job {
-    fn run(self) -> Result {
+    fn run(self, decoder: &mut Decoder) -> Result {
         match self {
             Self::Tile {
                 generation,
                 key,
-                png,
+                object,
                 storage,
             } => {
                 let prepared = if generation.load(Ordering::Acquire) {
                     Ok(Prepared::Cancelled)
                 } else {
-                    decode(png, storage).map(|source| Prepared::Tile { key, source })
+                    decode(decoder, &object, storage).map(|source| Prepared::Tile { key, source })
                 };
                 Result {
                     generation,
@@ -124,8 +132,9 @@ impl Worker {
                     }
                 }
                 let _wake = Wake;
+                let mut decoder = Decoder::new();
                 while let Ok(job) = incoming.recv() {
-                    if finished.send(job.run()).is_err() {
+                    if finished.send(job.run(&mut decoder)).is_err() {
                         break;
                     }
                     COMPLETED.notify_one();
@@ -141,13 +150,13 @@ impl Worker {
         &self,
         generation: Arc<AtomicBool>,
         key: String,
-        png: Zeroizing<Vec<u8>>,
+        object: Object,
         storage: Lease,
     ) -> io::Result<()> {
         self.send(Job::Tile {
             generation,
             key,
-            png,
+            object,
             storage,
         })
     }
@@ -193,41 +202,22 @@ impl Drop for Worker {
     }
 }
 
-fn decode(png: Zeroizing<Vec<u8>>, storage: Lease) -> io::Result<Source> {
-    let mut decoder = png::Decoder::new_with_limits(
-        std::io::Cursor::new(&*png),
-        png::Limits {
-            bytes: 4 * 258 * 258 + 264 * 1024,
-        },
-    );
-    decoder.set_ignore_text_chunk(true);
-    decoder.set_ignore_iccp_chunk(true);
-    let mut reader = decoder.read_info().map_err(io::Error::other)?;
-    let info = reader.info();
-    let (width, height) = (info.width, info.height);
-    if !(3..=258).contains(&width)
-        || !(3..=258).contains(&height)
-        || info.color_type != png::ColorType::Rgba
-        || info.bit_depth != png::BitDepth::Eight
-    {
-        return Err(io::Error::other(
-            "verified graphics tile has a noncanonical PNG shape",
-        ));
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a tile's side is at most 258"
+)]
+fn decode(decoder: &mut Decoder, object: &Object, storage: Lease) -> io::Result<Source> {
+    let (width, height) = (object.header.width(), object.header.height());
+    let mut pixels = Zeroizing::new(vec![0; width * height * 4]);
+    let sound = decoder.decode(&object.bytes, &mut pixels);
+    decoder.wipe();
+    if !sound {
+        return Err(io::Error::other("verified graphics tile does not decode"));
     }
-    let mut pixels = Zeroizing::new(vec![0; width as usize * height as usize * 4]);
-    let decoded = reader.next_frame(&mut pixels).map_err(io::Error::other)?;
-    if decoded.buffer_size() != pixels.len() {
-        return Err(io::Error::other(
-            "verified graphics tile has an invalid pixel extent",
-        ));
-    }
-    reader.finish().map_err(io::Error::other)?;
-    drop(reader);
     Ok(Source {
-        png,
         pixels,
-        width,
-        height,
+        width: width as u32,
+        height: height as u32,
         _storage: storage,
     })
 }

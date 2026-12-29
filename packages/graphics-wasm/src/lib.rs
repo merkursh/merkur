@@ -1,120 +1,146 @@
-//! Asset-worker commitment verification, separate from terminal and crypto memory.
-use merkur_graphics::tile::{TileShape, TileVerifier, VERIFY_CHUNK_BYTES};
+//! The browser's tile decoder, in a WASM memory apart from the terminal's and the session's.
+//!
+//! The session's own module has verified an object's commitment and shape before its bytes
+//! reach this one. What leaves is what the compositor's texture holds: sRGB-encoded RGBA whose
+//! colours are multiplied by their alpha.
+use merkur_image_codec::{Decoder, Form, MAX_OBJECT_BYTES, header};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroize;
 
 #[wasm_bindgen]
-pub struct GraphicsAssets {
-    verifier: TileVerifier,
-    manifest: Option<ManifestInput>,
-    input: Box<[u8]>,
-    root: [u8; 32],
+pub struct TileDecoder {
+    decoder: Decoder,
+    object: Box<[u8]>,
+    pixels: Box<[u8]>,
+    /// How much of `object` and `pixels` was written since the last wipe.
+    used: (usize, usize),
 }
 
 #[wasm_bindgen]
-impl GraphicsAssets {
+impl TileDecoder {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         Self {
-            verifier: TileVerifier::default(),
-            manifest: None,
-            input: vec![0; VERIFY_CHUNK_BYTES].into_boxed_slice(),
-            root: [0; 32],
+            decoder: Decoder::new(),
+            object: vec![0; MAX_OBJECT_BYTES].into_boxed_slice(),
+            pixels: vec![0; merkur_image_codec::MAX_SIDE.pow(2) * 4].into_boxed_slice(),
+            used: (0, 0),
         }
     }
-    pub fn input_ptr(&self) -> *const u8 {
-        self.input.as_ptr()
+
+    /// Where the caller writes an object.
+    pub fn object_ptr(&self) -> *const u8 {
+        self.object.as_ptr()
     }
-    pub fn input_capacity(&self) -> usize {
-        self.input.len()
+
+    pub fn object_capacity(&self) -> usize {
+        self.object.len()
     }
-    pub fn root_ptr(&self) -> *const u8 {
-        self.root.as_ptr()
+
+    /// Where `decode` leaves its pixels.
+    pub fn pixels_ptr(&self) -> *const u8 {
+        self.pixels.as_ptr()
     }
-    pub fn begin(&mut self, length: usize, width: u32, height: u32) -> bool {
-        self.manifest = None;
-        self.verifier.clear();
-        let Some(shape) = TileShape::new(width, height) else {
-            return false;
+
+    /// Decodes the first `length` bytes written at `object_ptr` and returns how many bytes of
+    /// pixels they hold, or zero for bytes that code no tile.
+    pub fn decode(&mut self, length: usize) -> usize {
+        let Some(object) = self.object.get(..length) else {
+            return 0;
         };
-        self.verifier.begin(length, shape, self.root)
-    }
-    pub fn begin_manifest(&mut self, length: usize, width: u32, height: u32) -> bool {
-        self.verifier.clear();
-        self.manifest = None;
-        if !(merkur_graphics::animation::HEADER_BYTES
-            ..=merkur_graphics::animation::MAX_MANIFEST_BYTES)
-            .contains(&length)
-            || merkur_graphics::processing::pixel_bytes(width, height, 4).is_none()
-        {
-            return false;
-        }
-        self.manifest = Some(ManifestInput {
-            bytes: Vec::with_capacity(length),
-            length,
-            width,
-            height,
-        });
-        true
-    }
-    pub fn update(&mut self, length: usize) -> bool {
-        let Some(input) = self.input.get(..length) else {
-            self.verifier.clear();
-            self.manifest = None;
-            return false;
+        self.used.0 = self.used.0.max(length);
+        let Some(header) = header(object) else {
+            return 0;
         };
-        if let Some(manifest) = &mut self.manifest {
-            if length == 0 || length > manifest.length - manifest.bytes.len() {
-                self.manifest = None;
-                return false;
-            }
-            manifest.bytes.extend_from_slice(input);
-            return true;
+        let pixels = &mut self.pixels[..header.width() * header.height() * 4];
+        self.used.1 = self.used.1.max(pixels.len());
+        if !self.decoder.decode(object, pixels) {
+            return 0;
         }
-        self.verifier.update(input)
+        if header.form() != Form::Opaque {
+            premultiply(pixels);
+        }
+        pixels.len()
     }
-    pub fn finish(&mut self) -> bool {
-        if let Some(input) = self.manifest.take() {
-            if input.bytes.len() != input.length {
-                return false;
-            }
-            let budget = merkur_graphics::budget::Budget::new(
-                merkur_graphics::animation::Manifest::charge(
-                    merkur_graphics::animation::MAX_FRAMES,
-                )
-                .expect("manifest bound"),
-            );
-            return merkur_graphics::animation::Manifest::decode(&input.bytes, &budget)
-                .is_some_and(|manifest| {
-                    manifest.root() == self.root
-                        && manifest.width() == input.width
-                        && manifest.height() == input.height
-                });
-        }
-        self.verifier.finish()
+
+    /// Wipes every tile since the last wipe.
+    pub fn wipe(&mut self) {
+        self.decoder.wipe();
+        self.object[..self.used.0].zeroize();
+        self.pixels[..self.used.1].zeroize();
+        self.used = (0, 0);
     }
 }
 
-struct ManifestInput {
-    bytes: Vec<u8>,
-    length: usize,
-    width: u32,
-    height: u32,
-}
-impl Drop for ManifestInput {
-    fn drop(&mut self) {
-        self.bytes.zeroize();
-    }
-}
-
-impl Default for GraphicsAssets {
+impl Default for TileDecoder {
     fn default() -> Self {
         Self::new()
     }
 }
-impl Drop for GraphicsAssets {
-    fn drop(&mut self) {
-        self.input.zeroize();
-        self.root.zeroize();
+
+/// Multiplies every colour by its alpha, to the nearest of 255 steps.
+fn premultiply(rgba: &mut [u8]) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = u16::from(pixel[3]);
+        for colour in &mut pixel[..3] {
+            // Exact for every product of two bytes.
+            let product = u16::from(*colour) * alpha + 128;
+            *colour = ((product + (product >> 8)) >> 8) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "patterns that wrap, and a rounded byte"
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiplies_to_the_nearest_step() {
+        for alpha in 0..=255u8 {
+            let mut row: Vec<u8> = (0..=255u8).flat_map(|c| [c, c, c, alpha]).collect();
+            premultiply(&mut row);
+            for (colour, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                let exact = (colour as f64 * f64::from(alpha) / 255.0).round() as u8;
+                assert_eq!(*pixel, [exact, exact, exact, alpha]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_leaves_premultiplied_and_is_wiped() {
+        let rgba: Vec<u8> = (0..40 * 25u32)
+            .flat_map(|i| [i as u8, (i / 40 * 9) as u8, 200, (i % 40 * 6) as u8])
+            .collect();
+        let mut encoded = vec![0; MAX_OBJECT_BYTES];
+        let length = merkur_image_codec::Encoder::new()
+            .encode(40, 25, &rgba, &mut encoded, || false)
+            .unwrap();
+        let mut expected = vec![0; rgba.len()];
+        assert!(Decoder::new().decode(&encoded[..length], &mut expected));
+        premultiply(&mut expected);
+
+        let mut owner = TileDecoder::new();
+        owner.object[..length].copy_from_slice(&encoded[..length]);
+        assert_eq!(owner.decode(length), rgba.len());
+        assert_eq!(owner.pixels[..rgba.len()], expected);
+        owner.wipe();
+        assert!(
+            owner
+                .object
+                .iter()
+                .chain(&owner.pixels)
+                .all(|byte| *byte == 0)
+        );
+
+        for length in [0, 1, 3, MAX_OBJECT_BYTES + 1] {
+            assert_eq!(owner.decode(length), 0);
+        }
+        owner.object[..length - 1].copy_from_slice(&encoded[..length - 1]);
+        assert_eq!(owner.decode(length - 1), 0);
     }
 }

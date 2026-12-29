@@ -1,13 +1,6 @@
 //! Trusted, asynchronous process supervision. Decoder code is private to the
 //! separate executable and cannot be called or linked through this library.
-#![deny(unsafe_code)]
-
-#[expect(
-    unsafe_code,
-    reason = "the single FFI boundary supplies libdeflate's allocation from a pre-admitted \
-              arena; the safe upstream wrapper hides an unaccounted C allocation"
-)]
-mod compressor;
+#![forbid(unsafe_code)]
 
 pub mod composition;
 pub mod content;

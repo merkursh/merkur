@@ -2641,7 +2641,7 @@ fn a_key_no_packet_carried_leaves_with_the_answer_that_makes_room_for_it() {
 
 fn graphics_content_reply(
     daemon: &mut NoiseTransport,
-    png: &[u8],
+    object: &[u8],
     request: u64,
     first: u32,
     count: u32,
@@ -2651,8 +2651,8 @@ fn graphics_content_reply(
     let descriptor = ContentDescriptor::new(
         request,
         [17; 32],
-        merkur_graphics::tile::object_root(png),
-        u32::try_from(png.len()).unwrap(),
+        merkur_graphics::tile::object_root(object),
+        u32::try_from(object.len()).unwrap(),
         first,
         count,
     )
@@ -2660,7 +2660,7 @@ fn graphics_content_reply(
     let mut sender = daemon.content_sender(descriptor).unwrap();
     let mut wire = sender.header().to_vec();
     let mut record = vec![0; CONTENT_CHUNK_BYTES + CONTENT_CHUNK_OVERHEAD];
-    for chunk in png[descriptor.range()].chunks(CONTENT_CHUNK_BYTES) {
+    for chunk in object[descriptor.range()].chunks(CONTENT_CHUNK_BYTES) {
         let n = sender.seal_next(chunk, &mut record).unwrap();
         wire.extend_from_slice(&record[..n]);
     }
@@ -2688,17 +2688,10 @@ fn carrier_retirement_resumes_graphics_without_finite_end() {
     };
     h.session.graphics_demand(lineage, vec![demand]);
     drain(&mut h.session);
-    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    png.extend_from_slice(&258u32.to_be_bytes());
-    png.extend_from_slice(&258u32.to_be_bytes());
-    png.extend_from_slice(&[8, 6, 0, 0, 0]);
-    png.extend_from_slice(&[0; 4]);
-    png.extend_from_slice(&40_000u32.to_be_bytes());
-    png.extend_from_slice(b"IDAT");
-    png.extend((0..40_000u32).map(|n| n.to_le_bytes()[0]));
-    png.extend_from_slice(&[0; 4]);
-    png.extend_from_slice(b"\0\0\0\0IEND\xae\x42\x60\x82");
-    let wire = graphics_content_reply(&mut daemon, &png, 1, 0, 3);
+    // A full tile's header before a body that codes nothing: the session never decodes.
+    let mut object = vec![255, 255, 0];
+    object.extend((0..40_000u32).map(|n| n.to_le_bytes()[0]));
+    let wire = graphics_content_reply(&mut daemon, &object, 1, 0, 3);
     h.session.handle(
         NOW + 31,
         Event::Finite {
@@ -2740,7 +2733,7 @@ fn carrier_retirement_resumes_graphics_without_finite_end() {
     // No finite End: the native carrier has aborted its readers.
     drain(&mut h.session);
     h.session.graphics.unavailable(1, true);
-    let rest = graphics_content_reply(&mut daemon, &png, 2, 2, 1);
+    let rest = graphics_content_reply(&mut daemon, &object, 2, 2, 1);
     let replacement = h.session.lanes.as_ref().unwrap().bulk;
     for part in [
         graphics::FinitePart::Begin {
@@ -2762,7 +2755,7 @@ fn carrier_retirement_resumes_graphics_without_finite_end() {
     }
     assert!(
         drain(&mut h.session).iter().any(|action| matches!(action,
-        Action::GraphicsAsset { bytes, .. } if bytes == &png)),
+        Action::GraphicsAsset { bytes, .. } if bytes == &object)),
         "retirement must resume the authenticated partial asset"
     );
 }

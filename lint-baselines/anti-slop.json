@@ -878,10 +878,10 @@
     "no-unknown-parameters": 2
   },
   "apps/web/src/graphics/compositor.test.ts": {
-    "no-chained-type-assertions": 9,
+    "no-chained-type-assertions": 5,
     "no-object-parameters": 3,
     "no-unknown-parameters": 1,
-    "require-safety-comment-for-type-assertion": 22
+    "require-safety-comment-for-type-assertion": 14
   },
   "apps/web/src/graphics/compositor.ts": {
     "comment-temporary": 1,
@@ -1068,7 +1068,7 @@
     "no-object-parameters": 2,
     "no-unknown-parameters": 2,
     "no-weak-assertion": 1,
-    "require-safety-comment-for-type-assertion": 10
+    "require-safety-comment-for-type-assertion": 5
   },
   "apps/web/src/renderer-webgpu.ts": {
     "no-unknown-parameters": 2,
@@ -1189,7 +1189,7 @@
     "no-swallowed-error": 1,
     "no-unknown-parameters": 5,
     "prefer-effect-match": 1,
-    "require-safety-comment-for-type-assertion": 2
+    "require-safety-comment-for-type-assertion": 1
   },
   "apps/web/src/terminal/accessibility-mirror.test.ts": {
     "no-chained-type-assertions": 4,

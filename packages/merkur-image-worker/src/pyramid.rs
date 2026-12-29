@@ -50,13 +50,14 @@ impl Rows {
         self.regions.fill(Region::default());
     }
 
-    pub(crate) fn scanlines(
+    /// Writes a reduced tile, gutters included, as RGBA rows into the front of `pixels`.
+    pub(crate) fn tile(
         &mut self,
         source: &impl Raster,
         level: u8,
         x: u32,
         y: u32,
-        scanlines: &mut [u8],
+        pixels: &mut [u8],
         mut cancelled: impl FnMut() -> bool,
     ) -> Option<TileShape> {
         let shape = shape(source, level, x, y)?;
@@ -89,30 +90,18 @@ impl Rows {
             return None;
         }
         self.used = self.used.max(offset);
-        let stride = shape.stride() + 1;
-        let scanlines = scanlines.get_mut(..stride * usize::from(shape.height()))?;
-        for (row, out) in scanlines.chunks_exact_mut(stride).enumerate() {
+        let pixels = pixels.get_mut(..shape.bytes())?;
+        for (row, out) in pixels.chunks_exact_mut(shape.stride()).enumerate() {
             let sy = (y + row as u32).saturating_sub(1).min(height - 1);
             if !self.row(source, level - 1, sy, &mut cancelled) {
                 return None;
             }
             let region = self.regions[level - 1];
             let offset = region.offset + (sy as usize % 2) * region.width * 4;
-            let pixels = &self.bytes[offset..offset + region.width * 4];
-            out[0] = 2;
-            for (col, pixel) in out[1..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let reduced = &self.bytes[offset..offset + region.width * 4];
+            for (col, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let sx = (x + col).saturating_sub(1).min(width - 1) - region.first;
-                pixel.copy_from_slice(&pixels[sx * 4..sx * 4 + 4]);
-            }
-        }
-        // Apply Up bottom-to-top so each predecessor still contains exact RGBA.
-        for row in (1..usize::from(shape.height())).rev() {
-            let (above, current) = scanlines.split_at_mut(row * stride);
-            for (out, previous) in current[1..stride]
-                .iter_mut()
-                .zip(&above[(row - 1) * stride + 1..row * stride])
-            {
-                *out = out.wrapping_sub(*previous);
+                pixel.copy_from_slice(&reduced[sx * 4..sx * 4 + 4]);
             }
         }
         Some(shape)

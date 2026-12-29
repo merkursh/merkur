@@ -169,7 +169,7 @@ reactor per open tab on separate threads. The UI owns host terminal input, the s
 presentation grid and ANSI composition; each tab's transport thread owns client session state
 and WebTransport. Account requests and the shared machine-event stream run outside host
 presentation. Input is modelled on the UI thread before its record and modelled result cross
-the command channel. A lazy graphics worker decodes verified PNG tiles and prepares host pixel
+the command channel. A lazy graphics worker decodes verified tiles and prepares host pixel
 rasters; its completion notification wakes the UI directly. Lineage and scene cancellation
 fence pending work, and buffer reservations survive until the worker releases them.
 
@@ -802,7 +802,7 @@ The Solid application remains on the main thread. Heavy terminal work is split i
 | Main thread | UI state, credentials and HTTP bridging, device selection, input event capture, DOM hints, and explicit worker-failure supervision. |
 | Transport worker | Owns one Rust `Session` through the E2E WASM wrapper: authentication, Noise, path ranking, input/retry, heartbeat and recovery; browser adapters own native carrier I/O and HTTP bridging. |
 | Terminal worker | Owns one Rust `ClientViewer` through term WASM: display receipt/apply, retention, FEC, ACK and presentation readiness; WebGPU rendering and host effects stay worker-owned. |
-| Graphics asset worker | Lazy memory-only encoded cache, bounded PNG decoding and direct bitmap delivery to the terminal worker; Rust `Session` verifies received content before publishing an asset. |
+| Graphics workers | One to four, started by the terminal worker when visible images need them. Each decodes tiles that the Rust `Session` has verified and returns premultiplied pixels; none keeps a tile. |
 | Service worker | PWA shell caching, update lifecycle, and push notifications. |
 | Event-stream worker | Fetches and reads the authenticated SSE streams (`GET /api/devices/events`) and posts their parsed events to the main thread. It does nothing else, so it is never busy when a chunk arrives: iOS WebKit holds back body chunks that queue behind one another on a busy reading thread until more data arrives. |
 | Telemetry worker | Drains the three SharedArrayBuffer perf rings, decodes them, and POSTs NDJSON — a full batch as soon as it exists, the tail on a slow timer. Exists so profiling costs the main thread nothing; it is spawned only while the account has performance reporting on. |
@@ -1015,7 +1015,7 @@ feature. Ordinary release builds omit that feature.
 | `bun run build:server` | Compile the Bun server executable. |
 | `bun run build:daemon` | Build this platform's release archive through Bazel: the CLI, the profile-guided dataplane, the image worker and the terminal client. |
 | `bun run build:native` | Build, in the release profile, and install the dataplane, isolated image worker and terminal client into apps/daemon/dist, the edge and the harnesses' network peers into apps/edge/dist, keyd into apps/keyd/dist, and the terminal client's live driver into apps/tui/dist. |
-| `bun run build:wasm` | Build the terminal, browser E2E and graphics asset WASM packages through Bazel and copy them into the source tree. |
+| `bun run build:wasm` | Build the terminal, browser E2E and image tile decoder WASM packages through Bazel and copy them into the source tree. |
 
 The tag-triggered CI release workflow builds daemon tarballs for macOS arm64, macOS x64,
 Linux x64, and Linux arm64, smoke-tests each compiled CLI and dataplane, signs in the

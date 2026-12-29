@@ -43,7 +43,7 @@ const MAX_WIRE_BYTES: usize = CONTENT_HEADER_BYTES
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphicsAsset {
-    /// One 256-pixel tile of one pyramid level, as a gutter-bordered PNG.
+    /// One 256-pixel tile of one pyramid level, with its gutter, as a `merkur-image-codec` object.
     Tile,
     /// An animation's frame manifest.
     Animation,
@@ -715,7 +715,7 @@ impl Graphics {
 }
 
 /// An encoded object is the one its descriptor names, in the shape its
-/// demand expects: a tile's PNG envelope, or an animation's manifest.
+/// demand expects: a tile's header, or an animation's manifest.
 fn verify(demand: &GraphicsDemand, descriptor: ContentDescriptor, object: &[u8]) -> bool {
     match demand.asset {
         GraphicsAsset::Tile => {

@@ -16,23 +16,9 @@ crate.from_cargo(
         "//tools/bazel/wasm/e2e-wasm:crates/merkur-edge-protocol/Cargo.toml",
         "//tools/bazel/wasm/e2e-wasm:crates/merkur-fec/Cargo.toml",
         "//tools/bazel/wasm/e2e-wasm:crates/merkur-graphics/Cargo.toml",
+        "//tools/bazel/wasm/e2e-wasm:crates/merkur-image-codec/Cargo.toml",
         "//tools/bazel/wasm/e2e-wasm:crates/merkur-wire/Cargo.toml",
         "//tools/bazel/wasm/e2e-wasm:crates/vte-patch/Cargo.toml",
-    ],
-    supported_platform_triples = [
-        "aarch64-apple-darwin",
-        "aarch64-unknown-linux-gnu",
-        "wasm32-unknown-unknown",
-        "x86_64-apple-darwin",
-        "x86_64-unknown-linux-gnu",
-    ],
-)
-
-crate.from_cargo(
-    name = "graphics_codec_probe_crates",
-    cargo_lockfile = "//tools/bazel/wasm/graphics-codec-probe:Cargo.lock",
-    manifests = [
-        "//tools/bazel/wasm/graphics-codec-probe:Cargo.toml",
     ],
     supported_platform_triples = [
         "aarch64-apple-darwin",
@@ -48,7 +34,7 @@ crate.from_cargo(
     cargo_lockfile = "//tools/bazel/wasm/graphics-wasm:Cargo.lock",
     manifests = [
         "//tools/bazel/wasm/graphics-wasm:Cargo.toml",
-        "//tools/bazel/wasm/graphics-wasm:crates/merkur-graphics/Cargo.toml",
+        "//tools/bazel/wasm/graphics-wasm:crates/merkur-image-codec/Cargo.toml",
     ],
     supported_platform_triples = [
         "aarch64-apple-darwin",
@@ -88,6 +74,7 @@ crate.from_cargo(
         "//tools/bazel/wasm/term-wasm:crates/merkur-edge-protocol/Cargo.toml",
         "//tools/bazel/wasm/term-wasm:crates/merkur-fec/Cargo.toml",
         "//tools/bazel/wasm/term-wasm:crates/merkur-graphics/Cargo.toml",
+        "//tools/bazel/wasm/term-wasm:crates/merkur-image-codec/Cargo.toml",
         "//tools/bazel/wasm/term-wasm:crates/merkur-wire/Cargo.toml",
         "//tools/bazel/wasm/term-wasm:crates/vte-patch/Cargo.toml",
     ],
@@ -103,7 +90,6 @@ crate.from_cargo(
 use_repo(
     crate,
     "e2e_wasm_crates",
-    "graphics_codec_probe_crates",
     "graphics_wasm_crates",
     "merkur_e2e_cipher_crates",
     "term_wasm_crates",

@@ -1,16 +1,12 @@
 use super::*;
 use merkur_client::session::graphics::{GraphicsAsset, GraphicsDemand};
 
-fn png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().unwrap();
-        writer.write_image_data(pixels).unwrap();
-        writer.finish().unwrap();
-    }
+fn object(side: usize, pixels: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0; merkur_image_codec::MAX_OBJECT_BYTES];
+    let length = merkur_image_codec::Encoder::new()
+        .encode(side, side, pixels, &mut bytes, || false)
+        .unwrap();
+    bytes.truncate(length);
     bytes
 }
 fn tile(key: &str) -> GraphicsDemand {
@@ -76,12 +72,7 @@ fn compose(graphics: &mut Graphics, scene: &Scene, size: HostSize, bytes: &mut V
     graphics.compose(scene, size, bytes).unwrap();
 }
 fn acknowledge(graphics: &mut Graphics) {
-    let ids: Vec<_> = graphics
-        .tiles
-        .values()
-        .map(|tile| tile.id)
-        .chain(graphics.rasters.values().map(|raster| raster.id))
-        .collect();
+    let ids: Vec<_> = graphics.rasters.values().map(|raster| raster.id).collect();
     for id in ids {
         graphics.reply(id, None, Ok(())).unwrap();
     }
@@ -91,32 +82,29 @@ fn uploads_need_acknowledgements_and_unchanged_frames_do_no_graphics_work() {
     let mut graphics = Graphics::default();
     graphics.fence(7);
     graphics
-        .tile(7, "tile".into(), png(3, 3, &[255; 36]))
+        .tile(7, "tile".into(), object(3, &[255; 36]))
         .unwrap();
     settled(&mut graphics);
-    let id = graphics.tiles["tile"].id;
-    assert_eq!(
-        graphics.reply(id, None, Ok(())).unwrap(),
-        None,
-        "an unsent upload has no proof"
-    );
+    assert_eq!(graphics.decoded().collect::<Vec<_>>(), [(7, "tile".into())]);
+    assert_eq!(graphics.decoded().count(), 0);
     let scene = scene("tile");
     let mut bytes = Vec::new();
+    graphics.compose(&scene, size(), &mut bytes).unwrap();
+    settled(&mut graphics);
+    assert!(bytes.is_empty(), "the host never receives the tile itself");
+    let id = graphics.rasters.values().next().unwrap().id;
+    assert!(
+        !graphics.reply(id, None, Ok(())).unwrap(),
+        "an unsent upload has no proof"
+    );
     compose(&mut graphics, &scene, size(), &mut bytes);
-    assert!(contains(&bytes, b"a=t,t=d,f=100"));
     assert!(contains(&bytes, b"a=t,t=d,f=32,s=2,v=2"));
     assert!(!contains(&bytes, b"a=p"));
-    assert_eq!(
-        graphics.reply(id, None, Ok(())).unwrap(),
-        Some((7, Some("tile".into())))
-    );
     bytes.clear();
     compose(&mut graphics, &scene, size(), &mut bytes);
-    assert!(
-        bytes.is_empty(),
-        "a source ACK alone cannot publish an unconfirmed raster"
-    );
-    acknowledge(&mut graphics);
+    assert!(bytes.is_empty(), "an unconfirmed raster is not placed");
+    assert!(graphics.reply(id, None, Ok(())).unwrap());
+    assert!(!graphics.reply(id, None, Ok(())).unwrap());
     compose(&mut graphics, &scene, size(), &mut bytes);
     assert!(contains(&bytes, b"\x1b[2;2H"));
     assert!(contains(&bytes, b"X=0,Y=0,C=1,z=0"));
@@ -139,7 +127,7 @@ fn an_incomplete_replacement_holds_the_previous_scene_and_retirement_revokes_res
     let mut graphics = Graphics::default();
     graphics.fence(1);
     graphics
-        .tile(1, "old".into(), png(3, 3, &[255; 36]))
+        .tile(1, "old".into(), object(3, &[255; 36]))
         .unwrap();
     let mut bytes = Vec::new();
     compose(&mut graphics, &scene("old"), size(), &mut bytes);
@@ -153,7 +141,7 @@ fn an_incomplete_replacement_holds_the_previous_scene_and_retirement_revokes_res
         graphics.retired().collect::<Vec<_>>(),
         vec![(1, "old".into())]
     );
-    graphics.tile(1, "new".into(), png(3, 3, &[0; 36])).unwrap();
+    graphics.tile(1, "new".into(), object(3, &[0; 36])).unwrap();
     bytes.clear();
     compose(&mut graphics, &scene("new"), size(), &mut bytes);
     assert!(!contains(&bytes, b"a=p"));
@@ -170,16 +158,15 @@ fn fences_and_close_delete_owned_images_and_ignore_late_assets_and_proofs() {
     let mut graphics = Graphics::default();
     graphics.fence(1);
     graphics
-        .tile(1, "old".into(), png(3, 3, &[255; 36]))
+        .tile(1, "old".into(), object(3, &[255; 36]))
         .unwrap();
-    settled(&mut graphics);
-    let id = graphics.tiles["old"].id;
     let mut bytes = Vec::new();
     compose(&mut graphics, &scene("old"), size(), &mut bytes);
+    let id = graphics.rasters.values().next().unwrap().id;
     graphics.fence(2);
-    assert_eq!(graphics.reply(id, None, Err("ENOENT")).unwrap(), None);
+    assert!(!graphics.reply(id, None, Err("ENOENT")).unwrap());
     graphics
-        .tile(1, "late".into(), png(3, 3, &[255; 36]))
+        .tile(1, "late".into(), object(3, &[255; 36]))
         .unwrap();
     assert!(graphics.tiles.is_empty());
     bytes.clear();
@@ -191,7 +178,7 @@ fn fences_and_close_delete_owned_images_and_ignore_late_assets_and_proofs() {
 fn upload_chunks_reconstitute_the_exact_bytes_with_one_acknowledged_identity() {
     let bytes: Vec<u8> = (0..10_000).map(|index| index as u8).collect();
     let mut output = Vec::new();
-    upload(&mut output, 37, 32, 50, 50, &bytes);
+    upload(&mut output, 37, 50, 50, &bytes);
     let mut rest = output.as_slice();
     let mut decoded = Vec::new();
     let mut count = 0;
@@ -220,7 +207,6 @@ fn rasterization_crops_gutters_and_blends_alpha_without_transparent_color_fringe
     pixels[16..20].copy_from_slice(&[200, 40, 80, 255]);
     pixels[20..24].copy_from_slice(&[0, 255, 0, 0]);
     let tile = Source {
-        png: Zeroizing::new(vec![]),
         pixels: Zeroizing::new(pixels),
         width: 3,
         height: 3,
@@ -261,23 +247,28 @@ fn rasterization_crops_gutters_and_blends_alpha_without_transparent_color_fringe
 fn host_refusals_and_excessive_pixel_extents_fail_before_publishing() {
     let mut graphics = Graphics::default();
     graphics.fence(1);
-    assert!(graphics.tile(1, "bad".into(), vec![0; 57]).is_err());
+    // The third byte names no form; then a header with a body that codes nothing.
+    assert!(graphics.tile(1, "bad".into(), vec![0, 0, 9, 0]).is_err());
+    graphics.tile(1, "bad".into(), vec![0; 57]).unwrap();
+    while !graphics.pending_tiles.is_empty() {
+        let Err(error) = graphics.completed() else {
+            std::thread::yield_now();
+            continue;
+        };
+        assert!(error.to_string().contains("does not decode"));
+        break;
+    }
     assert!(graphics.tiles.is_empty());
+    graphics.fence(1);
     graphics
-        .tile(1, "tile".into(), png(3, 3, &[255; 36]))
+        .tile(1, "tile".into(), object(3, &[255; 36]))
         .unwrap();
     let mut bytes = Vec::new();
-    graphics
-        .compose(&scene("tile"), size(), &mut bytes)
-        .unwrap();
-    settled(&mut graphics);
-    graphics
-        .compose(&scene("tile"), size(), &mut bytes)
-        .unwrap();
-    settled(&mut graphics);
-    let id = graphics.tiles["tile"].id;
+    compose(&mut graphics, &scene("tile"), size(), &mut bytes);
+    let raster = graphics.rasters.values().next().unwrap();
+    let id = raster.id;
     assert!(graphics.reply(id, None, Err("ENOSPC:quota")).is_err());
-    assert!(!graphics.tiles["tile"].confirmed);
+    assert!(!graphics.rasters.values().next().unwrap().confirmed);
     let mut scene = scene("tile");
     std::rc::Rc::make_mut(&mut scene.quads)[0].right = 1_000_000.0;
     std::rc::Rc::make_mut(&mut scene.quads)[0].bottom = 1_000_000.0;
@@ -322,7 +313,7 @@ fn animation_bindings_and_layer_order_survive_shared_rasters() {
     let mut graphics = Graphics::default();
     graphics.fence(1);
     graphics
-        .tile(1, "frame".into(), png(3, 3, &[255; 36]))
+        .tile(1, "frame".into(), object(3, &[255; 36]))
         .unwrap();
     let mut quads = vec![quad("binding"); 4];
     quads[0].layer = 0;
@@ -358,7 +349,7 @@ fn animation_bindings_and_layer_order_survive_shared_rasters() {
 fn a_fence_cancels_preparation_without_refunding_live_worker_buffers() {
     let mut graphics = Graphics::default();
     graphics.fence(1);
-    let bytes = png(258, 258, &vec![255; 258 * 258 * 4]);
+    let bytes = object(258, &vec![255; 258 * 258 * 4]);
     graphics.tile(1, "tile".into(), bytes).unwrap();
     assert!(
         graphics.tiles.is_empty(),
@@ -379,12 +370,12 @@ fn a_fence_cancels_preparation_without_refunding_live_worker_buffers() {
     assert!(graphics.tiles.is_empty() && graphics.rasters.is_empty());
 }
 
-fn reference_upload(id: u32, format: u32, width: u32, height: u32, bytes: &[u8]) -> Vec<u8> {
+fn reference_upload(id: u32, width: u32, height: u32, bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for (index, chunk) in bytes.chunks(3072).enumerate() {
         let more = u8::from((index + 1) * 3072 < bytes.len());
         let header = if index == 0 {
-            format!("\x1b_Ga=t,t=d,f={format},s={width},v={height},i={id},m={more};")
+            format!("\x1b_Ga=t,t=d,f=32,s={width},v={height},i={id},m={more};")
         } else {
             format!("\x1b_Gm={more};")
         };
@@ -401,10 +392,10 @@ fn upload_serialization_matches_each_chunk_boundary_and_numeric_extreme() {
         let bytes: Vec<_> = (0..length)
             .map(|index| u8::try_from(index % 251).unwrap())
             .collect();
-        for (id, format, width, height) in [(1, 100, 3, 3), (u32::MAX, 32, u32::MAX, u32::MAX)] {
+        for (id, width, height) in [(1, 3, 3), (u32::MAX, u32::MAX, u32::MAX)] {
             let mut out = Vec::new();
-            upload(&mut out, id, format, width, height, &bytes);
-            assert_eq!(out, reference_upload(id, format, width, height, &bytes));
+            upload(&mut out, id, width, height, &bytes);
+            assert_eq!(out, reference_upload(id, width, height, &bytes));
         }
     }
     for id in [0, 1, u32::MAX] {
@@ -443,9 +434,9 @@ fn graphics_upload_cost_profile() {
         for capacity in [0, length * 2 + 256] {
             let mut out = Vec::with_capacity(capacity);
             let tally = crate::test_allocations::measure(|| {
-                upload(&mut out, u32::MAX, 32, 258, 258, &bytes);
+                upload(&mut out, u32::MAX, 258, 258, &bytes);
             });
-            assert_eq!(out, reference_upload(u32::MAX, 32, 258, 258, &bytes));
+            assert_eq!(out, reference_upload(u32::MAX, 258, 258, &bytes));
             println!(
                 "upload {length} reserved={capacity}: bytes={} capacity={} {tally:?}",
                 out.len(),
@@ -491,7 +482,6 @@ fn graphics_upload_instruction_profile() {
             "upload" => upload(
                 std::hint::black_box(&mut out),
                 u32::MAX,
-                32,
                 258,
                 258,
                 std::hint::black_box(&bytes),
@@ -518,7 +508,7 @@ fn graphics_placement_cost_profile() {
     let mut graphics = Graphics::default();
     graphics.fence(1);
     graphics
-        .tile(1, "tile".into(), png(3, 3, &[255; 36]))
+        .tile(1, "tile".into(), object(3, &[255; 36]))
         .unwrap();
     let scene = scene("tile");
     let mut out = Vec::with_capacity(1024);
@@ -864,18 +854,12 @@ fn prepare_fixture(case: &str, count: usize, warm: bool) -> (Graphics, Scene, Ho
     if !case.starts_with("missing") {
         graphics.tiles.insert(
             "tile".into(),
-            Tile {
-                id: 2_147_483_644,
-                source: Arc::new(Source {
-                    png: Zeroizing::new(vec![]),
-                    pixels: Zeroizing::new(vec![255; 36]),
-                    width: 3,
-                    height: 3,
-                    _storage: graphics.reserve_pixels(36).unwrap(),
-                }),
-                sent: true,
-                confirmed: true,
-            },
+            Arc::new(Source {
+                pixels: Zeroizing::new(vec![255; 36]),
+                width: 3,
+                height: 3,
+                _storage: graphics.reserve_pixels(36).unwrap(),
+            }),
         );
     }
     if case == "animated" {

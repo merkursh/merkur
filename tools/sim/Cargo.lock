@@ -2422,6 +2422,7 @@ name = "merkur-graphics"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "merkur-image-codec",
  "xxhash-rust",
 ]
 
@@ -2440,16 +2441,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "merkur-image-codec"
+version = "0.1.0"
+
+[[package]]
 name = "merkur-image-worker"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "crc32fast",
  "crossbeam-channel",
  "dlmalloc",
  "libc",
  "libdeflate-sys",
  "merkur-graphics",
+ "merkur-image-codec",
  "png",
  "simdutf",
  "tokio",

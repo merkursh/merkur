@@ -1112,21 +1112,22 @@ Safari, and it measures startup timing.
 ## Display preparation
 
 The graphics tile components use a 256-pixel interior with one source-neighbour gutter,
-clipped at source boundaries. Native Up filtering reads immutable validated source rows
-directly into reusable scanline scratch; libdeflate writes the PNG IDAT into its context's
-reusable output span. Filtering/encoding has no intermediate packed tile; the one copy moves
-the encoded length into the transfer's own allocation, and a vectorized wipe clears that
-prefix of the span before its context returns to the pool. The native processing pool owns two
-reusable contexts; each reserves a 512 KiB C arena, fixed scanline scratch, 131,184 bytes of
-reduction rows and a 264 KiB output span before allocation. Libdeflate's per-instance
-allocation callback can use only that arena. A job acquires an actual context before
-entering the blocking pool, a returned context wakes exactly one waiting request, and
-cancellation retains its context, source and transfer credit until execution retires. The native fetch owner initializes the pool outside the terminal
+clipped at source boundaries. A context of the native processing pool copies the source rows
+of the tile into its own buffer and codes them with
+[`merkur-image-codec`](../packages/merkur-image-codec/README.md) into its reusable output
+span; one copy moves the encoded length into the transfer's own allocation, and a wipe clears
+the span and the encoder's scratch before the context returns to the pool. The pool owns one
+context for every two CPUs, up to eight, and allocates each, about 5 MiB, once; coding a tile
+allocates nothing. Coding takes several milliseconds of one core, so the pool works on as many
+of a picture's tiles at once as it has contexts, and never on the terminal owner. A job
+acquires an actual context before entering the blocking pool, a returned context wakes exactly
+one waiting request, and cancellation retains its context, source and transfer credit until
+execution retires. The native fetch owner initializes the pool outside the terminal
 owner. Encoded tiles are transfer objects, never terminal storage: 64 process-wide transfer
-credits of 588 KiB each (36.75 MiB) cover the exact-length tile, its sealed stream copy and
+credits of 540 KiB each (33.75 MiB) cover the exact-length tile, its sealed stream copy and
 the task's seal scratch through acknowledged FIN. Requests wait for a credit in arrival
 order and are never refused for capacity. No tile is kept after its transfer and concurrent
-requests are not deduplicated; the browser's encoded cache is the only tile cache, and a
+requests are not deduplicated; the compositor's atlas is the only tile cache, and a
 resumed range re-encodes deterministically to the same bytes. Resolution reduction
 visits only the requested tile's source footprint, including neighboring gutter pixels.
 A depth-first pipeline retains two rows per level in fixed reusable scratch, preserving
@@ -1143,19 +1144,24 @@ growing it releases the old allocation before refunding and reserving replacemen
 Aggregate packet admission coordinates the concrete interactive/bulk attachments; paired
 measurements bound its cost.
 
-The browser creates its asset worker only on visible image demand. It holds encoded PNGs
-in a 64 MiB memory-only budget, permits two decodes, and transfers one reusable 16 KiB
-chunk buffer per active request. At most 32 request slots cover receiving, decoding and
-unconfirmed upload; cancelled work keeps its slot until both browser-worker and native
-retirement. Interrupted transfers reuse the existing encoded allocation and incremental
-verifier, requesting only the missing suffix after an inventory/cancellation handshake.
+The browser starts a graphics worker only when a visible image's tile arrives, and up to half
+as many workers as the machine has logical CPUs, at most four. The transport worker hands each
+verified object to the terminal worker and goes on with its lane, so no display frame waits
+for a decode. The terminal worker queues objects and gives each graphics worker two: one to
+decode, one ready behind it. A worker decodes in fixed WASM memory with SIMD and returns
+premultiplied RGBA, which the compositor passes to `writeTexture` unread. No more tiles are
+decoded than the compositor's queue of 32 has room for. Memory is bounded by the atlas: a tile
+is requested only after its texture is reserved. A tile whose scene has moved on is wiped
+without a decode; the session asks again if the tile is wanted again. Interrupted transfers
+reuse the existing encoded allocation and incremental verifier, requesting only the missing
+suffix after an inventory/cancellation handshake.
 Native refusal waiters use existing queue semaphores; text-only enqueue and retirement
 gain no per-frame notifier or additional allocation.
 The compositor reserves all demanded regions before download, packing actual guttered
 extents into at most 15 pages of 16 258-square RGBA layers. Admission reduces resolution
-when this exact texture working set cannot fit. One tile copy joins each eligible terminal
-submission, after interactive uploads, with the existing GPU completion releasing its
-credit. Tile arrival updates a 16-byte texture mapping rather than rebuilding image
+when this exact texture working set cannot fit. Up to 4 MiB of tile copies, fifteen full
+tiles, join each eligible terminal submission after interactive uploads, with the existing GPU
+completion releasing their credit. Tile arrival updates a 16-byte texture mapping rather than rebuilding image
 geometry. Text-only frames allocate no image resources or image worker and submit no
 additional GPU commands. Removing the last image detaches image frame processing while
 retaining bounded backing storage for reuse. These structural bounds do not establish
@@ -1184,12 +1190,12 @@ at terminal startup and waits on socket readiness; idle terminals add no polling
 processing, display work or GPU commands. Native jobs share inline storage and processing
 admission, including reservations retained by cancelled hashing and helper cleanup.
 
-The asset verifier streams domain-separated BLAKE3 through 16 KiB WASM ingress scratch,
-with WebAssembly SIMD enabled, retaining only hash state and fixed envelope fields.
-Native browser decoding follows complete commitment and shape verification. The component
-comparison lives in `scripts/bench-graphics-codec-browser.ts`; generate its corpus with
-the image worker's `tile-codec-bench` example and build both graphics WASM packages first.
-The zstd comparison crate is benchmark-only. The codec decision rests on those measurements; this is not integrated
+The client core verifies each tile as it arrives, with domain-separated BLAKE3 over the object
+and its three-byte header; decoding follows complete verification. Two measurements cover the
+codec itself. The image worker's `tile-codec-bench` example times the native encoder and
+decoder and reports sizes. Given a directory it also writes a corpus, which
+`bun run bench:graphics-codec:browser` decodes in each browser engine through the shipped WASM
+and compares, byte for byte, with the native decoder's pixels. Neither is integrated
 image-delivery or physical-device acceptance.
 
 A terminal flush publishes each dirty row's immutable cells and XXH3 hash. Each Alacritty row

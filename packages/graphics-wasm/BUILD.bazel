@@ -29,7 +29,7 @@ rust_library(
     aliases = aliases(),
     lint_config = ":lints",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = ["//packages/merkur-graphics:merkur_graphics"] + all_crate_deps(normal = True),
+    deps = ["//packages/merkur-image-codec:merkur_image_codec"] + all_crate_deps(normal = True),
 )
 
 rust_test(
@@ -52,6 +52,10 @@ wasm_package_files(
 )
 
 bun_test_files(
+    files = {"conformance.test.ts": {"data": [
+        "test-vectors/tile.object",
+        "test-vectors/tile.rgba",
+    ]}},
     tests = glob(
         ["**/*.test.ts"],
         exclude = IGNORED,

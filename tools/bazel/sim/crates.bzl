@@ -189,7 +189,7 @@ def sim_crates():
         tags = ["noclippy"],
         target_compatible_with = SIMULATING,
         version = "0.1.0",
-        deps = [] + all_crate_deps(normal = True, package_name = "tools/bazel/sim/crates/packages-merkur-graphics"),
+        deps = [":merkur_image_codec"] + all_crate_deps(normal = True, package_name = "tools/bazel/sim/crates/packages-merkur-graphics"),
     )
     rust_library(
         name = "merkur_identity_seal",
@@ -207,6 +207,21 @@ def sim_crates():
         deps = [":merkur_authorization", ":merkur_e2e"] + all_crate_deps(normal = True, package_name = "tools/bazel/sim/crates/packages-merkur-identity-seal") + ["//packages/merkur-identity-seal:build_script"],
     )
     rust_library(
+        name = "merkur_image_codec",
+        srcs = ["//packages/merkur-image-codec:srcs"],
+        aliases = aliases(package_name = "tools/bazel/sim/crates/packages-merkur-image-codec"),
+        compile_data = ["//packages/merkur-image-codec:files"],
+        crate_features = [],
+        crate_root = "//packages/merkur-image-codec:src/lib.rs",
+        edition = "2024",
+        proc_macro_deps = all_crate_deps(proc_macro = True, package_name = "tools/bazel/sim/crates/packages-merkur-image-codec"),
+        rustc_env = {"CARGO_MANIFEST_DIR": "$${pwd}/packages/merkur-image-codec"},
+        tags = ["noclippy"],
+        target_compatible_with = SIMULATING,
+        version = "0.1.0",
+        deps = [] + all_crate_deps(normal = True, package_name = "tools/bazel/sim/crates/packages-merkur-image-codec"),
+    )
+    rust_library(
         name = "merkur_image_worker",
         srcs = ["//packages/merkur-image-worker:srcs"],
         aliases = aliases(package_name = "tools/bazel/sim/crates/packages-merkur-image-worker"),
@@ -219,7 +234,7 @@ def sim_crates():
         tags = ["noclippy"],
         target_compatible_with = SIMULATING,
         version = "0.1.0",
-        deps = [":merkur_graphics"] + all_crate_deps(normal = True, package_name = "tools/bazel/sim/crates/packages-merkur-image-worker"),
+        deps = [":merkur_graphics", ":merkur_image_codec"] + all_crate_deps(normal = True, package_name = "tools/bazel/sim/crates/packages-merkur-image-worker"),
     )
     rust_library(
         name = "merkur_port_watch",

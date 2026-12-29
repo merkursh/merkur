@@ -136,7 +136,7 @@ async function createRoutingHarness(committedMode: number) {
   const worker = {
     wasmTerminal: terminal,
     renderer: null,
-    graphicsOfferSpaceReleased: false,
+    graphicsSceneOffered: false,
     graphicsPresentationDirty: false,
     graphicsResidents: new Set(),
     noteViewerLinkDefinitions() {},

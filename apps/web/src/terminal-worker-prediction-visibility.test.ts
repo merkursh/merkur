@@ -468,7 +468,7 @@ test('fresh identical editor authority invalidates already queued pointer model 
       localPresentationPending: false,
       predictionFastPath: consumer,
       predictionModelThroughInputSeq: 3,
-      graphicsOfferSpaceReleased: false,
+      graphicsSceneOffered: false,
       graphicsPresentationDirty: false,
       renderer: null,
       graphicsResidents: new Set(),

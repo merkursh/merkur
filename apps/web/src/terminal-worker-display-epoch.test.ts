@@ -71,7 +71,7 @@ test('production teardown frees the Rust owner, retires every host wake, and rep
     renderSubmissions: { contextDestroyed: edge('submissions') },
     discardLatencyToken() {},
     resetRenderGateAccumulators() {},
-    retireWaitingGraphicsAsset: edge('asset'),
+    graphicsTiles: { destroy: edge('asset') },
     provisionalPreview: { clear: edge('preview') },
     presentedPredictionSources: { reset: edge('sources') },
     firstDisplayGpuFence: { resetEpoch: edge('first-gpu') },

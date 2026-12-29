@@ -21,7 +21,6 @@ apps/web/src/graphics-wasm/pkg/
 packages/term-wasm/pkg/
 packages/e2e-wasm/pkg/
 packages/graphics-wasm/pkg/
-packages/graphics-codec-probe/pkg/
 packages/whisper-wasm/pkg/
 packages/whisper-wasm/models/
 packages/term-wasm/target/

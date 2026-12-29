@@ -33,7 +33,6 @@ export const MODULES = 'tools/bazel/modules.bzl';
 export const WASM_PACKAGES: readonly (readonly [string, string])[] = [
   ['apps/web/src/term-wasm/pkg', '//apps/web:term_wasm_files'],
   ['packages/e2e-wasm/pkg', '//packages/e2e-wasm:pkg_files'],
-  ['packages/graphics-codec-probe/pkg', '//packages/graphics-codec-probe:pkg_files'],
   ['packages/graphics-wasm/pkg', '//packages/graphics-wasm:pkg_files'],
   ['packages/term-wasm/pkg', '//packages/term-wasm:pkg_files'],
   ['packages/whisper-wasm/pkg', '//packages/whisper-wasm:pkg_files'],

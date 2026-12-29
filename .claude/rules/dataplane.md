@@ -4,6 +4,7 @@ paths:
   - "packages/merkur-codec/**"
   - "packages/merkur-fec/**"
   - "packages/merkur-graphics/**"
+  - "packages/merkur-image-codec/**"
   - "packages/merkur-image-worker/**"
   - "packages/merkur-traversal/**"
   - "packages/term-wasm/**"

@@ -9,7 +9,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-merkur-graphics = { path = "../merkur-graphics" }
+merkur-image-codec = { path = "../merkur-image-codec" }
 wasm-bindgen = "=0.2.127"
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 

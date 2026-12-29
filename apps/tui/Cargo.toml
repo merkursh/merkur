@@ -21,6 +21,7 @@ serde = { version = "1", features = ["derive"] }
 merkur-authorization = { path = "../../packages/merkur-authorization" }
 merkur-identity-seal = { path = "../../packages/merkur-identity-seal" }
 merkur-graphics = { path = "../../packages/merkur-graphics" }
+merkur-image-codec = { path = "../../packages/merkur-image-codec" }
 merkur-client = { path = "../../packages/merkur-client" }
 merkur-client-native = { path = "../../packages/merkur-client-native" }
 merkur-tunnel = { path = "../../packages/merkur-tunnel" }
@@ -28,7 +29,6 @@ merkur-wire = { path = "../../packages/merkur-wire" }
 term-wasm = { path = "../../packages/term-wasm" }
 rustix = { version = "1.1.6", features = ["event", "fs", "net", "process", "stdio", "termios"] }
 base64 = "0.23"
-png = "=0.18.1"
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 zeroize = "1.9"

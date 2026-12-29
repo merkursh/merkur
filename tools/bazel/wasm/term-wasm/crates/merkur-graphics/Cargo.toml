@@ -10,6 +10,7 @@ publish = false
 path = "../../../../../../packages/merkur-graphics/src/lib.rs"
 
 [dependencies]
+merkur-image-codec = { path = "../merkur-image-codec", default-features = false }
 blake3 = { version = "1.8", features = ["wasm32_simd"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 

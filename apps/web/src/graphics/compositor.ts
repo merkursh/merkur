@@ -9,7 +9,6 @@ declare const GPUBufferUsage: {
 declare const GPUTextureUsage: {
   readonly TEXTURE_BINDING: number;
   readonly COPY_DST: number;
-  readonly RENDER_ATTACHMENT: number;
 };
 declare const GPUShaderStage: { readonly VERTEX: number; readonly FRAGMENT: number };
 
@@ -17,6 +16,14 @@ const SIDE = 258;
 const LAYERS = 16;
 const PAGE_BYTES = SIDE * SIDE * LAYERS * 4;
 const MAX_PAGES = Math.floor((64 * 1024 * 1024) / PAGE_BYTES);
+/** Decoded tiles held for upload: 8 MiB of pixels at most. */
+const MAX_QUEUED = 32;
+/** What one submission may copy into the atlas. The copy shares its frame with interactive
+ * rows, so this is the memory traffic a typed character may find ahead of it: fifteen full
+ * tiles, about two milliseconds of this thread in Chromium. At 60 frames a second that is
+ * still more than four workers decode. */
+const SUBMISSION_PIXEL_BYTES = 4 * 1024 * 1024;
+const NO_KEYS: readonly string[] = [];
 const SHADER = `
 @group(0) @binding(0) var<uniform> viewport: vec2f;
 @group(0) @binding(1) var image_sampler: sampler;
@@ -52,6 +59,8 @@ interface Page {
 interface Tile {
   page: Page;
   region: AtlasRegion;
+  width: number;
+  height: number;
   resident: boolean;
 }
 interface Run {
@@ -67,7 +76,8 @@ interface Run {
 export class GraphicsCompositor {
   private readonly pages: Page[] = [];
   private readonly tiles = new Map<string, Tile>();
-  private readonly queued = new Map<string, ImageBitmap>();
+  /** Premultiplied sRGB RGBA, each the exact extent its tile reserved. */
+  private readonly queued = new Map<string, Uint8Array<ArrayBuffer>>();
   private readonly runs: Run[] = [];
   private readonly indices = new Map<string, number>();
   private readonly mappings = new Uint32Array(4096 * 4);
@@ -179,7 +189,6 @@ export class GraphicsCompositor {
         let evicted = false;
         for (const [key, cached] of this.tiles) {
           if (protectedKeys.has(key)) continue;
-          this.queued.get(key)?.close();
           this.queued.delete(key);
           cached.region.release();
           this.tiles.delete(key);
@@ -207,11 +216,7 @@ export class GraphicsCompositor {
       return false;
     }
     this.wanted = wanted;
-    for (const [key, bitmap] of this.queued)
-      if (!wanted.has(key)) {
-        bitmap.close();
-        this.queued.delete(key);
-      }
+    for (const key of this.queued.keys()) if (!wanted.has(key)) this.queued.delete(key);
     if (scene.quads !== this.scene.quads) {
       this.indices.clear();
       for (const quad of scene.quads)
@@ -260,7 +265,6 @@ export class GraphicsCompositor {
           let evicted = false;
           for (const [key, cached] of this.tiles) {
             if (protectedKeys.has(key)) continue;
-            this.queued.get(key)?.close();
             this.queued.delete(key);
             cached.region.release();
             this.tiles.delete(key);
@@ -308,41 +312,32 @@ export class GraphicsCompositor {
     }
   }
 
-  hasOfferCapacity(): boolean {
-    return this.queued.size < 32;
+  /** Whether the scene asks for this tile and nothing here holds its pixels yet. */
+  wantsTile(key: string): boolean {
+    return this.wanted.has(key) && !this.queued.has(key) && !this.hasTile(key);
   }
 
-  offer(key: string, bitmap: ImageBitmap): boolean {
-    if (
-      this.disposed ||
-      !this.wanted.has(key) ||
-      this.tiles.get(key)?.resident ||
-      this.queued.has(key)
-    ) {
-      bitmap.close();
-      return false;
-    }
-    if (this.queued.size >= 32) {
-      bitmap.close();
-      return false;
-    }
-    this.queued.set(key, bitmap);
+  /** How many more tiles `offer` takes. */
+  offerSpace(): number {
+    return MAX_QUEUED - this.queued.size;
+  }
+
+  offer(key: string, pixels: Uint8Array<ArrayBuffer>): boolean {
+    if (this.disposed || !this.wantsTile(key) || this.offerSpace() <= 0) return false;
+    this.queued.set(key, pixels);
     return true;
   }
 
   private allocate(width: number, height: number): Tile | null {
     for (const page of this.pages) {
       const region = page.atlas.allocate(width, height);
-      if (region !== null) return { page, region, resident: false };
+      if (region !== null) return { page, region, width, height, resident: false };
     }
     if (this.pages.length >= MAX_PAGES) return null;
     const texture = this.device.createTexture({
       size: [SIDE, SIDE, LAYERS],
       format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.RENDER_ATTACHMENT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
     const page: Page = {
       texture,
@@ -359,7 +354,7 @@ export class GraphicsCompositor {
     };
     this.pages.push(page);
     const region = page.atlas.allocate(width, height);
-    return region === null ? null : { page, region, resident: false };
+    return region === null ? null : { page, region, width, height, resident: false };
   }
 
   private mapTile(index: number, tile: Tile): void {
@@ -368,39 +363,46 @@ export class GraphicsCompositor {
     this.mappings[index * 4 + 2] = tile.region.layer;
   }
 
-  /** Interactive geometry is uploaded first by the caller. Each opportunity
-   * admits one indivisible tile copy; the next frame is woken by GPU completion. */
-  prepare(): { uploaded: string | null; bytes: number; retiredBytes: number } {
-    let uploaded: string | null = null;
+  private uploadTiles(): readonly string[] {
+    if (this.queued.size === 0) return NO_KEYS;
+    const uploaded: string[] = [];
+    let bytes = 0;
+    for (const [key, pixels] of this.queued) {
+      const tile = this.tiles.get(key);
+      if (tile === undefined) continue;
+      bytes += pixels.length;
+      if (bytes > SUBMISSION_PIXEL_BYTES) break;
+      const { x, y, layer } = tile.region;
+      this.device.queue.writeTexture(
+        { texture: tile.page.texture, origin: [x, y, layer] },
+        pixels,
+        { bytesPerRow: tile.width * 4 },
+        [tile.width, tile.height],
+      );
+      this.queued.delete(key);
+      tile.resident = true;
+      uploaded.push(key);
+      if (this.indices.has(key)) this.mappingChanges.add(key);
+    }
+    if (uploaded.length > 0) {
+      this.progressed = true;
+      this.commitFrames();
+    }
+    return uploaded;
+  }
+
+  /** Interactive geometry is uploaded first by the caller. Each opportunity admits whole tiles
+   * up to its byte budget; the next frame is woken by GPU completion. */
+  prepare(): { uploaded: readonly string[]; bytes: number; retiredBytes: number } {
     let bytes = 0;
     let retiredBytes = 0;
-    if (this.pipeline === null || this.disposed) return { uploaded, bytes, retiredBytes };
-    const head = this.queued.entries().next().value;
-    if (head !== undefined) {
-      const [key, bitmap] = head;
+    if (this.pipeline === null || this.disposed) return { uploaded: NO_KEYS, bytes, retiredBytes };
+    const uploaded = this.uploadTiles();
+    for (const key of uploaded) {
       const tile = this.tiles.get(key);
-      if (tile !== undefined) {
-        this.device.queue.copyExternalImageToTexture(
-          { source: bitmap },
-          {
-            texture: tile.page.texture,
-            origin: [tile.region.x, tile.region.y, tile.region.layer],
-            premultipliedAlpha: true,
-            colorSpace: 'srgb',
-          },
-          [bitmap.width, bitmap.height],
-        );
-        bytes += bitmap.width * bitmap.height * 4;
-        bitmap.close();
-        this.queued.delete(key);
-        tile.resident = true;
-        uploaded = key;
-        this.progressed = true;
-        if (this.indices.has(key)) this.mappingChanges.add(key);
-        this.commitFrames();
-      }
+      if (tile !== undefined) bytes += tile.width * tile.height * 4;
     }
-    const layersChanged = this.dirty || uploaded !== null || this.mappingChanges.size > 0;
+    const layersChanged = this.dirty || uploaded.length > 0 || this.mappingChanges.size > 0;
     if (this.dirty) {
       const count = this.scene.quads.length;
       if (this.vertices.length < count * 9) this.vertices = new Float32Array(count * 9);
@@ -526,7 +528,6 @@ export class GraphicsCompositor {
 
   destroy(): void {
     this.disposed = true;
-    for (const bitmap of this.queued.values()) bitmap.close();
     this.queued.clear();
     this.buffer?.destroy();
     this.mappingBuffer.destroy();

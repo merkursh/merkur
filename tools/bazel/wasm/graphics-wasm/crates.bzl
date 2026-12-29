@@ -6,20 +6,21 @@ load("@graphics_wasm_crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 # The checkout's crates graphics-wasm itself depends on.
-MODULE_DEPS = [":merkur_graphics"]
+MODULE_DEPS = [":merkur_image_codec"]
 
 def module_crates():
     """Declares each crate graphics-wasm reaches in the checkout."""
     rust_library(
-        name = "merkur_graphics",
-        srcs = ["//packages/merkur-graphics:srcs"],
-        aliases = aliases(package_name = "tools/bazel/wasm/graphics-wasm/crates/merkur-graphics"),
+        name = "merkur_image_codec",
+        srcs = ["//packages/merkur-image-codec:srcs"],
+        aliases = aliases(package_name = "tools/bazel/wasm/graphics-wasm/crates/merkur-image-codec"),
+        compile_data = ["//packages/merkur-image-codec:embedded"],
         crate_features = [],
-        crate_root = "//packages/merkur-graphics:src/lib.rs",
+        crate_root = "//packages/merkur-image-codec:src/lib.rs",
         edition = "2024",
-        proc_macro_deps = all_crate_deps(proc_macro = True, package_name = "tools/bazel/wasm/graphics-wasm/crates/merkur-graphics"),
-        rustc_env = {"CARGO_MANIFEST_DIR": "$${pwd}/packages/merkur-graphics"},
+        proc_macro_deps = all_crate_deps(proc_macro = True, package_name = "tools/bazel/wasm/graphics-wasm/crates/merkur-image-codec"),
+        rustc_env = {"CARGO_MANIFEST_DIR": "$${pwd}/packages/merkur-image-codec"},
         target_compatible_with = ["@platforms//cpu:wasm32"],
         version = "0.1.0",
-        deps = [] + all_crate_deps(normal = True, package_name = "tools/bazel/wasm/graphics-wasm/crates/merkur-graphics"),
+        deps = [] + all_crate_deps(normal = True, package_name = "tools/bazel/wasm/graphics-wasm/crates/merkur-image-codec"),
     )

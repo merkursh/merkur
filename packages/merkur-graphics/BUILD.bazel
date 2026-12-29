@@ -27,7 +27,7 @@ rust_library(
     aliases = aliases(),
     lint_config = ":lints",
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    deps = all_crate_deps(normal = True),
+    deps = ["//packages/merkur-image-codec:merkur_image_codec"] + all_crate_deps(normal = True),
 )
 
 rust_test(

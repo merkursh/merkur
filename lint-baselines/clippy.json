@@ -471,8 +471,7 @@
       "clippy::cast_possible_truncation": 12,
       "clippy::cast_possible_wrap": 1,
       "clippy::cast_sign_loss": 11,
-      "clippy::map_err_ignore": 1,
-      "clippy::unwrap_in_result": 2
+      "clippy::map_err_ignore": 1
     },
     "apps/tui/src/graphics/tests.rs": {
       "clippy::cast_possible_truncation": 1,
@@ -567,14 +566,6 @@
     },
     "packages/e2e-wasm/src/lib.rs": {
       "clippy::map_err_ignore": 2
-    },
-    "packages/graphics-codec-probe/src/lib.rs": {
-      "clippy::cast_possible_truncation": 1,
-      "clippy::cast_possible_wrap": 1
-    },
-    "packages/graphics-codec-probe/src/tile.rs": {
-      "clippy::cast_possible_truncation": 2,
-      "clippy::map_err_ignore": 3
     },
     "packages/merkur-authorization/src/canonical.rs": {
       "clippy::map_err_ignore": 1
@@ -973,9 +964,8 @@
       "clippy::map_err_ignore": 2
     },
     "packages/merkur-image-worker/examples/tile-codec-bench.rs": {
-      "clippy::cast_possible_truncation": 18,
-      "clippy::cast_sign_loss": 1,
-      "clippy::too_many_lines": 1
+      "clippy::cast_possible_truncation": 15,
+      "clippy::cast_sign_loss": 1
     },
     "packages/merkur-image-worker/src/compose.rs": {
       "clippy::cast_possible_truncation": 4,
@@ -985,10 +975,6 @@
     "packages/merkur-image-worker/src/composition.rs": {
       "clippy::cast_possible_truncation": 1,
       "clippy::map_err_ignore": 1
-    },
-    "packages/merkur-image-worker/src/compressor.rs": {
-      "clippy::cast_possible_truncation": 1,
-      "clippy::cast_sign_loss": 1
     },
     "packages/merkur-image-worker/src/content.rs": {
       "clippy::let_underscore_must_use": 1
@@ -1039,7 +1025,7 @@
       "clippy::cast_possible_truncation": 5
     },
     "packages/merkur-image-worker/src/tile.rs": {
-      "clippy::cast_possible_truncation": 20
+      "clippy::cast_possible_truncation": 14
     },
     "packages/merkur-image-worker/src/upload.rs": {
       "clippy::let_underscore_must_use": 1,

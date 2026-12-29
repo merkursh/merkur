@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 merkur-graphics = { path = "../merkur-graphics" }
+merkur-image-codec = { path = "../merkur-image-codec" }
 # Kitty payload base64 at SIMD speed; `src/strict_base64.rs` makes it strict RFC 4648.
 simdutf = "0.7"
 png = "=0.18.1"
@@ -16,7 +17,6 @@ crossbeam-channel = "0.5"
 tokio = { version = "1", features = ["io-util", "process", "sync", "rt", "macros", "time"] }
 dlmalloc = { version = "=0.2.14", default-features = false }
 libdeflate-sys = "=1.26.1"
-crc32fast = "1"
 zeroize = "1.9"
 
 [[bin]]
@@ -29,10 +29,7 @@ base64 = "0.23"
 # Builds the zlib `o=z` fixtures; the worker itself inflates through libdeflate.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 libdeflater = "=1.26.1"
-graphics-codec-probe = { path = "../graphics-codec-probe" }
 tempfile = "3"
-zstd = "0.14"
-ruzstd = { version = "0.9", default-features = false, features = ["hash", "std"] }
 
 [lints]
 workspace = true

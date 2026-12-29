@@ -378,7 +378,7 @@ test('graphics clock samples render changed scenes without repainting unchanged 
         presentationRevision: () => 1,
       },
       viewerNowMs: () => 100,
-      graphicsOfferSpaceReleased: false,
+      graphicsSceneOffered: false,
       graphicsPresentationDirty: false,
       graphicsResidents: new Set<string>(),
       localPresentationPending: false,

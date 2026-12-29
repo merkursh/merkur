@@ -3,9 +3,17 @@ import { WebGpuRenderer } from './renderer-webgpu';
 import type { GeometryRenderState } from './terminal/geometry-render-state';
 
 export interface GpuRenderer {
-  setGraphicsScene(scene: ImageScene, wake: () => void, uploaded: (key: string) => void): boolean;
-  offerGraphicsTile(key: string, bitmap: ImageBitmap): boolean;
-  graphicsTileCapacity(): boolean;
+  setGraphicsScene(
+    scene: ImageScene,
+    wake: () => void,
+    uploaded: (keys: readonly string[]) => void,
+  ): boolean;
+  /** Whether the scene asks for this tile and the renderer holds no pixels for it yet. */
+  wantsGraphicsTile(key: string): boolean;
+  /** How many more tiles `offerGraphicsTile` takes. */
+  graphicsTileSpace(): number;
+  /** Premultiplied sRGB RGBA at the tile's exact extent; false when it is not wanted. */
+  offerGraphicsTile(key: string, pixels: Uint8Array<ArrayBuffer>): boolean;
   hasGraphicsTile(key: string): boolean;
   clearGraphics(): void;
   init(canvas: OffscreenCanvas, atlasW: number, atlasH: number): Promise<void>;
