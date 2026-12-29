@@ -183,6 +183,8 @@ async fn retired_source_active_faults_are_not_retirement() {
             active_fault(&relay, failure).await;
         }
         println!("active_lane faults=6 retirement_resets=0 source_closes=6");
+        // A closing browser resets its streams before its connection's close arrives.
+        active_fault(&relay, "session-gone").await;
     })
     .await
     .expect("bounded active fault forwarding");
@@ -205,24 +207,28 @@ async fn active_fault(relay: &Relay, failure: &str) {
         "oversize" => send.write_all(&[0x7f, 0xff, 0xff, 0xff]).await.unwrap(),
         _ => (),
     }
-    if failure == "reset" || failure == "forged-retirement" {
-        let code = if failure == "reset" {
-            7
-        } else {
-            0x52e4_a40f_a8dc
+    let gone = failure == "session-gone";
+    if gone || failure == "reset" || failure == "forged-retirement" {
+        let code = match failure {
+            "reset" => 7,
+            "session-gone" => 0x170d_7b68,
+            _ => 0x52e4_a40f_a8dc,
         };
         send.reset(VarInt::try_from_u64(code).unwrap()).unwrap();
     } else {
         send.quic_stream_mut().finish().unwrap();
     }
-    // A live-lane fault remains EOF or a fault reset, never retirement.
+    // A live-lane fault remains EOF or a fault reset, never retirement; a session's end is one.
     let mut buffer = [0; 32];
     loop {
         match recv.read(&mut buffer).await {
             Ok(Some(_)) => (),
-            Ok(None) => break,
+            Ok(None) => {
+                assert!(!gone, "{failure}");
+                break;
+            }
             Err(wtransport::error::StreamReadError::Reset(code)) => {
-                assert_ne!(code.into_inner(), 0x52e4_a40f_a8dc, "{failure}");
+                assert_eq!(code.into_inner() == 0x52e4_a40f_a8dc, gone, "{failure}");
                 break;
             }
             Err(error) => panic!("unexpected destination error: {error}"),

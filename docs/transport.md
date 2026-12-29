@@ -825,7 +825,8 @@ A persistent reliable lane is **source-owned**, not pair-owned: its actor keeps 
 while a destination watch rotates across counterpart attachments, so one browser `CONNECTION_CLOSE`
 cannot kill the daemon's long-lived lane and no partial record crosses an attachment boundary. When
 the source connection ends, the edge resets its destination streams with WebTransport application
-code `1` (HTTP/3 code `0x52e4a40fa8dc`). Browser, native client, and daemon relay readers release
+code `1` (HTTP/3 code `0x52e4a40fa8dc`). A source stream reset with `WT_SESSION_GONE` counts as that end:
+a closing browser sends it before its connection's close arrives. Browser, native client, and daemon relay readers release
 those streams and retain the carrier, even if a successor prefix has already arrived or the retired
 prefix or record is incomplete. Retirement grants no authentication or key-cut authority. An
 unexpected durable FIN, malformed record or other stream reset remains a carrier fault; direct

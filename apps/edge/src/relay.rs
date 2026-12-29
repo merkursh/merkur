@@ -2052,6 +2052,8 @@ enum ReliableLaneError {
     #[cfg(test)]
     PrefixWrite,
     SourceFin,
+    /// The source's WebTransport session ended, and said so on the stream.
+    SourceGone,
     HeaderRead,
     InvalidLength,
     BudgetClosed,
@@ -2082,6 +2084,7 @@ impl ReliableLaneError {
     fn implicates_source(self) -> bool {
         match self {
             Self::SourceFin
+            | Self::SourceGone
             | Self::HeaderRead
             | Self::InvalidLength
             | Self::BodyRead
@@ -2096,18 +2099,40 @@ impl ReliableLaneError {
     }
 }
 
-/// A source's connection end retires its destination stream even when the
+/// Wire fact: the HTTP/3 code (`WT_SESSION_GONE`) a WebTransport endpoint resets every stream of
+/// a session with when that session ends. It lies outside the application range, so neither a page
+/// nor a peer's stream code can state it through the WebTransport API.
+const SESSION_GONE_STREAM_CODE: u64 = 0x170d_7b68;
+
+/// What a failed read of the source ends the lane with. A closing browser resets its streams
+/// before its connection's close arrives, so the reset is what tells that end from a fault.
+fn source_read_error(
+    error: &wtransport::quinn::ReadError,
+    fault: ReliableLaneError,
+) -> ReliableLaneError {
+    match error {
+        wtransport::quinn::ReadError::Reset(code)
+            if code.into_inner() == SESSION_GONE_STREAM_CODE =>
+        {
+            ReliableLaneError::SourceGone
+        }
+        _ => fault,
+    }
+}
+
+/// A source's connection or session end retires its destination stream even when the
 /// lane task is cancelled during teardown. A malformed live lane still drops
 /// with FIN, which the destination treats as a carrier fault.
 struct ReliableSourceStream<'a> {
     stream: ContainedStream<wtransport::SendStream>,
     source: &'a wtransport::Connection,
+    gone: bool,
 }
 
 impl Drop for ReliableSourceStream<'_> {
     fn drop(&mut self) {
         let retired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if self.source.quic_connection().close_reason().is_some()
+            if (self.gone || self.source.quic_connection().close_reason().is_some())
                 && let Some(stream) = self.stream.get_mut()
             {
                 let Ok(code) = VarInt::try_from_u64(RETIRED_SOURCE_STREAM_QUIC_CODE) else {
@@ -2161,6 +2186,7 @@ async fn forward_reliable_lane(
         let mut output = ReliableSourceStream {
             stream: ContainedStream::new(send),
             source: &source_connection,
+            gone: false,
         };
         let send = output
             .stream
@@ -2252,7 +2278,8 @@ async fn forward_reliable_lane(
                 break;
             };
             let first = first
-                .map_err(|_| ReliableLaneError::HeaderRead)?
+                .map_err(|error| source_read_error(&error, ReliableLaneError::HeaderRead))
+                .inspect_err(|error| output.gone = *error == ReliableLaneError::SourceGone)?
                 .ok_or(ReliableLaneError::SourceFin)?;
 
             let deadline = tokio::time::Instant::now() + RELIABLE_OPERATION_TIMEOUT;
@@ -2261,7 +2288,8 @@ async fn forward_reliable_lane(
                 read_reliable_head(&mut recv, &mut pending, first),
             )
             .await
-            .map_err(|_| ReliableLaneError::SourceTimeout)??;
+            .map_err(|_| ReliableLaneError::SourceTimeout)?
+            .inspect_err(|error| output.gone = *error == ReliableLaneError::SourceGone)?;
             let body_len = head.body_len();
             let mut remaining = head.remaining();
             // Record budget other lanes hold frees only as their records land,
@@ -2309,7 +2337,9 @@ async fn forward_reliable_lane(
             credit.park(false);
             if !header_written {
                 drop(head);
-                drain_reliable_body(&mut recv, &mut pending, remaining, deadline).await?;
+                drain_reliable_body(&mut recv, &mut pending, remaining, deadline)
+                    .await
+                    .inspect_err(|error| output.gone = *error == ReliableLaneError::SourceGone)?;
                 break;
             }
             drop(head);
@@ -2326,7 +2356,8 @@ async fn forward_reliable_lane(
                 )
                 .await
                 .map_err(|_| ReliableLaneError::SourceTimeout)?
-                .map_err(|_| ReliableLaneError::BodyRead)?
+                .map_err(|error| source_read_error(&error, ReliableLaneError::BodyRead))
+                .inspect_err(|error| output.gone = *error == ReliableLaneError::SourceGone)?
                 .ok_or(ReliableLaneError::BodyRead)?;
                 remaining -= chunks[..count].iter().map(Bytes::len).sum::<usize>();
 
@@ -2495,7 +2526,7 @@ async fn read_reliable_head(
         }
         chunk = next_reliable_chunk(source, pending, RELIABLE_READ_MAX_BYTES)
             .await
-            .map_err(|_| ReliableLaneError::HeaderRead)?
+            .map_err(|error| source_read_error(&error, ReliableLaneError::HeaderRead))?
             .ok_or(ReliableLaneError::HeaderRead)?;
     }
 }
@@ -2513,7 +2544,7 @@ async fn drain_reliable_body(
         )
         .await
         .map_err(|_| ReliableLaneError::SourceTimeout)?
-        .map_err(|_| ReliableLaneError::BodyRead)?
+        .map_err(|error| source_read_error(&error, ReliableLaneError::BodyRead))?
         .ok_or(ReliableLaneError::BodyRead)?;
         remaining -= chunk.len();
     }
@@ -2693,6 +2724,7 @@ mod tests {
         for error in [
             ReliableLaneError::PrefixRead,
             ReliableLaneError::SourceFin,
+            ReliableLaneError::SourceGone,
             ReliableLaneError::HeaderRead,
             ReliableLaneError::InvalidLength,
             ReliableLaneError::BodyRead,
