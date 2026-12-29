@@ -7955,10 +7955,15 @@
       "version": "v0.116.0",
       "commit": "2532a4e6f5c7c5f5ac285afde28c77f0986207d2",
       "run": "52525457124",
-      "attempt": 1,
+      "attempt": 4,
       "sequence": 206,
-      "phase": "reserved",
-      "events": [],
+      "phase": "signing",
+      "events": [
+        {
+          "phase": "signing",
+          "evidence": {}
+        }
+      ],
       "configuration": {
         "SERVER_ORIGIN": "https://app.merkur.sh",
         "OPAQUE_PIN": "qpMulzjGpC5aU5PgOeL9-H4_9qsCPbEMcCtae7N_UAM",
