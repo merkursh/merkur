@@ -356,7 +356,7 @@ const ConnectionsSettings: Component<Props> = (props) => {
               <p class="text-[12.5px] leading-[1.55] text-meta">{PROBLEM_COPY.locked}</p>
             </Match>
             <Match when={true}>
-              <section class="flex flex-col gap-[10px]">
+              <section class="pref-section">
                 <MessageSlot
                   id="connections-description"
                   errorId={ERROR_ID}

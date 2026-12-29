@@ -56,8 +56,8 @@ function failureOf(status: number | null, wrongPassword: boolean): Failure {
 }
 
 /**
- * One row that discloses one form. The row's button is the disclosure and
- * stays put in both states — it reads "Change" closed and "Cancel" open — so
+ * One row of a `pref-group` that discloses one form under it. The row's button
+ * is the disclosure and stays put in both states — it reads "Change" closed and "Cancel" open — so
  * pressing it never removes the control that has focus, and closing the form
  * by any route (cancel, success) puts focus back on it.
  */
@@ -138,7 +138,7 @@ const ChangePasswordForm: Component<Props> = (props) => {
   }
 
   return (
-    <div class="pref-group shrink-0">
+    <>
       <div class="pref-row">
         <span class="min-w-0 flex-1">
           <span class="pref-name">Password</span>
@@ -151,12 +151,15 @@ const ChangePasswordForm: Component<Props> = (props) => {
         <button
           ref={toggleEl}
           type="button"
-          class="btn-quiet btn-sm shrink-0"
+          class="btn-secondary btn-sm shrink-0"
           aria-expanded={ariaBool(open())}
           aria-controls={FORM_ID}
           onClick={toggle}
         >
-          {open() ? 'Cancel' : 'Change'}
+          <span class="swap-inline">
+            <span data-on={!open()}>Change</span>
+            <span data-on={open()}>Cancel</span>
+          </span>
         </button>
       </div>
       <Show when={open()}>
@@ -170,7 +173,7 @@ const ChangePasswordForm: Component<Props> = (props) => {
           onSubmit={submit}
         />
       </Show>
-    </div>
+    </>
   );
 };
 
@@ -207,7 +210,7 @@ const PasswordFields: Component<FieldsProps> = (props) => {
     <form
       ref={formEl}
       id={FORM_ID}
-      class="relative flex flex-col gap-3 px-[14px] pb-[14px] pt-3 before:(content-empty absolute left-[14px] right-0 top-0 h-px bg-line1)"
+      class="pref-form"
       onSubmit={(event) => props.onSubmit(event)}
       aria-busy={ariaBool(props.pending)}
     >
@@ -232,7 +235,7 @@ const PasswordFields: Component<FieldsProps> = (props) => {
       <label class="field-label" for="new-password">
         <span class="field-cap flex items-baseline justify-between gap-2">
           New password
-          <span class="font-mono text-[11px] font-normal text-meta frame:text-[12px]">
+          <span class="text-[12px] font-normal tabular-nums text-meta frame:text-[13px]">
             12–256 characters
           </span>
         </span>

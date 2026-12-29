@@ -292,7 +292,7 @@ const SheetLayer: Component<LayerProps> = (props) => {
           aria-labelledby={titleId}
           inert={!props.open}
           tabindex={props.withoutDone ? -1 : undefined}
-          class="relative flex outline-none max-h-[calc(100dvh-12px)] w-full max-w-[760px] flex-col overflow-hidden rounded-t-lg border border-b-0 border-solid border-line2 bg-panel text-body shadow-over"
+          class="relative flex outline-none max-h-[calc(100dvh-12px)] w-full max-w-[760px] flex-col overflow-hidden rounded-t-lg border border-b-0 border-solid border-line2 bg-panel text-body shadow-over [--group:var(--raised)]"
         >
           <header
             ref={headerEl}

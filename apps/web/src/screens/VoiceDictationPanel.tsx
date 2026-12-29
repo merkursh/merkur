@@ -786,6 +786,13 @@ export const VoiceModelRow: Component = () => {
     if (running !== null) void install(running, 0).then(() => refresh(status));
   });
 
+  const sizesRoving = rovingFocus({ axis: 'horizontal' });
+  let sizesEl!: HTMLDivElement;
+  function focusTier(tier: VoiceTier | undefined): void {
+    if (tier === undefined) return;
+    sizesEl.querySelector<HTMLElement>(`[data-voice-tier="${tier}"]`)?.focus();
+  }
+
   /** Something of a model is here: a set, or what an unfinished download left. */
   const removable = (): boolean => installed() !== null || status().part !== null;
 
@@ -817,11 +824,8 @@ export const VoiceModelRow: Component = () => {
     <div class="pref-row flex-wrap">
       <div class="min-w-0 flex-1">
         <span class="pref-name">Voice model</span>
-        {/* `pref-sub`'s type without its `block`: a display utility outranks
-            the slot's grid, and its messages would stack instead of sharing
-            one line. */}
         <MessageSlot
-          class="mt-px text-[12px] text-meta frame:text-[14px] tabular-nums"
+          class="pref-caption tabular-nums"
           error={failure()}
           reserve={ROW_FAILURES}
           attempt={download.attempt() + removal.attempt()}
@@ -834,21 +838,22 @@ export const VoiceModelRow: Component = () => {
           </Show>
         </MessageSlot>
       </div>
-      {/* Always rendered, so the press that removes the model leaves focus on
-          a control that is still there; with nothing installed it takes no
-          press and the line beside it says why. A running download turns it
-          into Stop, in the same cell. */}
+      {/* Its place is kept and the control shown only while there is a model to
+          remove or a download to stop, in the same cell. A press may be the
+          one that empties it, so focus goes to the size it was about. */}
       <button
         type="button"
-        aria-disabled={ariaBool(!download.pending() && (removal.pending() || !removable()))}
+        aria-disabled={ariaBool(removal.pending())}
         aria-busy={ariaBool(removal.pending())}
         class={[
-          'focusable shrink-0 min-h-[44px] cursor-pointer rounded-sm border-none bg-transparent px-[10px] text-[13px] font-medium active:bg-lifted aria-disabled:(cursor-default text-meta active:bg-transparent)',
-          download.pending() ? 'text-accentink' : 'text-badink',
+          'btn-quiet btn-sm -mr-[10px]',
+          { invisible: !download.pending() && !removal.pending() && !removable() },
         ]}
         onClick={() => {
+          if (removal.pending()) return;
+          focusTier(download.pending() ? downloadingTier() : (installed() ?? status().part?.tier));
           if (download.pending()) stopVoiceModelInstall();
-          else if (!removal.pending() && removable()) void remove();
+          else void remove();
         }}
       >
         <span class="swap-inline">
@@ -857,12 +862,17 @@ export const VoiceModelRow: Component = () => {
         </span>
       </button>
       {/* The sizes, one Tab stop with arrows. Pressing one downloads it; the
-          pressed one is on this device. */}
+          pressed one is on this device.
+          ui-allow composite: `sizesRoving` is `rovingFocus` built in the
+          component body, beside the element `focusTier` needs. */}
       <div
         role="toolbar"
         aria-label="Voice model size"
-        class="mt-2 grid w-full grid-cols-3 gap-1 rounded-md border border-solid border-edge p-1"
-        ref={rovingFocus({ axis: 'horizontal' })}
+        class="segments mt-1 w-full grid-cols-3"
+        ref={(element) => {
+          sizesEl = element;
+          sizesRoving(element);
+        }}
       >
         <For each={VOICE_TIERS}>
           {(tier) => (
@@ -878,21 +888,18 @@ export const VoiceModelRow: Component = () => {
                 if (unavailable(tier)) return;
                 void choose(tier);
               }}
-              class={[
-                'focusable flex cursor-pointer flex-col items-center rounded-sm border border-solid py-2 [@media(pointer:coarse)]:min-h-11 aria-disabled:cursor-default',
-                installed() === tier
-                  ? 'border-edge bg-lifted text-ink'
-                  : 'border-transparent bg-transparent text-meta',
-              ]}
+              class="segment flex flex-col items-center"
             >
-              <span class="text-[12px] font-semibold">{TIER_NAME[tier]}</span>
-              <span class="text-[11px] tabular-nums">{tierMegabytes(tier)} MB</span>
+              <span class={{ 'text-meta': unavailable(tier) }}>{TIER_NAME[tier]}</span>
+              <span class="text-[11.5px] font-normal leading-4 tabular-nums text-meta">
+                {tierMegabytes(tier)} MB
+              </span>
             </button>
           )}
         </For>
       </div>
       <Show when={!status().gpu}>
-        <p id={GPU_UNAVAILABLE_ID} class="mt-1 w-full text-[12px] text-meta">
+        <p id={GPU_UNAVAILABLE_ID} class="pref-caption w-full">
           Large needs a GPU, which this browser lacks.
         </p>
       </Show>

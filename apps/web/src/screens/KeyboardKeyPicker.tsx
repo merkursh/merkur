@@ -68,12 +68,10 @@ const KeyboardKeyPicker: Component<Props> = (props) => {
 
   return (
     <div>
-      {/* One group of segments on one edge: the chosen one is lifted onto its
-          own edge, so it reads at 3:1 rather than as a faint fill. */}
       <div
         role="tablist"
         aria-label="Key groups"
-        class="mb-3 grid grid-cols-4 gap-1 rounded-md border border-solid border-edge p-1"
+        class="segments mb-3 grid-cols-4"
         ref={rovingFocus({
           axis: 'horizontal',
           onMove: (item) => {
@@ -91,13 +89,7 @@ const KeyboardKeyPicker: Component<Props> = (props) => {
               aria-selected={ariaBool(group() === candidate)}
               aria-controls={panelId}
               onClick={() => setGroup(candidate)}
-              class={[
-                'focusable cursor-pointer rounded-sm border border-solid py-2 text-[12px] font-semibold [@media(pointer:coarse)]:min-h-11',
-                {
-                  'border-edge bg-lifted text-ink': group() === candidate,
-                  'border-transparent bg-transparent text-meta': group() !== candidate,
-                },
-              ]}
+              class="segment"
             >
               {LABELS[candidate]}
             </button>

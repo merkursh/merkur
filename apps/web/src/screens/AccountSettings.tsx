@@ -1,4 +1,4 @@
-import { type Component, Show } from 'solid-js';
+import { type Component, For, Show } from 'solid-js';
 
 import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { TelemetryConsentState } from '../app/createAppController';
@@ -38,7 +38,16 @@ const TELEMETRY_SCOPE = 'Timings and counts, never what you type or see.';
 const TELEMETRY_SAVE_FAILED = 'Your choice was not saved. Try again.';
 
 /**
- * Who is signed in, the account's reporting choice, and the way out.
+ * Who is signed in: the screen's one display moment. An address has no spaces,
+ * so it breaks before a dot or the at sign, and anywhere only when a part
+ * alone is too long.
+ */
+const IDENTITY_CLASS =
+  'm-0 font-display text-[26px] font-normal leading-[1.15] tracking-[-0.01em] text-ink [overflow-wrap:anywhere] frame:text-[30px]';
+
+/**
+ * Who is signed in and the way out, then the account's reporting choice and
+ * its password.
  *
  * The reporting switch is the same choice the machine list asks for once. Off
  * and not yet chosen look alike here because they act alike: nothing is sent. A
@@ -57,12 +66,36 @@ const AccountSettings: Component<Props> = (props) => {
   const transfer = createDataRequest(() => props.boxSnapshots);
   return (
     <>
-      <div class="pref-group shrink-0">
-        <div class="pref-row">
-          <span class="pref-name min-w-0 flex-1 [overflow-wrap:anywhere]">
-            {props.username ?? 'Signed in'}
-          </span>
+      <div class="flex shrink-0 items-end justify-between gap-4 px-[2px]">
+        <div class="min-w-0">
+          <Show when={props.username} fallback={<h2 class={IDENTITY_CLASS}>Signed in</h2>}>
+            {(username) => (
+              <>
+                <p class="pref-caption">Signed in as</p>
+                <h2 class={IDENTITY_CLASS}>
+                  <For each={username().split(/(?=[.@])/)}>
+                    {(part) => (
+                      <>
+                        <wbr />
+                        {part}
+                      </>
+                    )}
+                  </For>
+                </h2>
+              </>
+            )}
+          </Show>
         </div>
+        <button
+          type="button"
+          onClick={() => void props.onLogout()}
+          class="btn-secondary btn-sm shrink-0"
+        >
+          Log out
+        </button>
+      </div>
+
+      <div class="pref-group">
         <div class="pref-row">
           <span class="min-w-0 flex-1">
             <span class="pref-name">Performance reporting</span>
@@ -76,10 +109,7 @@ const AccountSettings: Component<Props> = (props) => {
                 }
               >
                 {(stats) => (
-                  <span
-                    class="pref-sub font-mono frame:text-[16px]"
-                    data-on={!props.telemetryChoiceFailed}
-                  >
+                  <span class="pref-sub tabular-nums" data-on={!props.telemetryChoiceFailed}>
                     {formatBytes(stats().bytesShipped)} shipped ·{' '}
                     {stats().rowsShipped.toLocaleString(LOCALE)} rows
                     <Show when={stats().recordsLost > 0}>
@@ -108,9 +138,8 @@ const AccountSettings: Component<Props> = (props) => {
             onChange={props.onTelemetryChoice}
           />
         </div>
+        <ChangePasswordForm username={props.username} onChangePassword={props.onChangePassword} />
       </div>
-
-      <ChangePasswordForm username={props.username} onChangePassword={props.onChangePassword} />
 
       <DataTransferSettings transfer={transfer} secrets={props.secretProfiles} />
 
@@ -123,31 +152,6 @@ const AccountSettings: Component<Props> = (props) => {
       />
 
       <BuildVerification />
-
-      <div class="pref-group shrink-0">
-        <div class="pref-row min-h-[44px] p-0">
-          <button
-            type="button"
-            onClick={() => void props.onLogout()}
-            class="btn-quiet w-full justify-start gap-[10px] px-[14px] text-badink hover:(bg-badsoft text-badink)"
-          >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              class="h-[15px] w-[15px]"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <path d="M15 4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7" />
-              <path d="M10 12h11m0 0-3.5-3.5M21 12l-3.5 3.5" />
-            </svg>
-            Log out
-          </button>
-        </div>
-      </div>
     </>
   );
 };

@@ -100,8 +100,8 @@ const SecretSettings: Component<Props> = (props) => (
             <BoneControl class="btn-ghost btn-sm shrink-0">New profile</BoneControl>
           </div>
           <div class="pref-group">
-            <SkeletonRow mono chevron="bare" />
-            <SkeletonRow mono chevron="bare" dim />
+            <SkeletonRow chevron="bare" />
+            <SkeletonRow chevron="bare" dim />
           </div>
         </SkeletonSection>
       }
@@ -141,7 +141,7 @@ const ProfileList: Component<{ readonly secrets: SecretProfiles }> = (props) => 
     (row ?? newButton)?.focus();
   }
   return (
-    <section class="flex flex-col gap-[10px]">
+    <section class="pref-section">
       <div class="flex items-center justify-between gap-3">
         <p class="min-w-0 text-[12.5px] leading-[1.55] text-meta">{DESCRIPTION}</p>
         <button
@@ -241,10 +241,7 @@ const ProfileRow: Component<{
         <span ref={truncatedTooltip(() => props.profile.name)} class="pref-name truncate">
           {props.profile.name}
         </span>
-        <span
-          ref={truncatedTooltip(caption)}
-          class="pref-sub truncate font-mono text-[11.5px] tabular-nums"
-        >
+        <span ref={truncatedTooltip(caption)} class="pref-sub truncate tabular-nums">
           {caption()}
         </span>
       </span>

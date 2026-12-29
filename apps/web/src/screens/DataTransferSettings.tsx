@@ -4,7 +4,16 @@ import {
   RETRIEVAL_DAYS,
   TRANSITION_DAYS,
 } from '@merkur/shared/api-schema';
-import { type Component, createEffect, Errored, For, Show } from 'solid-js';
+import {
+  type Component,
+  createEffect,
+  createSignal,
+  Errored,
+  For,
+  flush,
+  onSettled,
+  Show,
+} from 'solid-js';
 
 import type { DataRequest } from '../app/data-request';
 import {
@@ -21,6 +30,7 @@ import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
 import { LOCALE } from '../lib/locale';
+import { revealDisclosure } from '../lib/motion';
 import { createSubmission, DONE, refused } from '../lib/submission';
 import { formatGigabytes } from './SnapshotSettings';
 
@@ -33,8 +43,13 @@ const NO_PLAN = 'A transfer starts only while a plan runs. This account has none
 const EXTEND_FAILED = 'Unable to extend the transfer. Pick a later day.';
 const COMPLETE_FAILED = 'Unable to finish the transfer. Try again.';
 const DOWNLOAD_FAILED = 'Unable to download that. Try again.';
-const ERRORS = [START_FAILED, NO_PLAN, EXTEND_FAILED, COMPLETE_FAILED, DOWNLOAD_FAILED];
+/** What can go wrong once a transfer is open, so the slot is their height from the start. */
+const ERRORS = [EXTEND_FAILED, COMPLETE_FAILED, DOWNLOAD_FAILED];
 const ERROR_ID = 'data-transfer-error';
+const START_FORM_ID = 'data-transfer-start';
+const ROW_NAME = 'Take your data elsewhere';
+/** Shared by the row and the skeleton that reserves its footprint. */
+const START_CLASS = 'btn-secondary btn-sm shrink-0';
 
 const day = (at: number): string =>
   new Date(at).toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric' });
@@ -79,7 +94,7 @@ interface Props {
 
 /**
  * Settings → Account, taking the account's data elsewhere (the EU Data Act's
- * switching). Before a transfer: what it gives and one button. During one:
+ * switching). Before a transfer: one row, and its terms behind its button. During one:
  * until when the transition runs, then until when it can be downloaded; each
  * box and snapshot as it becomes ready; the account document; the secret
  * profiles, opened here and never by the server; the one extension, while the
@@ -98,6 +113,7 @@ const DataTransferSettings: Component<Props> = (props) => {
     if (now && before === false) transfer.refresh();
   });
 
+  let startedEl: HTMLSpanElement | undefined;
   const start = createSubmission(async () => {
     const answer = await transfer.start();
     if (answer === 'started') return DONE;
@@ -123,106 +139,66 @@ const DataTransferSettings: Component<Props> = (props) => {
   });
 
   const error = (): string =>
-    start.failure() ??
-    extend.failure() ??
-    complete.failure() ??
-    download.failure() ??
-    document.failure() ??
-    '';
+    extend.failure() ?? complete.failure() ?? download.failure() ?? document.failure() ?? '';
   const attempts = (): number =>
-    start.attempt() +
-    extend.attempt() +
-    complete.attempt() +
-    download.attempt() +
-    document.attempt();
+    extend.attempt() + complete.attempt() + download.attempt() + document.attempt();
 
   return (
     <Errored
-      fallback={<p class="text-[12.5px] leading-[1.55] text-meta">Data transfer is unavailable.</p>}
+      fallback={
+        <p class="px-[2px] text-[12.5px] leading-[1.55] text-meta">Data transfer is unavailable.</p>
+      }
     >
       <SkeletonLoading
         fallback={
           <SkeletonSection label="Loading data transfer">
-            <span class="eyebrow">Take your data elsewhere</span>
-            <MessageSlot error="" reserve={ERRORS} class="pref-terms">
-              {DESCRIPTION}
-            </MessageSlot>
-            <p class="pref-terms">{START_TERMS}</p>
             {/* Most accounts have no transfer open: its one row. */}
             <div class="pref-group">
               <SkeletonRow
-                nameBones="Start a transfer"
-                nameOnly
-                control={{
-                  class: 'btn-primary btn-sm shrink-0',
-                  label: (
-                    <BusyLabel
-                      busy={false}
-                      idle="Start"
-                      pending="Starting…"
-                      spinnerClass="h-3 w-3"
-                    />
-                  ),
-                }}
+                name={ROW_NAME}
+                subBones={DESCRIPTION}
+                class="!items-start"
+                control={{ class: START_CLASS, label: <StartLabel open={false} /> }}
               />
             </div>
           </SkeletonSection>
         }
       >
-        <section class="flex flex-col gap-[10px]">
-          <h2 class="eyebrow">Take your data elsewhere</h2>
-          <MessageSlot
-            id="data-transfer-description"
-            errorId={ERROR_ID}
-            attempt={attempts()}
-            error={error()}
-            reserve={ERRORS}
-            class="pref-terms"
-          >
-            <Show when={transfer.status().requestedAt} fallback={DESCRIPTION}>
-              Each disk image is a compressed raw disk. Unpack it with <code>zstd -d</code>. To run
-              it on another hypervisor, convert it with <code>qemu-img</code>.
-            </Show>
-          </MessageSlot>
+        <div class="flex flex-col gap-2">
           <Show
             when={transfer.status().requestedAt}
             fallback={
-              <>
-                <p id="data-transfer-start-terms" class="pref-terms">
-                  {START_TERMS}
-                </p>
-                <div class="pref-group">
-                  <div class="pref-row">
-                    <span class="pref-name min-w-0 flex-1">Start a transfer</span>
-                    <button
-                      type="button"
-                      class="btn-primary btn-sm shrink-0"
-                      aria-disabled={ariaBool(start.pending())}
-                      aria-busy={ariaBool(start.pending())}
-                      aria-describedby="data-transfer-start-terms"
-                      onClick={() => {
-                        if (!start.pending()) void start.submit();
-                      }}
-                    >
-                      <BusyLabel
-                        busy={start.pending()}
-                        idle="Start"
-                        pending="Starting…"
-                        spinnerClass="h-3 w-3"
-                        onFill
-                      />
-                    </button>
-                  </div>
-                </div>
-              </>
+              <StartTransfer
+                pending={start.pending()}
+                error={start.failure() ?? ''}
+                attempt={start.attempt()}
+                onToggle={() => start.clear()}
+                onStart={() => {
+                  if (start.pending()) return;
+                  void start.submit().then((answer) => {
+                    if (answer.kind !== 'done') return;
+                    // The form that held focus is gone: a keyboard goes on
+                    // from the transfer it opened.
+                    flush();
+                    startedEl?.focus();
+                  });
+                }}
+              />
             }
           >
             {(requestedAt) => (
               <>
+                <h2 class="pref-heading">{ROW_NAME}</h2>
                 <div class="pref-group">
                   <div class="pref-row">
                     <span class="min-w-0 flex-1">
-                      <span class="pref-name">Transfer started {day(requestedAt())}</span>
+                      <span
+                        ref={startedEl}
+                        tabindex="-1"
+                        class="pref-name w-fit rounded-xs focusable"
+                      >
+                        Transfer started {day(requestedAt())}
+                      </span>
                       <span class="pref-terms mt-1 block">
                         <Show
                           when={transfer.status().retrievalEndsAt}
@@ -268,13 +244,13 @@ const DataTransferSettings: Component<Props> = (props) => {
                           <span ref={truncatedTooltip(() => item.name)} class="pref-name truncate">
                             {item.name}
                           </span>
-                          <span class="pref-sub font-mono text-[11.5px] tabular-nums">
+                          <span class="pref-sub tabular-nums">
                             {ITEM_CAPTION[item.state](item)}
                           </span>
                         </span>
                         <button
                           type="button"
-                          class="btn-quiet btn-sm shrink-0"
+                          class="btn-secondary btn-sm shrink-0"
                           aria-disabled={ariaBool(item.state !== 'ready' || download.pending())}
                           aria-busy={ariaBool(download.pending())}
                           aria-describedby="data-transfer-description"
@@ -298,7 +274,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                     </span>
                     <button
                       type="button"
-                      class="btn-quiet btn-sm shrink-0"
+                      class="btn-secondary btn-sm shrink-0"
                       aria-disabled={ariaBool(document.pending())}
                       aria-busy={ariaBool(document.pending())}
                       onClick={() => {
@@ -320,7 +296,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                       </span>
                       <button
                         type="button"
-                        class="btn-quiet btn-sm shrink-0"
+                        class="btn-secondary btn-sm shrink-0"
                         onClick={() =>
                           saveFile(
                             'secret-profiles.json',
@@ -337,6 +313,20 @@ const DataTransferSettings: Component<Props> = (props) => {
                     </div>
                   </Show>
                 </div>
+                {/* Between the two groups, so a refusal is beside the button it is about. */}
+                <MessageSlot
+                  id="data-transfer-description"
+                  errorId={ERROR_ID}
+                  attempt={attempts()}
+                  error={error()}
+                  reserve={ERRORS}
+                  class="pref-caption mb-2 px-[2px]"
+                >
+                  Each disk image is a compressed raw disk. Unpack it with{' '}
+                  <code class="whitespace-nowrap font-mono text-[0.92em] text-body">zstd -d</code>.
+                  To run it on another hypervisor, convert it with{' '}
+                  <code class="whitespace-nowrap font-mono text-[0.92em] text-body">qemu-img</code>.
+                </MessageSlot>
                 <div class="pref-group">
                   <Show when={!transfer.status().transitionExtended && transitionRuns()}>
                     <form
@@ -363,7 +353,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                       />
                       <button
                         type="submit"
-                        class="btn-quiet btn-sm shrink-0"
+                        class="btn-secondary shrink-0"
                         aria-disabled={ariaBool(extend.pending())}
                         aria-busy={ariaBool(extend.pending())}
                       >
@@ -402,7 +392,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                         </span>
                       </span>
                       <HoldButton
-                        class="btn-quiet btn-sm shrink-0 text-badink"
+                        class="btn-danger btn-sm shrink-0"
                         describedBy="data-transfer-finish-terms"
                         busy={complete.pending()}
                         onConfirm={() => void complete.submit()}
@@ -415,10 +405,113 @@ const DataTransferSettings: Component<Props> = (props) => {
               </>
             )}
           </Show>
-        </section>
+        </div>
       </SkeletonLoading>
     </Errored>
   );
 };
 
 export default DataTransferSettings;
+
+/**
+ * Before a transfer: one row, whose button discloses what starting commits to
+ * and the button that starts it, as the password and the deletion do. What the
+ * transfer gives is in the row; the terms are read where they are agreed to.
+ */
+const StartTransfer: Component<{
+  readonly pending: boolean;
+  readonly error: string;
+  readonly attempt: number;
+  onToggle(): void;
+  onStart(): void;
+}> = (props) => {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <div class="pref-group">
+      <div class="pref-row !items-start">
+        <span class="min-w-0 flex-1">
+          <span class="pref-name">{ROW_NAME}</span>
+          <span class="pref-sub text-pretty">{DESCRIPTION}</span>
+        </span>
+        <button
+          type="button"
+          class={START_CLASS}
+          aria-expanded={ariaBool(open())}
+          aria-controls={START_FORM_ID}
+          aria-disabled={ariaBool(props.pending)}
+          onClick={() => {
+            if (props.pending) return;
+            props.onToggle();
+            setOpen(!open());
+          }}
+        >
+          <StartLabel open={open()} />
+        </button>
+      </div>
+      <Show when={open()}>
+        <StartTerms
+          pending={props.pending}
+          error={props.error}
+          attempt={props.attempt}
+          onStart={() => props.onStart()}
+        />
+      </Show>
+    </div>
+  );
+};
+
+/** Both words in one cell, so the button is one width open and closed. */
+const StartLabel: Component<{ readonly open: boolean }> = (props) => (
+  <span class="swap-inline">
+    <span data-on={!props.open}>Start</span>
+    <span data-on={props.open}>Cancel</span>
+  </span>
+);
+
+const StartTerms: Component<{
+  readonly pending: boolean;
+  readonly error: string;
+  readonly attempt: number;
+  onStart(): void;
+}> = (props) => {
+  let formEl!: HTMLDivElement;
+  onSettled(() => {
+    const reveal = revealDisclosure(formEl);
+    return () => reveal.stop();
+  });
+  return (
+    <div ref={formEl} id={START_FORM_ID} class="pref-form">
+      <p id="data-transfer-start-terms" class="pref-terms m-0">
+        {START_TERMS}
+      </p>
+      {/* Beside the button, as on the password form: a refusal never moves it. */}
+      <div class="flex items-start gap-3">
+        <button
+          type="button"
+          class="btn-primary shrink-0"
+          aria-disabled={ariaBool(props.pending)}
+          aria-busy={ariaBool(props.pending)}
+          aria-describedby="data-transfer-start-terms"
+          onClick={() => props.onStart()}
+        >
+          <BusyLabel
+            busy={props.pending}
+            idle="Start the transfer"
+            pending="Starting…"
+            spinnerClass="h-3 w-3"
+            onFill
+          />
+        </button>
+        <MessageSlot
+          errorId={ERROR_ID}
+          error={props.error}
+          reserve={[]}
+          attempt={props.attempt}
+          class="min-w-0 flex-1 pt-[6px] text-[12.5px] leading-[1.5] frame:text-[14px]"
+        >
+          {null}
+        </MessageSlot>
+      </div>
+    </div>
+  );
+};

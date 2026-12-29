@@ -101,7 +101,7 @@ import {
   type TerminalAppearance,
   terminalAppearanceWithFontSize,
 } from '../terminal/appearance';
-import { TERMINAL_FONTS, type TerminalFontFamilyId } from '../terminal/fonts';
+import { TERMINAL_FONTS } from '../terminal/fonts';
 import {
   startKeyboardSettingsSync,
   stopKeyboardSettingsSync,
@@ -343,7 +343,6 @@ export interface AppController {
   onTerminalRetry(): Promise<void>;
   onRegisterTerminalPanel(handle: TerminalPanelHandle | null): void;
   onTerminalResize(size: TerminalSize): void;
-  onTerminalFontFamilyChange(fontFamilyId: TerminalFontFamilyId): void;
   onTerminalFontSizeChange(fontSize: number): void;
   onTerminalNotificationsDisable(): Promise<void>;
   onTerminalNotificationsEnable(): Promise<void>;
@@ -1261,14 +1260,6 @@ export function createAppController(): AppController {
     },
     onTelemetryChoice(enabled) {
       void telemetryConsentController.choose(enabled);
-    },
-    onTerminalFontFamilyChange(fontFamilyId) {
-      if (!(fontFamilyId in TERMINAL_FONTS)) return;
-
-      const next = { ...terminalAppearance(), fontFamilyId };
-      setTerminalAppearance(next);
-      saveTerminalAppearance(next);
-      workerClient?.updateFontFamily(TERMINAL_FONTS[fontFamilyId]);
     },
     onTerminalRetry,
     onTerminalThemeChange(themeId) {

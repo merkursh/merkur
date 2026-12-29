@@ -214,7 +214,6 @@ const App: Component = () => {
                 onLogout={controller.onLogout}
                 onTabChange={controller.onSettingsTabChange}
                 onTelemetryChoice={controller.onTelemetryChoice}
-                onTerminalFontFamilyChange={controller.onTerminalFontFamilyChange}
                 onTerminalFontSizeChange={controller.onTerminalFontSizeChange}
                 onTerminalNotificationsDisable={controller.onTerminalNotificationsDisable}
                 onTerminalNotificationsEnable={controller.onTerminalNotificationsEnable}

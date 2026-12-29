@@ -385,8 +385,7 @@ export default defineConfig({
          * own and its successor's: a highlighted row is bounded by its ring,
          * and a hairline crossing that ring reads as a seam through it.
          */
-        .device-row + .device-row::before,
-        .session-row + .session-row::before {
+        .device-row + .device-row::before {
           content: '';
           position: absolute;
           left: 38px;
@@ -396,15 +395,18 @@ export default defineConfig({
           background: ${COLORS.line1};
         }
         .pref-row + .pref-row::before,
-        .pref-row + .spec-row::before,
-        .spec-row + .spec-row::before {
+        .pref-row + .pref-form::before,
+        .pref-form + .pref-row::before {
           content: '';
           position: absolute;
           left: 14px;
-          right: 0;
+          right: 14px;
           top: 0;
           height: 1px;
           background: ${COLORS.line1};
+        }
+        .session-row + .session-row::before {
+          left: 40px;
         }
         .device-row.is-cursor::before,
         .device-row.is-cursor + .device-row::before {
@@ -719,6 +721,12 @@ export default defineConfig({
             outline: 2px solid Highlight !important;
             outline-offset: -2px;
           }
+          .segment[aria-selected='true'],
+          .segment[aria-pressed='true'] {
+            forced-color-adjust: none;
+            background: Highlight !important;
+            color: HighlightText !important;
+          }
         }
 
         /*
@@ -982,22 +990,48 @@ export default defineConfig({
     'row-num':
       'font-mono text-[12.5px] frame:text-[14px] tabular-nums text-meta text-right whitespace-nowrap',
 
-    // Settings rows. A group is one card; the rows inside it are separated by
-    // the shared pseudo-element rule, never by their own borders.
+    // Settings. A section is a heading over a group, and a group is one surface:
+    // the step from the ground to the panel says where it ends, so its edge is
+    // the faintest line there is and nothing on it is lit. On a sheet, which is
+    // itself a panel, a group is the step above (`--group`, set by `Sheet`).
+    // The rows inside are separated by the shared pseudo-element rule, never by
+    // their own borders.
+    'pref-section': 'flex shrink-0 flex-col gap-2',
+    // Sentence case in the reading face: a settings screen is read, not scanned
+    // for codes, and capitals above every group shout over the rows they name.
+    'pref-heading':
+      'm-0 px-[2px] text-[13px] frame:text-[14px] font-medium leading-5 tracking-[-0.006em] text-body',
     'pref-group':
-      'overflow-hidden rounded-md corner-smooth border border-solid border-line2 bg-panel shadow-lift',
+      'shrink-0 overflow-hidden rounded-md corner-smooth border border-solid border-line1 bg-[var(--group,var(--panel))]',
     'pref-row':
-      'relative flex w-full items-center gap-3 px-[14px] py-[11px] min-h-[52px] text-left bg-transparent border-none tap-transparent',
+      'relative flex w-full items-center gap-3 px-[14px] py-[11px] min-h-[50px] text-left bg-transparent border-none tap-transparent',
+    // What a row discloses under itself: the fields of a password change, the
+    // terms a transfer is started on.
+    'pref-form': 'relative flex flex-col gap-3 px-[14px] pb-[14px] pt-[13px]',
     // A row that is itself the control, opening what it names: tinted under the
     // pointer, ringed inside the group's edge under the keyboard.
     'pref-press':
-      'cursor-pointer select-none transition-[background-color] duration-tint hover:bg-raised active:bg-raised motion-reduce:transition-none focusable-inset',
-    'pref-name': 'block text-[14px] frame:text-[16px] font-medium text-ink tracking-[-0.01em]',
-    'pref-sub': 'block text-[12px] frame:text-[14px] text-meta mt-px',
+      'cursor-pointer select-none transition-[background-color] duration-tint hover:bg-line1 active:bg-line2 motion-reduce:transition-none focusable-inset',
+    'pref-name':
+      'block text-[14px] frame:text-[16px] font-medium leading-[1.4] text-ink tracking-[-0.01em]',
+    // The line under a name. `pref-caption` is its type with no display, for a
+    // `.swap` slot, which is a grid.
+    'pref-caption': 'text-[12px] frame:text-[14px] leading-[1.45] text-meta mt-[2px]',
+    'pref-sub': 'block pref-caption',
+    // A row's answer, at the end of its line: what is chosen, or how many.
+    'pref-value':
+      'min-w-0 text-right text-[13px] frame:text-[15px] leading-[1.4] tabular-nums text-meta',
     // What a payment, a transfer or a deletion does, which has to be read before
     // it is agreed to: body copy, not a caption. It sets no display, so it can
     // dress a `.swap` slot, which is a grid.
     'pref-terms': 'text-[13px] frame:text-[14px] leading-[1.5] text-body text-pretty',
+
+    // One choice of a few, side by side: a sunken track, and the chosen segment
+    // lifted out of it onto its own 3:1 edge, which a fill alone does not reach.
+    // The track has no such edge: two outlines around one choice compete.
+    segments: 'grid gap-[3px] rounded-md bg-sunken p-[3px] shadow-[inset_0_0_0_1px_var(--line1)]',
+    segment:
+      'focusable cursor-pointer rounded-[7px] border border-solid border-transparent bg-transparent py-[7px] text-[13px] font-medium leading-5 text-body tap-transparent transition-[background-color,border-color,color] duration-tint hover:text-ink [&[aria-selected=true]]:(border-edge bg-lifted text-ink) [&[aria-pressed=true]]:(border-edge bg-lifted text-ink) [&[aria-disabled=true]:not([aria-busy=true])]:cursor-default [@media(pointer:coarse)]:min-h-11 motion-reduce:transition-none',
 
     // A plate drawn in steel (`components/steel.ts`): the plan card, the plan
     // tiles and the box rack. The canvas is laid under the plate's content; the

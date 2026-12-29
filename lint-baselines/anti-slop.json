@@ -1106,7 +1106,7 @@
   },
   "apps/web/src/screens/TerminalSettings.tsx": {
     "no-swallowed-error": 1,
-    "require-safety-comment-for-type-assertion": 2
+    "require-safety-comment-for-type-assertion": 1
   },
   "apps/web/src/screens/VirtualTerminalKeyboard.tsx": {
     "no-runtime-typeof": 1

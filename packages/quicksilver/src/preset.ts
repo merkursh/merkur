@@ -263,17 +263,6 @@ ${CSS_VARIABLES}
       'wordmark-sm':
         'font-display text-[22px] frame:text-[24px] leading-none tracking-[-0.02em] text-ink',
 
-      /**
-       * A specification row: a mono key in the left column, the value in the
-       * right, hairline rules between rows through the shared pseudo-element.
-       * How the Account tab states what this build is made of.
-       */
-      'spec-row':
-        'relative grid grid-cols-[112px_minmax(0,1fr)] items-baseline gap-x-3 px-[14px] py-[9px]',
-      'spec-key':
-        'font-mono text-[11px] frame:text-[12px] font-medium uppercase tracking-[0.12em] text-meta whitespace-nowrap',
-      'spec-val': 'min-w-0 font-mono text-[12.5px] frame:text-[14px] text-ink break-words',
-
       chip: 'inline-flex items-center gap-[5px] h-5 px-2 rounded-full border border-solid border-line2 bg-raised text-body text-[11px] frame:text-[12px] font-medium whitespace-nowrap',
       'chip-ok': 'chip bg-oksoft border-okline text-okink',
       'chip-warn': 'chip bg-warnsoft border-warnline text-warnink',

@@ -289,7 +289,7 @@ const BoxesSettings: Component<Props> = (props) => {
                 </p>
               </Match>
             </Switch>
-            <Landed bones={props.boxes.length > 0 ? AFTER_ROW_NAMES : AFTER_RACK_HEADING} />
+            <Landed bones={props.boxes.length > 0 ? AFTER_ROW_NAMES : WHOLE_TAB} />
           </>
         )}
       </Show>
@@ -297,15 +297,14 @@ const BoxesSettings: Component<Props> = (props) => {
   );
 };
 
-/** All of the tab but its first heading: an account without boxes waits over the rack alone. */
-const AFTER_RACK_HEADING =
-  ':scope > :not(section), :scope > section:first-of-type > :not(.eyebrow), :scope > section ~ section';
+/** All of the tab: an account without boxes waits over the rack alone. */
+const WHOLE_TAB = ':scope > *';
 /**
  * With boxes the shared rows wait too, already named: only what their facts
  * say is new, and a line still waiting for its own fact keeps its bone.
  */
 const AFTER_ROW_NAMES =
-  ':scope > :not(section), :scope > section:first-of-type > :not(.eyebrow), .pref-sub:not(:has(.skeleton-late))';
+  ':scope > :not(section), :scope > section:first-of-type, .pref-sub:not(:has(.skeleton-late))';
 
 /** What every box shares, read while the tab is open. */
 interface SharedReads {
@@ -341,7 +340,6 @@ const BoxesPending: Component<{ readonly boxes: readonly Box[] }> = (props) => {
   return (
     <>
       <SkeletonSection label="Loading boxes">
-        <span class="eyebrow px-[2px]">Boxes</span>
         <div class="rounded-[16px] bg-white/[0.035] px-[10px] pt-[9px] pb-[10px]">
           <div class="flex items-baseline justify-between px-[6px] pb-[8px] font-mono text-[11px] tabular-nums">
             <span class="bone-text-sub">1.5 of 2 pools</span>
@@ -360,11 +358,11 @@ const BoxesPending: Component<{ readonly boxes: readonly Box[] }> = (props) => {
       </SkeletonSection>
       <Show when={props.boxes.length > 0}>
         <SkeletonSection>
-          <span class="eyebrow px-[2px]">Shared by every box</span>
+          <span class="pref-heading">Shared by every box</span>
           <div class="pref-group">
             <SkeletonRow name="Subscriptions" chevron="bare" />
             <SkeletonRow name="Secret profiles" chevron="bare" />
-            <SkeletonRow name="Snapshots" mono chevron="bare" />
+            <SkeletonRow name="Snapshots" chevron="bare" />
           </div>
         </SkeletonSection>
       </Show>
@@ -451,8 +449,10 @@ const BoxesView: Component<{
   return (
     <>
       <Standing view={props.view} onOpenBilling={props.sources.onOpenBilling} />
-      <section class="flex flex-col gap-[10px]">
-        <h2 class="eyebrow px-[2px]">Boxes</h2>
+      <section class="pref-section">
+        {/* The rack opens the tab named after it: a visible heading would say
+            the same word twice. */}
+        <h2 class="sr-only">Boxes</h2>
         <Rack
           pools={props.view.pools}
           currency={props.view.currency}
@@ -466,8 +466,8 @@ const BoxesView: Component<{
           onCreate={props.sources.onCreateBox}
         />
       </section>
-      <section class="flex flex-col gap-[10px]">
-        <h2 class="eyebrow px-[2px]">Shared by every box</h2>
+      <section class="pref-section">
+        <h2 class="pref-heading">Shared by every box</h2>
         <div class="pref-group" style={{ '--skeleton-delay': props.bonesDelay }}>
           <SharedRow title="Subscriptions" onOpen={() => props.onOpenSheet('subscriptions')}>
             <Subscriptions connections={props.shared.connections} />
@@ -476,8 +476,8 @@ const BoxesView: Component<{
             <Profiles secrets={props.shared.secrets} />
           </SharedRow>
           <SharedRow title="Snapshots" onOpen={() => props.onOpenSheet('snapshots')}>
-            <Pending mono>
-              <span class="font-mono text-[11.5px] tabular-nums">
+            <Pending>
+              <span class="tabular-nums">
                 {allowanceText(props.shared.snapshots.list().allowance)}
               </span>
             </Pending>
@@ -1207,25 +1207,12 @@ const SharedRow: Component<{
   </button>
 );
 
-/**
- * A shared row's line while its read is on its way, as a bar in the line's
- * own type (`mono` for a line of figures), or why it could not be read.
- */
-const Pending: Component<{ readonly mono?: boolean; readonly children: Element }> = (props) => (
+/** A shared row's line while its read is on its way, as a bar, or why it could not be read. */
+const Pending: Component<{ readonly children: Element }> = (props) => (
   <Errored fallback={<span>Unavailable right now</span>}>
     <SkeletonLoading
       bones=":scope > *"
-      fallback={
-        <BoneLine
-          width="100%"
-          sub
-          class={
-            props.mono === true
-              ? 'skeleton-late w-[52%] font-mono text-[11.5px]'
-              : 'skeleton-late w-[52%]'
-          }
-        />
-      }
+      fallback={<BoneLine width="100%" sub class="skeleton-late w-[52%]" />}
     >
       {props.children}
     </SkeletonLoading>
@@ -1283,8 +1270,8 @@ const Profiles: Component<{ readonly secrets: SecretProfiles }> = (props) => {
 const Teaser: Component<{ readonly soldOut: boolean; onOpenBilling(): void }> = (props) => {
   const steel = createSteel(() => ({ material: 'graphite', radius: 16, dim: 0.9 }));
   return (
-    <section class="flex flex-col gap-[10px]">
-      <h2 class="eyebrow px-[2px]">Boxes</h2>
+    <section class="pref-section">
+      <h2 class="sr-only">Boxes</h2>
       <div
         ref={steel.host}
         class="steel steel-graphite rounded-[16px] px-[10px] pt-[9px] pb-[10px]"
@@ -1314,7 +1301,7 @@ const Teaser: Component<{ readonly soldOut: boolean; onOpenBilling(): void }> = 
           <div class="min-w-0 flex-1">
             <p class="pref-name">
               Boxes come with Pro and Ultra{' '}
-              <span class="inline-block font-mono text-[12px] font-normal tabular-nums text-meta">
+              <span class="inline-block text-[13px] font-normal tabular-nums text-meta">
                 from {price(MONTHLY_PRICE.quarter, null)} a month
               </span>
             </p>

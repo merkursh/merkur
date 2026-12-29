@@ -551,7 +551,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
   }
 
   return (
-    <section aria-label="Keyboard">
+    <section aria-label="Keyboard" class="flex shrink-0 flex-col gap-7">
       <div class="pref-group">
         <div class="pref-row">
           <span class="min-w-0 flex-1">
@@ -565,97 +565,77 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
           />
         </div>
 
-        <button
-          type="button"
-          data-keyboard-settings-open="toolbar"
-          onClick={() => openEditor('toolbar')}
-          class="pref-row focusable-inset cursor-pointer active:bg-lifted"
-        >
-          <span class="min-w-0 flex-1">
-            <span class="pref-name">Quick-access toolbar</span>
-            <span class="pref-sub">
-              {toolbarCustomized() ? 'Customized' : 'Default'} ·{' '}
-              {props.preferences.toolbarKeys.length} keys
-            </span>
-          </span>
-          <RowChevron />
-        </button>
-
-        <button
-          type="button"
-          data-keyboard-settings-open="layout"
-          onClick={() => openEditor('layout')}
-          class="pref-row focusable-inset cursor-pointer active:bg-lifted"
-        >
-          <span class="min-w-0 flex-1">
-            <span class="pref-name">Keyboard layout</span>
-            <span class="pref-sub">US · {layoutCustomized() ? 'Customized' : 'Default'}</span>
-          </span>
-          <RowChevron />
-        </button>
-
-        <button
-          type="button"
-          data-keyboard-settings-open="macros"
-          onClick={() => openEditor('macros')}
-          class="pref-row focusable-inset cursor-pointer active:bg-lifted"
-        >
-          <span class="min-w-0 flex-1">
-            <span class="pref-name">Macros</span>
-            <span class="pref-sub">
-              {props.preferences.macros.length === 0
-                ? 'None yet'
-                : `${props.preferences.macros.length} saved`}
-            </span>
-          </span>
-          <RowChevron />
-        </button>
-
+        <EditorRow
+          editor="toolbar"
+          name="Quick-access toolbar"
+          value={`${toolbarCustomized() ? 'Customized · ' : ''}${props.preferences.toolbarKeys.length} keys`}
+          onOpen={() => openEditor('toolbar')}
+        />
+        <EditorRow
+          editor="layout"
+          name="Keyboard layout"
+          value={layoutCustomized() ? 'Customized · US' : 'US'}
+          onOpen={() => openEditor('layout')}
+        />
+        <EditorRow
+          editor="macros"
+          name="Macros"
+          value={
+            props.preferences.macros.length === 0 ? 'None' : String(props.preferences.macros.length)
+          }
+          onOpen={() => openEditor('macros')}
+        />
         <Show when={touchKeyboardEligible}>
-          <button
-            type="button"
-            data-keyboard-settings-open="diagnostics"
-            onClick={() => {
+          <EditorRow
+            editor="diagnostics"
+            name="Typing diagnostics"
+            value={diagnosticsStatus(diagnostics(), learnedKeys())}
+            onOpen={() => {
               refreshTypingStats();
               openEditor('diagnostics');
             }}
-            class="pref-row focusable-inset cursor-pointer active:bg-lifted"
-          >
-            <span class="min-w-0 flex-1">
-              <span class="pref-name">Typing diagnostics</span>
-              <span class="pref-sub">{diagnosticsStatus(diagnostics(), learnedKeys())}</span>
-            </span>
-            <RowChevron />
-          </button>
-          <VoiceModelRow />
-        </Show>
-
-        {/* Always here, so the row never vanishes from under the press that
-            used it: with nothing to restore it says so and takes no press. */}
-        <div class="pref-row min-h-[44px] p-0">
-          <ResetControl
-            customized={keyboardCustomized()}
-            label="Restore defaults"
-            defaultLabel="Using defaults"
-            undoable={undoable('all')}
-            undoLabel="Undo restore defaults"
-            undoClass="mr-[10px]"
-            class="focusable-inset min-h-[44px] flex-1 cursor-pointer self-stretch rounded-[inherit] border-none bg-transparent px-[14px] text-left text-[13px] font-medium text-accentink active:bg-lifted aria-disabled:(cursor-default text-meta active:bg-transparent)"
-            align="start"
-            onReset={() =>
-              resetFields(
-                'all',
-                {
-                  keyPreview: DEFAULT_VIRTUAL_KEYBOARD_PREFERENCES.keyPreview,
-                  toolbarKeys: DEFAULT_TOOLBAR_KEYS,
-                  layerKeyOrder: DEFAULT_TERMINAL_KEYBOARD_LAYER_KEY_ORDER,
-                },
-                'Keyboard defaults restored',
-              )
-            }
-            onUndo={() => undoReset('all')}
           />
-        </div>
+        </Show>
+      </div>
+
+      <Show when={touchKeyboardEligible}>
+        <section class="pref-section">
+          <h2 class="pref-heading">Voice typing</h2>
+          <div class="pref-group">
+            <VoiceModelRow />
+          </div>
+        </section>
+      </Show>
+
+      {/* What acts on all of the tab sits under it, not in a card of its own.
+          Hidden while the tab has always been at its defaults; after a press it
+          stays, with its Undo, so it never vanishes from under that press. */}
+      <div
+        class={[
+          '-mt-2 -ml-3 flex items-center gap-1',
+          { invisible: !keyboardCustomized() && !undoable('all') },
+        ]}
+      >
+        <ResetControl
+          customized={keyboardCustomized()}
+          label="Restore defaults"
+          defaultLabel="Using defaults"
+          undoable={undoable('all')}
+          undoLabel="Undo restore defaults"
+          class="btn-quiet"
+          onReset={() =>
+            resetFields(
+              'all',
+              {
+                keyPreview: DEFAULT_VIRTUAL_KEYBOARD_PREFERENCES.keyPreview,
+                toolbarKeys: DEFAULT_TOOLBAR_KEYS,
+                layerKeyOrder: DEFAULT_TERMINAL_KEYBOARD_LAYER_KEY_ORDER,
+              },
+              'Keyboard defaults restored',
+            )
+          }
+          onUndo={() => undoReset('all')}
+        />
       </div>
       <p class="sr-only" role="status">
         {cardStatus()}
@@ -690,7 +670,6 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
                   undoable={undoable('toolbar')}
                   undoLabel="Undo toolbar reset"
                   class="btn-ghost btn-sm"
-                  align="center"
                   onReset={() =>
                     resetFields(
                       'toolbar',
@@ -859,7 +838,6 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
                   undoable={undoable('layout')}
                   undoLabel="Undo layout reset"
                   class="btn-ghost btn-sm"
-                  align="center"
                   onReset={() =>
                     resetFields(
                       'layout',
@@ -873,12 +851,11 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
             </div>
 
             {/* The layers are tabs over one panel of slots: one Tab stop each,
-                the arrows choosing as they move. The chosen segment is lifted
-                onto its own edge; a faint fill alone did not read as chosen. */}
+                the arrows choosing as they move. */}
             <div
               role="tablist"
               aria-label="Keyboard layers"
-              class="mb-4 grid grid-cols-4 gap-1 rounded-md border border-solid border-edge p-1"
+              class="segments mb-4 grid-cols-4"
               ref={rovingFocus({
                 axis: 'horizontal',
                 onMove: (item) => {
@@ -898,13 +875,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
                     aria-selected={ariaBool(activeLayer() === layerId)}
                     aria-controls="keyboard-layer-panel"
                     onClick={() => chooseLayer(layerId)}
-                    class={[
-                      'focusable cursor-pointer rounded-sm border border-solid py-2 text-[12px] font-semibold capitalize transition-colors [@media(pointer:coarse)]:min-h-11',
-                      {
-                        'border-edge bg-lifted text-ink': activeLayer() === layerId,
-                        'border-transparent bg-transparent text-meta': activeLayer() !== layerId,
-                      },
-                    ]}
+                    class="segment capitalize"
                   >
                     {layerLabel(layerId)}
                   </button>
@@ -1054,6 +1025,26 @@ function settleFrom(origins: ReadonlyMap<HTMLElement, DOMRect>): void {
   });
 }
 
+/** A row that opens an editor on the sheet: its name, and what it is set to now. */
+const EditorRow: Component<{
+  readonly editor: KeyboardEditorKind;
+  readonly name: string;
+  readonly value: string;
+  onOpen(): void;
+}> = (props) => (
+  <button
+    type="button"
+    data-keyboard-settings-open={props.editor}
+    aria-haspopup="dialog"
+    onClick={() => props.onOpen()}
+    class="pref-row pref-press"
+  >
+    <span class="pref-name shrink-0">{props.name}</span>
+    <span class="pref-value flex-1">{props.value}</span>
+    <RowChevron />
+  </button>
+);
+
 /**
  * A reset and the way back from it. The reset stays where it is in both states,
  * named "Reset" while there is something to reset and with its done label (and
@@ -1067,10 +1058,7 @@ const ResetControl: Component<{
   readonly defaultLabel: string;
   readonly undoable: boolean;
   readonly undoLabel: string;
-  readonly undoClass?: string;
   readonly class: string;
-  /** Where the label sits in its cell: a full-row control reads from the left. */
-  readonly align: 'start' | 'center';
   onReset(): void;
   onUndo(): void;
 }> = (props) => {
@@ -1086,7 +1074,7 @@ const ResetControl: Component<{
         }}
         class={props.class}
       >
-        <span class={['swap-inline', { 'justify-items-start': props.align === 'start' }]}>
+        <span class="swap-inline">
           <span data-on={props.customized}>{props.label}</span>
           <span data-on={!props.customized}>{props.defaultLabel}</span>
         </span>
@@ -1094,7 +1082,7 @@ const ResetControl: Component<{
       <Show when={props.undoable}>
         <button
           type="button"
-          class={['btn-quiet btn-sm', props.undoClass]}
+          class="btn-quiet btn-sm"
           aria-label={props.undoLabel}
           onClick={() => {
             props.onUndo();

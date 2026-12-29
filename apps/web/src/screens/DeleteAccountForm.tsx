@@ -133,15 +133,15 @@ const DeleteAccountForm: Component<Props> = (props) => {
   }
 
   return (
-    <div class="pref-group shrink-0">
+    <div class="pref-group">
       <Show
         when={scheduledFor()}
         fallback={
           <>
-            <div class="pref-row">
+            <div class="pref-row !items-start">
               <span class="min-w-0 flex-1">
                 <span class="pref-name">Delete account</span>
-                <span class="pref-terms mt-1 block">
+                <span class="pref-sub text-pretty">
                   <Show
                     when={props.deletionCancelled}
                     fallback="Your account, boxes and snapshots are deleted for good after 7 days. Signing in before then cancels it."
@@ -155,12 +155,17 @@ const DeleteAccountForm: Component<Props> = (props) => {
               <button
                 ref={toggleEl}
                 type="button"
-                class="btn-quiet btn-sm shrink-0 text-badink hover:(bg-badsoft text-badink)"
+                class="btn-secondary btn-sm shrink-0"
                 aria-expanded={ariaBool(open())}
                 aria-controls={FORM_ID}
                 onClick={toggle}
               >
-                {open() ? 'Cancel' : 'Delete'}
+                <span class="swap-inline">
+                  <span class="text-badink" data-on={!open()}>
+                    Delete
+                  </span>
+                  <span data-on={open()}>Cancel</span>
+                </span>
               </button>
             </div>
             <Show when={open()}>
@@ -264,7 +269,7 @@ const DeleteFields: Component<FieldsProps> = (props) => {
     <form
       ref={formEl}
       id={FORM_ID}
-      class="relative flex flex-col gap-3 px-[14px] pb-[14px] pt-3 before:(content-empty absolute left-[14px] right-0 top-0 h-px bg-line1)"
+      class="pref-form"
       onSubmit={(event) => props.onSubmit(event)}
       aria-busy={ariaBool(props.pending)}
     >

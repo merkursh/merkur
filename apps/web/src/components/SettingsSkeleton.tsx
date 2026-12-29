@@ -32,11 +32,19 @@ export const BoneLine: Component<{
 );
 
 /** A control's footprint: pass its own classes, and its own label as children. */
-export const BoneControl: Component<{ readonly class: string; readonly children: Element }> = (
-  props,
-) => (
-  <span class={[props.class, 'bone-control']} aria-hidden="true">
-    {props.children}
+export const BoneControl: Component<{
+  readonly class: string;
+  /** A control that draws no surface at rest: only its words are filled. */
+  readonly quiet?: boolean;
+  readonly children: Element;
+}> = (props) => (
+  <span
+    class={[props.class, props.quiet === true ? 'pointer-events-none' : 'bone-control']}
+    aria-hidden="true"
+  >
+    <Show when={props.quiet} fallback={props.children}>
+      <span class="bone-text-sub">{props.children}</span>
+    </Show>
   </span>
 );
 
@@ -53,10 +61,12 @@ interface RowProps {
   readonly subBones?: string;
   /** The loaded row is a name alone, without a caption. */
   readonly nameOnly?: boolean;
-  /** The caption is set in mono figures, as the loaded row's is. */
-  readonly mono?: boolean;
   /** The loaded row's control. */
-  readonly control?: { readonly class: string; readonly label: Element };
+  readonly control?: {
+    readonly class: string;
+    readonly quiet?: boolean;
+    readonly label: Element;
+  };
   /** The row opens what it names: its chevron, bare or in an icon button. */
   readonly chevron?: 'bare' | 'button';
   /** The loaded row's classes beyond `pref-row`. */
@@ -86,7 +96,7 @@ export const SkeletonRow: Component<RowProps> = (props) => (
         </Show>
       </span>
       <Show when={props.nameOnly !== true}>
-        <span class={['pref-sub', { 'font-mono text-[11.5px] tabular-nums': props.mono === true }]}>
+        <span class="pref-sub">
           <Show when={props.subBones} fallback={<BoneLine width="68%" sub />}>
             {(words) => <span class="bone-text-sub">{words()}</span>}
           </Show>
@@ -94,7 +104,11 @@ export const SkeletonRow: Component<RowProps> = (props) => (
       </Show>
     </span>
     <Show when={props.control}>
-      {(control) => <BoneControl class={control().class}>{control().label}</BoneControl>}
+      {(control) => (
+        <BoneControl class={control().class} quiet={control().quiet}>
+          {control().label}
+        </BoneControl>
+      )}
     </Show>
     <Show when={props.chevron === 'bare'}>
       <RowChevron />
@@ -109,7 +123,7 @@ export const SkeletonRow: Component<RowProps> = (props) => (
 
 /**
  * A section of a screen still on its way, laid out as the loaded section is
- * (a column, 10 px apart unless `class` says otherwise). Its bones show only
+ * (a column, 8 px apart unless `class` says otherwise). Its bones show only
  * 400 ms in. The first section of a screen names the wait; every section's
  * contents are hidden from assistive technology, which hears the name alone.
  */
@@ -123,7 +137,7 @@ export const SkeletonSection: Component<{
     role={props.label === undefined ? undefined : 'status'}
     aria-label={props.label}
   >
-    <div class={['flex flex-col', props.class ?? 'gap-[10px]']} aria-hidden="true">
+    <div class={['flex flex-col', props.class ?? 'gap-2']} aria-hidden="true">
       {props.children}
     </div>
   </section>

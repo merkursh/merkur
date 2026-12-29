@@ -48,6 +48,9 @@ what reads as unfinished.
 - Tracking tightens as size grows, as the shortcuts in `packages/quicksilver/src/preset.ts`
   already do: −0.005em at 12 px, −0.008em at 13 px, −0.012em at 14 px, −0.022em at 24 px,
   −0.03em at 36 px; mono eyebrows open up to +0.12em in capitals.
+- Mono is for what a machine wrote or a figure on an instrument (an ID, a command, the plates'
+  readouts). A date, a count or a price inside a sentence or a row is Geist with
+  `tabular-nums`.
 - `tabular-nums` on every figure that changes or aligns (`row-num`, large numbers);
   `text-balance` on headlines.
 - `frame:` switches the type scale at the 461 px frame breakpoint; size changes go through it,
@@ -90,6 +93,28 @@ what reads as unfinished.
 | Key caps and key hints | `.keys-only`, hidden where the primary pointer is coarse | `apps/web/uno.config.ts` |
 | A scroller with rows below its edge | `.scroll-fade`, driven by CSS scroll timelines, plus `scroll-padding` for the faded band | `apps/web/uno.config.ts` |
 | A small control on touch | an `after:` press area of 44 px, as `btn` carries | `packages/quicksilver/src/preset.ts` |
+
+## Settings screens
+
+The `pref-*` shortcuts in `apps/web/uno.config.ts` are the whole vocabulary; a settings tab or
+sheet draws no card, divider or heading of its own.
+
+- `pref-section` is a `pref-heading` over a `pref-group`, 28 px from the next. The heading is
+  sentence case in Geist, never an eyebrow, and it is `sr-only` where the tab or the plate
+  under it already says the word.
+- Related settings share one `pref-group`. A group per setting is a stack of boxes in which
+  nothing belongs to anything. A group is `panel` on the ground and `raised` in a `Sheet`.
+- `pref-row` holds a `pref-name`, an optional `pref-sub` under it, and one control or a
+  `pref-value` at the end of the line. Rows are separated by the shared inset rule. A row
+  that opens something is `pref-press` and ends in `RowChevron`.
+- Terms that must be read before a commitment are `pref-terms`, at the row's full width or in
+  the `pref-form` the row's button discloses, beside the button that commits.
+- A row's button is `btn-secondary btn-sm`; a destructive one that opens a form is the same
+  button with `badink` words, and only the button that commits is `btn-danger`. Actions that
+  repeat down a list are `btn-quiet`.
+- One of a few, side by side, is `segments` around `segment`s; a choice shown as a picture is
+  `ChoiceTile`.
+- A control with nothing to act on is not shown; it keeps its space where it can appear.
 
 ## Press and focus
 

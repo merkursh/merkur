@@ -123,18 +123,18 @@ const SnapshotSettings: Component<Props> = (props) => {
               >
                 {DESCRIPTION}
               </MessageSlot>
-              <span class="shrink-0 font-mono text-[11.5px] tabular-nums">
+              <span class="shrink-0 text-[12.5px] leading-[1.55] tabular-nums">
                 <span class="bone-text-sub">{ALLOWANCE_BONES}</span>
               </span>
             </div>
             <div class="pref-group">
-              <SkeletonRow mono class="gap-1" control={NEW_BOX} chevron="button" />
-              <SkeletonRow mono class="gap-1" control={NEW_BOX} chevron="button" dim />
+              <SkeletonRow class="gap-1" control={NEW_BOX} chevron="button" />
+              <SkeletonRow class="gap-1" control={NEW_BOX} chevron="button" dim />
             </div>
           </SkeletonSection>
         }
       >
-        <section class="flex flex-col gap-[10px]">
+        <section class="pref-section">
           <div class="flex items-baseline justify-between gap-3">
             <MessageSlot
               id="box-snapshots-description"
@@ -146,7 +146,7 @@ const SnapshotSettings: Component<Props> = (props) => {
             >
               {props.snapshots.list().snapshots.length > 0 ? DESCRIPTION : NONE_YET}
             </MessageSlot>
-            <span class="shrink-0 font-mono text-[11.5px] tabular-nums text-meta" data-arrives>
+            <span class="shrink-0 text-[12.5px] leading-[1.55] tabular-nums text-meta" data-arrives>
               {allowanceText(props.snapshots.list().allowance)}
             </span>
           </div>
@@ -233,7 +233,7 @@ const SnapshotRow: Component<{
             <span
               id={captionId()}
               ref={truncatedTooltip(caption)}
-              class="pref-sub truncate font-mono text-[11.5px] tabular-nums"
+              class="pref-sub truncate tabular-nums"
             >
               {caption()}
             </span>

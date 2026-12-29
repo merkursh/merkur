@@ -28,7 +28,6 @@ import { motionDuration, prefersReducedMotion } from '../lib/motion';
 import { rovingFocus } from '../lib/roving-focus';
 import type { TelemetryWorkerStats } from '../telemetry-worker-protocol';
 import type { TerminalAppearance } from '../terminal/appearance';
-import type { TerminalFontFamilyId } from '../terminal/fonts';
 import type { TerminalNotificationState } from '../terminal/notifications';
 import type { TerminalThemeId } from '../terminal/themes';
 import {
@@ -53,6 +52,10 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   billing: 'Billing',
   account: 'Account',
 };
+
+/** A link in the smallest print: its line says it is one, and only the pointer brings it forward. */
+const FOOTER_LINK =
+  'rounded-xs text-meta underline decoration-line3 underline-offset-[3px] transition-[color] duration-tint hover:text-ink motion-reduce:transition-none focusable';
 
 interface Props {
   readonly browserPresence: readonly string[] | null;
@@ -99,7 +102,6 @@ interface Props {
   onTabChange(tab: SettingsTab): void;
   onRefundRequested(refund: BillingRefund): void;
   onTelemetryChoice(enabled: boolean): void;
-  onTerminalFontFamilyChange(fontFamilyId: TerminalFontFamilyId): void;
   onTerminalFontSizeChange(fontSize: number): void;
   onTerminalNotificationsDisable(): Promise<void>;
   onTerminalNotificationsEnable(): Promise<void>;
@@ -270,12 +272,14 @@ const SettingsScreen: Component<Props> = (props) => {
 
   return (
     <section ref={sectionEl} id="settings" class="app-frame lg:max-w-[560px]">
-      <header class="flex h-14 shrink-0 items-center gap-2 border-b border-solid border-line1 px-3">
+      {/* The title and the tabs are one bar: the only rule is the one the
+          tabs sit on. */}
+      <header class="flex h-[52px] shrink-0 items-center gap-2 px-3">
         <button
           type="button"
           onClick={props.onBack}
           aria-label="Back to machines"
-          class="btn-icon h-[30px] w-[30px]"
+          class="btn-icon h-[30px] w-[30px] border-transparent"
         >
           <svg
             aria-hidden="true"
@@ -290,7 +294,9 @@ const SettingsScreen: Component<Props> = (props) => {
             <path d="M10 3 5 8l5 5" />
           </svg>
         </button>
-        <h1 class="min-w-0 flex-1 text-center text-[15px] font-semibold text-ink">Settings</h1>
+        <h1 class="min-w-0 flex-1 text-center text-[15px] font-semibold tracking-[-0.014em] text-ink frame:text-[17px]">
+          Settings
+        </h1>
         {/* The back button's footprint, so the title is centred on the screen
             rather than on what is left of it. */}
         <span class="w-[30px] shrink-0" />
@@ -335,14 +341,13 @@ const SettingsScreen: Component<Props> = (props) => {
         id="settings-panel"
         role="tabpanel"
         aria-labelledby={`settings-tab-${props.tab}`}
-        class="app-pane flex flex-col gap-[22px] px-4 pb-3 pt-5"
+        class="app-pane flex flex-col gap-7 px-4 pb-4 pt-5"
       >
         <Switch>
           <Match when={props.tab === 'terminal'}>
             <TerminalSettings
               terminalAppearance={props.terminalAppearance}
               terminalNotificationState={props.terminalNotificationState}
-              onTerminalFontFamilyChange={props.onTerminalFontFamilyChange}
               onTerminalFontSizeChange={props.onTerminalFontSizeChange}
               onTerminalNotificationsDisable={props.onTerminalNotificationsDisable}
               onTerminalNotificationsEnable={props.onTerminalNotificationsEnable}
@@ -415,20 +420,20 @@ const SettingsScreen: Component<Props> = (props) => {
 
         {/* AGPL section 13: a user interacting with this build over a network is
             owed an offer of its corresponding source, so the offer sits on every
-            settings tab rather than behind one of them. */}
-        <p class="text-[11.5px] leading-[1.55] text-meta">
-          Merkur {merkurVersion()} ·{' '}
+            settings tab rather than behind one of them. It rests on the bottom
+            edge of a tab shorter than the screen, and follows a longer one. */}
+        <p class="m-0 mt-auto flex shrink-0 flex-wrap gap-x-4 px-[2px] text-[11.5px] leading-[1.55] text-meta frame:text-[12.5px]">
+          <span class="mr-auto">Merkur {merkurVersion()}</span>
           <a
-            class="underline"
+            class={FOOTER_LINK}
             href="https://github.com/merkursh/merkur"
             rel="noreferrer"
             target="_blank"
           >
             Source code
-          </a>{' '}
-          ·{' '}
+          </a>
           <a
-            class="underline"
+            class={FOOTER_LINK}
             href="https://www.gnu.org/licenses/agpl-3.0.html"
             rel="noreferrer"
             target="_blank"

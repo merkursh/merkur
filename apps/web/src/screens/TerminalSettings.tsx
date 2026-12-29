@@ -11,11 +11,7 @@ import {
   TERMINAL_LINE_HEIGHT,
   type TerminalAppearance,
 } from '../terminal/appearance';
-import {
-  TERMINAL_FONTS,
-  type TerminalFontFamily,
-  type TerminalFontFamilyId,
-} from '../terminal/fonts';
+import { TERMINAL_FONTS, type TerminalFontFamily } from '../terminal/fonts';
 import type { TerminalNotificationState } from '../terminal/notifications';
 import {
   rgbCss,
@@ -39,13 +35,12 @@ const NOTIFICATION_UNAVAILABLE: Partial<Record<TerminalNotificationState, string
 };
 
 /** The gap kept between the pinned preview and a control scrolled up to it. */
-const PREVIEW_CLEARANCE_PX = 10;
+const PREVIEW_CLEARANCE_PX = 8;
 const previewLoadedFonts = new Set<string>();
 
 interface Props {
   readonly terminalAppearance: TerminalAppearance;
   readonly terminalNotificationState: TerminalNotificationState;
-  onTerminalFontFamilyChange(fontFamilyId: TerminalFontFamilyId): void;
   onTerminalFontSizeChange(fontSize: number): void;
   onTerminalNotificationsDisable(): Promise<void>;
   onTerminalNotificationsEnable(): Promise<void>;
@@ -53,8 +48,9 @@ interface Props {
 }
 
 /**
- * What the grid looks like: theme, face, size, and the one notification the
- * terminal can raise.
+ * What the grid looks like: its theme and the size of its text, and the one
+ * notification the terminal can raise. The face is stated, not offered: there
+ * is one.
  *
  * The preview is pinned to the top of the tab and every control below it writes
  * straight through, so a choice is seen in the thing it changes rather than
@@ -82,8 +78,8 @@ const TerminalSettings: Component<Props> = (props) => {
     <>
       <TerminalPreview appearance={props.terminalAppearance} />
 
-      <section class="flex flex-col gap-[10px]">
-        <h2 id="terminal-theme-heading" class="eyebrow">
+      <section class="pref-section">
+        <h2 id="terminal-theme-heading" class="pref-heading">
           Theme
         </h2>
         {/* One choice of several: native radios, so the group is one Tab stop
@@ -92,112 +88,56 @@ const TerminalSettings: Component<Props> = (props) => {
         <div
           role="radiogroup"
           aria-labelledby="terminal-theme-heading"
-          class="grid grid-cols-2 gap-[10px]"
+          class="grid grid-cols-2 gap-x-3 gap-y-4 frame:grid-cols-4"
         >
           <For each={Object.entries(TERMINAL_THEMES)}>
             {([id, theme]) => (
-              <ChoiceTile
-                name="terminal-theme"
+              <ThemeSwatch
+                theme={theme}
                 selected={props.terminalAppearance.themeId === id}
                 onSelect={() => props.onTerminalThemeChange(id as TerminalThemeId)}
-              >
-                <div
-                  aria-hidden="true"
-                  class="relative h-14 overflow-hidden rounded-sm px-[9px] py-[6px] font-mono text-[11px] leading-[1.45]"
-                  style={{
-                    color: rgbCss(theme.foreground),
-                    'background-color': rgbCss(theme.background),
-                  }}
-                >
-                  <div>
-                    <span style={{ color: rgbCss(theme.palette[5] ?? theme.foreground) }}>$ </span>
-                    <span style={{ color: rgbCss(theme.palette[2] ?? theme.foreground) }}>ls</span>
-                  </div>
-                  <div style={{ color: rgbCss(theme.palette[3] ?? theme.foreground) }}>src/</div>
-                  <span
-                    class="absolute bottom-2 right-2 h-[14px] w-[3px] rounded-[1px]"
-                    style={{ 'background-color': rgbCss(theme.cursor) }}
-                  />
-                </div>
-                <div
-                  class={[
-                    'pt-[9px] text-center text-[13px] font-medium [overflow-wrap:anywhere]',
-                    {
-                      'text-ink': props.terminalAppearance.themeId === id,
-                      'text-meta': props.terminalAppearance.themeId !== id,
-                    },
-                  ]}
-                >
-                  {themeLabel(theme.name)}
-                </div>
-              </ChoiceTile>
+              />
             )}
           </For>
         </div>
       </section>
 
-      <section class="flex flex-col gap-[10px]">
-        <h2 id="terminal-font-heading" class="eyebrow">
-          Font family
-        </h2>
-        {/* ui-allow composite: native radios sharing a name rove by themselves. */}
-        <div
-          role="radiogroup"
-          aria-labelledby="terminal-font-heading"
-          class="grid grid-cols-2 gap-[10px]"
-        >
-          <For each={Object.entries(TERMINAL_FONTS)}>
-            {([id, fontFamily]) => (
-              <ChoiceTile
-                name="terminal-font-family"
-                selected={props.terminalAppearance.fontFamilyId === id}
-                onSelect={() => props.onTerminalFontFamilyChange(id as TerminalFontFamilyId)}
-                layout="padded"
-              >
-                <span
-                  class={[
-                    'block text-[14px] font-medium leading-5 [overflow-wrap:anywhere]',
-                    {
-                      'text-ink': props.terminalAppearance.fontFamilyId === id,
-                      'text-meta': props.terminalAppearance.fontFamilyId !== id,
-                    },
-                  ]}
-                >
-                  {fontFamilyLabel(fontFamily.name)}
-                </span>{' '}
-              </ChoiceTile>
-            )}
-          </For>
-        </div>
-      </section>
-
-      <section class="flex flex-col gap-[10px]">
-        <div class="flex items-baseline justify-between gap-2">
-          <h2 class="eyebrow">Font size</h2>
-          <span class="font-mono text-[13px] tabular-nums text-ink">
-            {props.terminalAppearance.fontSize}px
-          </span>
-        </div>
-        <div class="pref-group px-4 pb-[10px] pt-[14px]">
-          <FontSizeSlider
-            fontSize={props.terminalAppearance.fontSize}
-            onChange={props.onTerminalFontSizeChange}
-          />
-          <div class="flex justify-between pt-[6px] font-mono text-[11px] tabular-nums text-meta">
-            <span>{MIN_TERMINAL_FONT_SIZE}px</span>
-            <span>{MAX_TERMINAL_FONT_SIZE}px</span>
+      <section class="pref-section">
+        <h2 class="pref-heading">Text</h2>
+        <div class="pref-group">
+          <div class="pref-row">
+            <span class="pref-name min-w-0 flex-1">Font</span>
+            <span class="pref-value">
+              {fontFamilyLabel(TERMINAL_FONTS[props.terminalAppearance.fontFamilyId].name)}
+            </span>
+          </div>
+          <div class="pref-row flex-wrap gap-y-1">
+            <span class="pref-name min-w-0 flex-1">Size</span>
+            <span class="pref-value">{props.terminalAppearance.fontSize} px</span>
+            {/* The two letters are the ends of the scale, drawn rather than
+                numbered: the number that matters is the one chosen, above. */}
+            <div class="flex w-full items-center gap-3 text-meta">
+              <span aria-hidden="true" class="text-[12px] font-medium leading-none">
+                A
+              </span>
+              <FontSizeSlider
+                fontSize={props.terminalAppearance.fontSize}
+                onChange={props.onTerminalFontSizeChange}
+              />
+              <span aria-hidden="true" class="text-[19px] font-medium leading-none">
+                A
+              </span>
+            </div>
           </div>
         </div>
       </section>
 
-      <section class="flex flex-col gap-[10px]">
-        <h2 class="eyebrow">Notifications</h2>
+      <section class="pref-section">
+        <h2 class="pref-heading">Notifications</h2>
         <div class="pref-group">
           <div class="pref-row">
             <div class="min-w-0 flex-1">
               <span class="pref-name">Terminal bell</span>
-              {/* `pref-sub`'s type without its `block`: a display utility outranks the
-                  slot's grid, and its messages would stack instead of sharing one line. */}
               <MessageSlot
                 id={NOTIFICATION_DESCRIPTION_ID}
                 error={notifications.failure() ?? ''}
@@ -206,7 +146,7 @@ const TerminalSettings: Component<Props> = (props) => {
                   NOTIFICATION_DESCRIPTION,
                   ...Object.values(NOTIFICATION_UNAVAILABLE),
                 ]}
-                class="mt-px text-[12px] text-meta frame:text-[14px]"
+                class="pref-caption"
               >
                 {NOTIFICATION_UNAVAILABLE[props.terminalNotificationState] ??
                   NOTIFICATION_DESCRIPTION}
@@ -270,9 +210,9 @@ const FontSizeSlider: Component<{ fontSize: number; onChange: (fontSize: number)
   };
 
   return (
-    // 44px tall, so a finger lands on it, and pulled back over the card's padding
-    // by the 20px it grew, so the drawn track sits exactly where it did.
-    <div class="relative -my-[10px] flex h-11 items-center">
+    // 44px tall, so a finger lands on it, and pulled back over the row's padding
+    // by the 20px that is more than the row needs.
+    <div class="relative -my-[10px] flex h-11 min-w-0 flex-1 items-center">
       <div class="pointer-events-none absolute inset-x-0 h-[4px] rounded-full bg-lifted" />
       <div
         class="pointer-events-none absolute left-0 h-[4px] rounded-full bg-accentlt"
@@ -331,9 +271,17 @@ const TerminalPreview: Component<{ appearance: TerminalAppearance }> = (props) =
   });
 
   return (
-    <section ref={previewEl} aria-label="Preview" class="card sticky top-0 z-10 p-[10px]">
+    // The band behind the grid is the pane's own ground, to its edges, so what
+    // scrolls under the pinned preview is gone before it reaches the corners.
+    // Sticky insets count from inside the pane's 20 px of padding, so the band
+    // takes that back to pin at the pane's edge.
+    <section
+      ref={previewEl}
+      aria-label="Preview"
+      class="sticky -top-5 z-10 -mx-4 -mb-3 -mt-5 shrink-0 bg-ground px-4 pb-3 pt-5"
+    >
       <div
-        class="relative overflow-hidden rounded-sm px-3 py-[10px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]"
+        class="relative overflow-hidden rounded-md corner-smooth px-4 py-[14px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)]"
         style={{
           color: rgbCss(theme().foreground),
           'background-color': rgbCss(theme().background),
@@ -356,6 +304,65 @@ const TerminalPreview: Component<{ appearance: TerminalAppearance }> = (props) =
         <PreviewLine theme={theme()} command="bun run dev" active />
       </div>
     </section>
+  );
+};
+
+/**
+ * One theme as a few lines of terminal in its own colours, the colours being
+ * the whole of the choice. The chosen one wears the accent around the picture,
+ * a gap clear of it, so the ring never tints the theme it is around.
+ */
+const ThemeSwatch: Component<{
+  readonly theme: TerminalTheme;
+  readonly selected: boolean;
+  onSelect(): void;
+}> = (props) => {
+  const ink = (index: number): string =>
+    rgbCss(props.theme.palette[index] ?? props.theme.foreground);
+  return (
+    <ChoiceTile
+      name="terminal-theme"
+      layout="bare"
+      selected={props.selected}
+      onSelect={() => props.onSelect()}
+    >
+      <div
+        aria-hidden="true"
+        class={[
+          'overflow-hidden whitespace-nowrap rounded-md corner-smooth px-3 py-[10px] font-mono text-[11px] leading-[1.5]',
+          props.selected
+            ? 'shadow-[0_0_0_2px_var(--ground),0_0_0_4px_var(--accent)]'
+            : 'shadow-[inset_0_0_0_1px_var(--line2)]',
+        ]}
+        style={{
+          color: rgbCss(props.theme.foreground),
+          'background-color': rgbCss(props.theme.background),
+        }}
+      >
+        <div>
+          <span style={{ color: ink(5) }}>$</span> <span style={{ color: ink(2) }}>ls</span>
+        </div>
+        <div>
+          <span style={{ color: ink(4) }}>src</span> <span style={{ color: ink(3) }}>docs</span>{' '}
+          <span style={{ color: ink(1) }}>log</span>
+        </div>
+        <div>
+          <span style={{ color: ink(5) }}>$</span>{' '}
+          <span
+            class="inline-block h-[1.1em] w-[0.55em] translate-y-[0.2em] rounded-[1px]"
+            style={{ 'background-color': rgbCss(props.theme.cursor) }}
+          />
+        </div>
+      </div>
+      <span
+        class={[
+          'mt-[9px] block text-center text-[13px] font-medium leading-5 transition-[color] duration-tint [overflow-wrap:anywhere] motion-reduce:transition-none',
+          props.selected ? 'text-ink' : 'text-meta group-hover:text-body',
+        ]}
+      >
+        {themeLabel(props.theme.name)}
+      </span>
+    </ChoiceTile>
   );
 };
 

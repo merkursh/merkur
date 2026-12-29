@@ -23,8 +23,8 @@ import { ariaBool } from '../lib/aria';
 import { LOCALE } from '../lib/locale';
 
 /** Shared by the controls and the skeleton that reserves their footprints. */
-const REVOKE_OTHERS_CLASS = 'btn-ghost btn-sm';
-const REVOKE_CLASS = 'btn-quiet btn-sm text-badink hover:(bg-badsoft text-badink)';
+const REVOKE_OTHERS_CLASS = 'btn-quiet btn-sm -mr-[8px] hover:(bg-badsoft text-badink)';
+const REVOKE_CLASS = 'btn-quiet btn-sm -mr-[10px] hover:(bg-badsoft text-badink)';
 
 /** Every revocation failure, so the slot is their height from the start. */
 const REVOCATION_ERRORS = [
@@ -155,9 +155,9 @@ const SessionSettings: Component<Props> = (props) => {
           >
             <Show when={currentSession()}>
               {(session) => (
-                <section class="flex flex-col gap-2" aria-labelledby="current-browser-heading">
-                  <h2 id="current-browser-heading" class="eyebrow">
-                    Current browser
+                <section class="pref-section" aria-labelledby="current-browser-heading">
+                  <h2 id="current-browser-heading" class="pref-heading">
+                    This browser
                   </h2>
                   <div class="pref-group">
                     <BrowserSessionRow
@@ -170,13 +170,13 @@ const SessionSettings: Component<Props> = (props) => {
               )}
             </Show>
 
-            <section class="flex flex-col gap-2" aria-labelledby="other-browsers-heading">
-              <div class="flex items-center justify-between gap-2">
+            <section class="pref-section" aria-labelledby="other-browsers-heading">
+              <div class="flex h-5 items-center justify-between gap-2">
                 <h2
                   ref={othersHeadingEl}
                   id="other-browsers-heading"
                   tabindex="-1"
-                  class="eyebrow rounded-xs focusable"
+                  class="pref-heading rounded-xs focusable"
                 >
                   Other browsers
                 </h2>
@@ -223,7 +223,7 @@ const SessionSettings: Component<Props> = (props) => {
       <MessageSlot
         error={sessions.error()}
         reserve={REVOCATION_ERRORS}
-        class="shrink-0 text-[12.5px] leading-[1.5] text-meta frame:text-[14px]"
+        class="-mt-5 shrink-0 px-[2px] text-[12px] leading-[1.45] text-meta frame:text-[13px]"
       >
         Revoking a browser signs it out.
       </MessageSlot>
@@ -246,23 +246,25 @@ export default SessionSettings;
  * would make the panel shrink instead of jump.
  */
 const SessionSettingsSkeleton: Component = () => {
-  const revoke = { class: REVOKE_CLASS, label: 'Hold to revoke' };
+  const revoke = { class: REVOKE_CLASS, quiet: true, label: 'Hold to revoke' };
   return (
     <>
-      <SkeletonSection label="Loading browser sessions" class="gap-2">
-        <span class="eyebrow">Current browser</span>
+      <SkeletonSection label="Loading browser sessions">
+        <span class="pref-heading">This browser</span>
         <div class="pref-group">
-          <SkeletonRow glyph mono />
+          <SkeletonRow glyph />
         </div>
       </SkeletonSection>
-      <SkeletonSection class="gap-2">
-        <div class="flex items-center justify-between gap-2">
-          <span class="eyebrow">Other browsers</span>
-          <BoneControl class={REVOKE_OTHERS_CLASS}>Hold to revoke others</BoneControl>
+      <SkeletonSection>
+        <div class="flex h-5 items-center justify-between gap-2">
+          <span class="pref-heading">Other browsers</span>
+          <BoneControl class={REVOKE_OTHERS_CLASS} quiet>
+            Hold to revoke others
+          </BoneControl>
         </div>
         <div class="pref-group">
-          <SkeletonRow glyph mono control={revoke} />
-          <SkeletonRow glyph mono control={revoke} dim />
+          <SkeletonRow glyph control={revoke} />
+          <SkeletonRow glyph control={revoke} dim />
         </div>
       </SkeletonSection>
     </>
@@ -298,7 +300,7 @@ const BrowserSessionRow: Component<{
       {/* Wrapped, not cut off: the name and when it was added are what someone
           reads before deciding whether to revoke, and a phone has no tooltip. */}
       <span class="pref-name [overflow-wrap:anywhere]">{describeClient(props.session)}</span>
-      <span class="pref-sub font-mono text-[11.5px] [overflow-wrap:anywhere]">
+      <span class="pref-sub tabular-nums [overflow-wrap:anywhere]">
         {describeOrigin(props.session)}
       </span>
     </span>

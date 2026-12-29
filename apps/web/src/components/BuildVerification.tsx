@@ -7,6 +7,7 @@ import { runForComputation } from '../lib/effect-solid';
 import { heldForSkeleton } from '../lib/skeleton-hold';
 import { createSubmission, DONE, refused } from '../lib/submission';
 import { createArrival } from './Arrival';
+import { BoneLine } from './SettingsSkeleton';
 import { tooltip } from './tooltip';
 
 const PUBLIC_KEY = process.env.MERKUR_RELEASE_MLDSA87_PUBLIC_KEY ?? '';
@@ -68,7 +69,7 @@ const SENTENCE: Record<Verdict['kind'], string> = {
 const VERDICT = '[data-arrives], .pref-row > :not(:has(.pref-name))';
 
 /**
- * What this tab is running, stated the way a specification sheet states it.
+ * What this tab is running.
  *
  * The verdict row says whether the bytes are signed; the client row identifies
  * the loaded browser build.
@@ -180,9 +181,9 @@ const BuildVerification: Component = () => {
         {(value) => (
           <div class="pref-row">
             <span class="min-w-0 flex-1">
-              <span class="eyebrow">Verification ID</span>
+              <span class="pref-name">Verification ID</span>
               <code
-                class="mt-[3px] block break-all font-mono text-[12.5px] tracking-[0.01em] text-ink frame:text-[14px]"
+                class="mt-[2px] block break-all font-mono text-[12px] leading-[1.45] text-body frame:text-[13px]"
                 data-build-verification-id
               >
                 <For each={value().id.split('-')}>
@@ -196,8 +197,8 @@ const BuildVerification: Component = () => {
                   )}
                 </For>
               </code>
-              <span class="pref-sub font-mono text-[11px] frame:text-[12px]">
-                commit {value().commit.slice(0, 10)}
+              <span class="pref-sub">
+                Commit <span class="font-mono text-[12px]">{value().commit.slice(0, 10)}</span>
               </span>
             </span>
             <button
@@ -256,12 +257,12 @@ const BuildVerification: Component = () => {
         )}
       </Show>
 
-      <dl class="contents">
-        <div class="spec-row">
-          <dt class="spec-key">Client</dt>
-          <dd class="spec-val m-0">{BUILD_ID === '' ? 'local build' : BUILD_ID}</dd>
-        </div>
-      </dl>
+      <div class="pref-row">
+        <span class="pref-name shrink-0">Client</span>
+        <span class="min-w-0 flex-1 text-right font-mono text-[12px] text-meta [overflow-wrap:anywhere] frame:text-[13px]">
+          {BUILD_ID === '' ? 'local build' : BUILD_ID}
+        </span>
+      </div>
     </section>
   );
 };
@@ -272,14 +273,16 @@ export default BuildVerification;
 const BuildVerificationSkeleton: Component = () => (
   <div class="pref-row skeleton-late" aria-hidden="true">
     <span class="min-w-0 flex-1">
-      <span class="relative block h-[1lh] text-[10px] frame:text-[12px]">
-        <span class="absolute inset-y-[3px] left-0 w-[92px] rounded bg-white/5" />
+      <span class="pref-name">
+        <BoneLine width="104px" />
       </span>
-      <span class="relative mt-[3px] block h-[1lh] text-[12.5px] frame:text-[14px]">
-        <span class="absolute inset-y-[3px] left-0 w-[78%] rounded bg-white/9" />
-      </span>
-      <span class="relative mt-px block h-[1lh] text-[11px] frame:text-[12px]">
-        <span class="absolute inset-y-[3px] left-0 w-[112px] rounded bg-white/5" />
+      <BoneLine
+        width="78%"
+        sub
+        class="mt-[2px] font-mono text-[12px] leading-[1.45] frame:text-[13px]"
+      />
+      <span class="pref-sub">
+        <BoneLine width="126px" sub />
       </span>
     </span>
     <span class="h-8 w-8 shrink-0 rounded-sm bg-white/5" />

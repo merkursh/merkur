@@ -416,7 +416,7 @@ const BillingSettings: Component<Props> = (props) => {
                 />
               </Match>
             </Switch>
-            <Landed bones={AFTER_PLAN_HEADING} />
+            <Landed bones=":scope > *" />
           </>
         )}
       </Show>
@@ -424,18 +424,13 @@ const BillingSettings: Component<Props> = (props) => {
   );
 };
 
-/** Everything the plan's answer brings: all of the tab but its first heading, which the wait shows. */
-const AFTER_PLAN_HEADING =
-  ':scope > :not(section), :scope > section:first-of-type > :not(.eyebrow), :scope > section ~ section';
-
 /**
- * The plan while it is read: its heading and its plate, every line in the
- * plate's own type and place. What follows the plate (the upgrades, or the
- * plan's rows) depends on the answer, so nothing stands for it.
+ * The plan while it is read: its plate, every line in the plate's own type and
+ * place. What follows the plate (the upgrades, or the plan's rows) depends on
+ * the answer, so nothing stands for it.
  */
 const PlanPending: Component = () => (
   <SkeletonSection label="Loading your plan">
-    <span class="eyebrow px-[2px]">Plan</span>
     <div class="flex h-[172px] flex-col justify-between rounded-[16px] bg-white/[0.035] px-5 pt-[18px] frame:h-[184px]">
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0 flex-1">
@@ -458,14 +453,19 @@ const PlanPending: Component = () => (
 );
 
 /** The plan's description line, which a refused change takes the place of. */
-const Notice: Component<{ readonly controls: Controls; readonly children: string }> = (props) => (
+const Notice: Component<{
+  readonly controls: Controls;
+  /** Set on the ground under a card, where text lines up with the headings. */
+  readonly onGround?: boolean;
+  readonly children: string;
+}> = (props) => (
   <MessageSlot
     id="billing-description"
     errorId="billing-error"
     attempt={props.controls.attempt}
     error={props.controls.error}
     reserve={REFUSALS}
-    class="pref-terms px-[2px]"
+    class={props.onGround === true ? 'pref-terms px-[2px]' : 'pref-terms'}
   >
     {props.children}
   </MessageSlot>
@@ -499,8 +499,11 @@ const RefundTermsLink: Component = () => (
 );
 
 const SectionHead: Component<{ readonly children: string }> = (props) => (
-  <h2 class="eyebrow px-[2px]">{props.children}</h2>
+  <h2 class="pref-heading">{props.children}</h2>
 );
+
+/** The plate opens the tab and names the plan itself, so its heading is only for a screen reader. */
+const PlanHead: Component = () => <h2 class="sr-only">Plan</h2>;
 
 /**
  * The plan as a plate: its name in the serif, its price and term, the
@@ -696,8 +699,8 @@ const ChooseView: Component<{
   };
   return (
     <>
-      <section class="flex flex-col gap-[10px]">
-        <SectionHead>Plan</SectionHead>
+      <section class="pref-section">
+        <PlanHead />
         <PlanCard
           plan={props.view.plan}
           name={unsettled()?.name ?? PLAN_LABEL[props.view.plan]}
@@ -719,7 +722,7 @@ const ChooseView: Component<{
         />
         <Refunded view={props.view} controls={props.controls} />
       </section>
-      <section class="flex flex-col gap-[10px]">
+      <section class="flex shrink-0 flex-col gap-[10px]">
         <SectionHead>{trial() ? 'Keep going' : 'Choose a plan'}</SectionHead>
         {/* ui-allow composite: native radios sharing a name rove by themselves. */}
         <div role="radiogroup" aria-label="Plan" class="grid grid-cols-2 gap-[10px]">
@@ -729,9 +732,7 @@ const ChooseView: Component<{
         <div class="pref-group">
           <dl class="m-0 flex flex-col px-[14px] py-[2px]">
             <Fact term="Machines">
-              <span class="font-mono text-[12.5px] tabular-nums text-ink">
-                {PLAN_MACHINES[pick()]}
-              </span>
+              <span class={FACT_CLASS}>{PLAN_MACHINES[pick()]}</span>
               <span class="text-[12px] text-meta">
                 then {price(MONTHLY_PRICE.machine, null)} each
               </span>
@@ -750,11 +751,7 @@ const ChooseView: Component<{
                   fallback={
                     <Show
                       when={heldText(props.view, ULTRA_POOL)}
-                      fallback={
-                        <span class="font-mono text-[12.5px] tabular-nums text-ink">
-                          {POOL_SPEC}
-                        </span>
-                      }
+                      fallback={<span class={FACT_CLASS}>{POOL_SPEC}</span>}
                     >
                       {(held) => <span class="text-pretty text-[12px] text-meta">{held()}</span>}
                     </Show>
@@ -767,14 +764,10 @@ const ChooseView: Component<{
               </Show>
             </Fact>
             <Fact term="Snapshots">
-              <span class="font-mono text-[12.5px] tabular-nums text-ink">
-                {ultra() ? POOL_SNAPSHOTS : QUARTER_SNAPSHOTS}
-              </span>
+              <span class={FACT_CLASS}>{ultra() ? POOL_SNAPSHOTS : QUARTER_SNAPSHOTS}</span>
             </Fact>
             <Fact term="Renews">
-              <span class="text-[13px] text-ink frame:text-[14px]">
-                Every month until you cancel
-              </span>
+              <span class={FACT_CLASS}>Every month until you cancel</span>
             </Fact>
           </dl>
           <SessionsHere missing={props.missing} />
@@ -828,7 +821,7 @@ const ChooseView: Component<{
               />
             </Show>
             <Notice controls={props.controls}>{CHECKOUT_FINE}</Notice>
-            <p class="pref-terms px-[2px]">
+            <p class="pref-terms">
               You can cancel at any time in Settings, Billing. Within {REFUND_DAYS} days of your
               first payment you can also get it refunded, less the box room you used, once per
               account. Your legal rights stay the same. <RefundTermsLink />
@@ -895,6 +888,9 @@ const PlanTile: Component<{
   );
 };
 
+/** What the chosen plan answers, set as the terms beside it are. */
+const FACT_CLASS = 'text-[13px] tabular-nums text-ink frame:text-[14px]';
+
 const Fact: Component<{ readonly term: string; readonly children: Element }> = (props) => (
   <div class="flex items-baseline justify-between gap-3 border-t border-solid border-line1 py-[9px] first:border-t-0">
     <dt class="text-[13px] text-body frame:text-[14px]">{props.term}</dt>
@@ -908,7 +904,7 @@ const Fact: Component<{ readonly term: string; readonly children: Element }> = (
  * line is never a guess: until the browser has answered it says it is checking.
  */
 const SessionsHere: Component<{ readonly missing: readonly SessionFeature[] | null }> = (props) => (
-  <div id="billing-browser-notice" class="border-t border-solid border-line1 px-[14px] py-3">
+  <div id="billing-browser-notice" class="mx-[14px] border-t border-solid border-line1 py-3">
     <div class="flex items-center justify-between gap-2">
       <span class="text-[13px] text-body frame:text-[14px]">Sessions in this browser</span>
       <Show when={props.missing} fallback={<span class="chip">Checking</span>}>
@@ -1007,8 +1003,8 @@ const PaidView: Component<{
   return (
     <>
       <Standing view={props.view} confirmed={props.confirmed} onPortal={props.controls.portal} />
-      <section class="flex flex-col gap-[10px]">
-        <SectionHead>Plan</SectionHead>
+      <section class="flex shrink-0 flex-col gap-[10px]">
+        <PlanHead />
         <PlanCard
           plan={props.view.plan}
           name={PLAN_LABEL[props.view.plan]}
@@ -1034,17 +1030,14 @@ const PaidView: Component<{
             <ToPro view={props.view} controls={props.controls} />
           </div>
         </Show>
-        <Notice controls={props.controls}>{changeFine(props.view.currency)}</Notice>
+        <Notice controls={props.controls} onGround>
+          {changeFine(props.view.currency)}
+        </Notice>
       </section>
-      <section class="flex flex-col gap-[10px]">
-        <SectionHead>Machines</SectionHead>
+      <section class="pref-section">
+        <SectionHead>Machines and boxes</SectionHead>
         <div class="pref-group">
           <MachinesRow view={props.view} controls={props.controls} />
-        </div>
-      </section>
-      <section class="flex flex-col gap-[10px]">
-        <SectionHead>Boxes</SectionHead>
-        <div class="pref-group">
           <RoomRow view={props.view} controls={props.controls} />
           <Show when={quarters() > 0}>
             <BoxesRow view={props.view} controls={props.controls} />
@@ -1184,7 +1177,7 @@ const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Cont
       <div class="min-w-0 flex-1">
         <p class="pref-name">
           Switch to Pro{' '}
-          <span class="ml-[6px] font-mono text-[12px] font-normal tabular-nums text-meta">
+          <span class="ml-[4px] text-[13px] font-normal tabular-nums text-meta frame:text-[14px]">
             {price(MONTHLY_PRICE.pro, props.view.currency)} a month
           </span>
         </p>
@@ -1198,7 +1191,7 @@ const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Cont
       </div>
       <button
         type="button"
-        class="btn-secondary"
+        class="btn-secondary btn-sm shrink-0"
         aria-label="Switch to Pro"
         aria-describedby="billing-pro-reason"
         aria-busy={ariaBool(props.controls.busy)}
@@ -1363,11 +1356,7 @@ const BoxesRow: Component<{
   const room = () =>
     roomText(Math.round(4 * (props.view.pools.total ?? 0)) - Math.round(props.view.pools.used * 4));
   return (
-    <button
-      type="button"
-      class="pref-row pref-press border-t border-solid border-line1"
-      onClick={() => props.controls.openBoxes()}
-    >
+    <button type="button" class="pref-row pref-press" onClick={() => props.controls.openBoxes()}>
       <span class="min-w-0 flex-1">
         <span class="pref-name">{count() === 1 ? '1 box' : `${count()} boxes`}</span>
         <span ref={truncatedTooltip(() => names())} class="pref-sub truncate">
@@ -1384,20 +1373,20 @@ const BoxesRow: Component<{
 const Payments: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
   props,
 ) => (
-  <section class="flex flex-col gap-[10px]">
+  <section class="pref-section">
     <SectionHead>Payments</SectionHead>
     <div class="pref-group">
-      <div class="pref-row">
-        <div class="min-w-0 flex-1">
-          <p class="pref-name">Manage billing</p>
-          <p id="billing-cancel-terms" class="pref-terms mt-1">
-            Invoices, payment method and cancelling. A cancelled plan runs to the end of the month
-            you paid for. Then its boxes and snapshots are deleted for good.
-          </p>
-        </div>
+      {/* The terms run the row's full width, under the name and its button: a
+          paragraph beside a button is a column too narrow to read. */}
+      <div class="pref-row flex-wrap gap-y-[6px]">
+        <p class="pref-name min-w-0 flex-1">Manage billing</p>
+        <p id="billing-cancel-terms" class="pref-terms order-last w-full">
+          Invoices, payment method and cancelling. A cancelled plan runs to the end of the month you
+          paid for. Then its boxes and snapshots are deleted for good.
+        </p>
         <button
           type="button"
-          class="btn-secondary"
+          class="btn-secondary btn-sm shrink-0"
           aria-label="Manage billing on Paddle, in a new tab"
           aria-describedby="billing-cancel-terms"
           aria-disabled={ariaBool(props.controls.busy)}
@@ -1419,7 +1408,7 @@ const Payments: Component<{ readonly view: BillingResponse; readonly controls: C
       </div>
       <Show when={props.view.refund}>
         {(refund) => (
-          <div class="pref-row flex-col !items-start border-t border-solid border-line1">
+          <div class="pref-row flex-col !items-start">
             <div>
               <p class="pref-name">Refund the first payment</p>
               {/* The money, what it costs, and the limits: a paragraph each. */}
@@ -1463,8 +1452,8 @@ const Payments: Component<{ readonly view: BillingResponse; readonly controls: C
 
 /** An operator account, or a server that sells no plans: the plan, and why there is nothing to buy. */
 const StandingOnly: Component<{ readonly view: BillingResponse }> = (props) => (
-  <section class="flex flex-col gap-[10px]">
-    <SectionHead>Plan</SectionHead>
+  <section class="pref-section">
+    <PlanHead />
     <PlanCard
       plan={props.view.unlimited ? 'ultra' : props.view.plan}
       name={props.view.unlimited ? 'Unlimited' : PLAN_LABEL[props.view.plan]}
