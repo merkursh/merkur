@@ -143,7 +143,8 @@ impl Fit {
         let channels = if alpha { CHANNELS } else { CHANNELS - 1 };
         let (moments, pixels) = (&mut self.moments, &mut self.pixels);
         each(&mut self.rows, state, step, |[row, n, nn], x| {
-            let class = class(n[x][0], n[x - 1][0], n[x + 1][0], nn[x][0]) as usize % CLASSES;
+            let class = class(n[x][0], n[x - 1][0], n[x + 1][0], nn[x][0]);
+            let class = usize::from(class.unsigned_abs()) % CLASSES;
             pixels[class] += 1;
             for channel in 0..channels {
                 let from = n[x][channel];
@@ -207,7 +208,8 @@ impl Fit {
         errors.clear();
         let mut sums = [[0.0f32; 3]; 3];
         each(&mut self.rows, state, ROWS, |[row, n, nn], x| {
-            let class = class(n[x][0], n[x - 1][0], n[x + 1][0], nn[x][0]) as usize % CLASSES;
+            let class = class(n[x][0], n[x - 1][0], n[x + 1][0], nn[x][0]);
+            let class = usize::from(class.unsigned_abs()) % CLASSES;
             let error: [f32; 3] = std::array::from_fn(|channel| {
                 let near = [row[x - 1], n[x], n[x - 1], n[x + 1], row[x - 2], nn[x]];
                 let products = near.iter().zip(weights.0[KIND[channel]][class]);

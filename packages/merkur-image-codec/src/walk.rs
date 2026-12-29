@@ -149,17 +149,7 @@ fn row<C: Coder>(coder: &mut C, state: &mut State, plan: &Plan, taps: &Taps, y: 
             }
         }
         if guessed {
-            let mut parts = split(value);
-            if value == 0 && channels == CHANNELS {
-                // A clear pixel has no colour; the one beside it is the better hint.
-                for (channel, part) in parts.iter_mut().enumerate().take(CHANNELS - 1) {
-                    *part = line.value[channel][MARGIN + x - 1];
-                }
-            }
-            for (channel, part) in parts.into_iter().enumerate().take(channels) {
-                line.value[channel][MARGIN + x] = part;
-                line.error[channel][MARGIN + x] = 0;
-            }
+            keep(line, x, value, channels);
         } else if plan.style == Style::Few {
             value = one_of_few(coder, line, shades, x, value, [w, n]);
         } else {
@@ -179,16 +169,38 @@ fn row<C: Coder>(coder: &mut C, state: &mut State, plan: &Plan, taps: &Taps, y: 
         if value != w {
             refused = false;
             if guesses {
-                let found = recent
-                    .iter()
-                    .position(|recent| *recent == value)
-                    .unwrap_or(7);
-                recent.copy_within(0..found, 1);
-                recent[0] = value;
+                to_front(recent, value);
             }
         }
         x += 1;
     }
+}
+
+/// Records a pixel a guess named, which has no error.
+#[inline(always)]
+fn keep(line: &mut Line, x: usize, value: u32, channels: usize) {
+    let mut parts = split(value);
+    if value == 0 && channels == CHANNELS {
+        // A clear pixel has no colour; the one beside it is the better hint.
+        for (channel, part) in parts.iter_mut().enumerate().take(CHANNELS - 1) {
+            *part = line.value[channel][MARGIN + x - 1];
+        }
+    }
+    for (channel, part) in parts.into_iter().enumerate().take(channels) {
+        line.value[channel][MARGIN + x] = part;
+        line.error[channel][MARGIN + x] = 0;
+    }
+}
+
+/// Puts a colour first among the recent ones, in place of itself or of the oldest.
+#[inline(always)]
+fn to_front(recent: &mut [u32; 8], value: u32) {
+    let found = recent
+        .iter()
+        .position(|recent| *recent == value)
+        .unwrap_or(7);
+    recent.copy_within(0..found, 1);
+    recent[0] = value;
 }
 
 /// Codes which of the colours its surroundings suggest a pixel has, if any.
