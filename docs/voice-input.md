@@ -218,6 +218,12 @@ OpenAI's Whisper, MIT), in FUTO's whisper.cpp `q8_0` builds, and the encoder win
 one FUTO's own voice input runs them with. Large is English-only too, NVIDIA's own `q8_0` file at a
 pinned revision (NVIDIA Open Model License).
 
+The models' attributions and whole licences are one text file, `/legal/voice-notice.txt`, which the
+web build writes from the `packages/whisper-wasm/LICENSE-*` files (`src/notice.ts` there). The
+size picker and the settings row link it and show NVIDIA's attribution line, which its licence
+requires with a copy of the agreement wherever the model is distributed. A model added or replaced
+changes its entry there and in `NOTICE`.
+
 Stock Whisper over a shortened window loses the end of the speech and repeats a sentence
 until its token limit; decoding with timestamps, whose end-of-audio stop would end the loop,
 makes it rarer but does not remove it. Replayed through the voice pipeline on the 73

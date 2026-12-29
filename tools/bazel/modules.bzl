@@ -7072,6 +7072,7 @@ MODULES = {
             "//packages/shared:src/build-identity.ts.module",
             "//packages/whisper-wasm:src/model-files.ts.module",
             "//packages/whisper-wasm:src/model.ts.module",
+            "//packages/whisper-wasm:src/notice.ts.module",
             ":package.json.module",
             ":tsconfig.json.module",
         ],
@@ -8324,6 +8325,11 @@ MODULES = {
         ],
     },
     "packages/whisper-wasm": {
+        "LICENSE-nemotron": [],
+        "LICENSE-silero-vad": [],
+        "LICENSE-whisper": [],
+        "LICENSE-whisper-acft": [],
+        "LICENSE-whisper.cpp": [],
         "package.json": [],
         "src/index.ts": [
             "//:tsconfig.json.module",
@@ -8338,6 +8344,16 @@ MODULES = {
         "src/model.ts": [
             "//:tsconfig.json.module",
             ":package.json.module",
+        ],
+        "src/notice.ts": [
+            "//:tsconfig.json.module",
+            ":LICENSE-nemotron.module",
+            ":LICENSE-silero-vad.module",
+            ":LICENSE-whisper-acft.module",
+            ":LICENSE-whisper.cpp.module",
+            ":LICENSE-whisper.module",
+            ":package.json.module",
+            ":src/model.ts.module",
         ],
         "src/speech.ts": [
             "//:tsconfig.json.module",
@@ -9840,6 +9856,13 @@ MODULES = {
             "//:package.json.module",
             ":cargo-graph.ts.module",
             ":generated-cargo-workspace.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "voice-notice.test.ts": [
+            "//:package.json.module",
+            "//packages/whisper-wasm:LICENSE-nemotron.module",
+            "//packages/whisper-wasm:src/model.ts.module",
+            "//packages/whisper-wasm:src/notice.ts.module",
             ":tsconfig.json.module",
         ],
         "wasm-artifact-manifests.test.ts": [
@@ -12984,6 +13007,7 @@ TYPE_INPUTS = {
             "package.json",
             "src/model-files.ts",
             "src/model.ts",
+            "src/notice.ts",
             "src/speech.ts",
             "src/streaming.ts",
         ],
@@ -13352,6 +13376,7 @@ TYPE_INPUTS = {
             "tsconfig.json",
             "vendored-workspace.test.ts",
             "vendored-workspace.ts",
+            "voice-notice.test.ts",
             "voice-replay-page.ts",
             "wasm-artifact-manifests.test.ts",
             "wasm-artifact-manifests.ts",

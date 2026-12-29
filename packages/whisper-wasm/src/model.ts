@@ -95,6 +95,9 @@ export const VOICE_MODELS: readonly VoiceModel[] = [
   VOICE_VAD_MODEL,
 ];
 
+/** Same-origin path of the models' notice and licences (`notice.ts`). */
+export const VOICE_NOTICE_PATH = '/legal/voice-notice.txt';
+
 /** Same-origin path the app serves a model at, immutable. */
 export function voiceModelPath(model: VoiceModel): string {
   return `/models/${model.file}`;

@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./model": "./src/model.ts",
     "./model-files": "./src/model-files.ts",
+    "./notice": "./src/notice.ts",
     "./pkg": "./pkg/whisper-wasm.js",
     "./pkg/wasm": "./pkg/whisper-wasm.wasm",
     "./speech": "./src/speech.ts",

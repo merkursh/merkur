@@ -6,8 +6,13 @@ import solid from '@solidjs/vite-plugin';
 import UnoCSS from 'unocss/vite';
 import { defineConfig, type Plugin } from 'vite';
 import { encodeBuildMarker } from '../../packages/shared/src/build-identity';
-import { VOICE_MODELS, voiceModelPath } from '../../packages/whisper-wasm/src/model';
+import {
+  VOICE_MODELS,
+  VOICE_NOTICE_PATH,
+  voiceModelPath,
+} from '../../packages/whisper-wasm/src/model';
 import { verifiedVoiceModel } from '../../packages/whisper-wasm/src/model-files';
+import { voiceNotice } from '../../packages/whisper-wasm/src/notice';
 
 const APP_BUILD_ID = process.env.MERKUR_BUILD_ID ?? randomUUID();
 
@@ -155,6 +160,30 @@ function voiceModel(): Plugin {
   };
 }
 
+/** The voice models' notice and licences: a file of the build, and in development a response. */
+function voiceNoticeFile(): Plugin {
+  return {
+    name: 'merkur-voice-notice',
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (request.url?.split('?')[0] !== VOICE_NOTICE_PATH) {
+          next();
+          return;
+        }
+        response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        response.end(voiceNotice());
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: VOICE_NOTICE_PATH.slice(1),
+        source: voiceNotice(),
+      });
+    },
+  };
+}
+
 function swPrecacheManifest(): Plugin {
   return {
     name: 'merkur-sw-precache-manifest',
@@ -171,7 +200,7 @@ function swPrecacheManifest(): Plugin {
         hash.update(typeof content === 'string' ? Buffer.from(content) : Buffer.from(content));
         if (fileName === 'sw.js' || fileName === 'index.html') continue;
         if (fileName.startsWith('fonts/') && !fileName.endsWith('.woff2')) continue;
-        // The legal pages' script, like the pages, bypasses the worker.
+        // The legal pages' script and the voice notice, like the pages, bypass the worker.
         if (fileName.startsWith('legal/')) continue;
         shell.add(`/${fileName}`);
       }
@@ -240,6 +269,7 @@ export default defineConfig(({ command }) => {
       quicksilverFonts(),
       buildMarker(),
       voiceModel(),
+      voiceNoticeFile(),
       voiceRealmPolicy(),
       inlineStylesheet(),
       swPrecacheManifest(),

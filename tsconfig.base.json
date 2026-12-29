@@ -40,6 +40,7 @@
       "@merkur/whisper-wasm": ["./packages/whisper-wasm/src/index.ts"],
       "@merkur/whisper-wasm/model": ["./packages/whisper-wasm/src/model.ts"],
       "@merkur/whisper-wasm/model-files": ["./packages/whisper-wasm/src/model-files.ts"],
+      "@merkur/whisper-wasm/notice": ["./packages/whisper-wasm/src/notice.ts"],
       "@merkur/whisper-wasm/pkg": ["./packages/whisper-wasm/src/pkg.d.ts"],
       "@merkur/whisper-wasm/speech": ["./packages/whisper-wasm/src/speech.ts"],
       "@merkur/whisper-wasm/streaming": ["./packages/whisper-wasm/src/streaming.ts"],

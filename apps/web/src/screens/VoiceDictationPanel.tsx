@@ -1,6 +1,11 @@
 import { OUT_EASE } from '@merkur/quicksilver/motion';
 import { COLORS, UI_STACK } from '@merkur/quicksilver/tokens';
-import { VOICE_TIERS, type VoiceTier, voiceModelSetBytes } from '@merkur/whisper-wasm/model';
+import {
+  VOICE_NOTICE_PATH,
+  VOICE_TIERS,
+  type VoiceTier,
+  voiceModelSetBytes,
+} from '@merkur/whisper-wasm/model';
 import { animate } from 'motion';
 import {
   type Accessor,
@@ -526,6 +531,19 @@ function createRecommendation(): Accessor<Recommendation> {
   return recommendation;
 }
 
+/**
+ * Whose models these are, wherever a size is offered: NVIDIA's own attribution line for Large, and
+ * every model's licence in full behind the link, in a tab of its own so the download stays.
+ */
+const ModelNotice: Component = () => (
+  <p class="w-full text-[12px] leading-[1.5] text-meta">
+    Large: Licensed by NVIDIA Corporation under the NVIDIA Open Model License.{' '}
+    <a class="text-body underline" href={VOICE_NOTICE_PATH} target="_blank" rel="noopener">
+      Voice model licenses
+    </a>
+  </p>
+);
+
 /** What the sheet draws until the device has answered. */
 const ASSUMED_STATUS: VoiceModelStatus = { installed: null, part: null };
 
@@ -686,6 +704,7 @@ const ModelOffer: Component<{
         />
         <span class="relative tabular-nums">{label()}</span>
       </button>
+      <ModelNotice />
     </div>
   );
 };
@@ -907,6 +926,7 @@ export const VoiceModelRow: Component = () => {
         <p id={RECOMMENDATION_ID} class="mt-1 w-full text-[12px] text-meta">
           {recommendationText(recommendation())}
         </p>
+        <ModelNotice />
       </Loading>
     </div>
   );
