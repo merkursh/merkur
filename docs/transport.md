@@ -569,6 +569,13 @@ attachments for that dead signaling owner: the authenticated successor opens its
 Unconfirmed attachments retire immediately, including repairs whose dial is still queued.
 Traffic from a surviving data attachment cannot cancel the replacement of closed signaling.
 
+A rebind commits over signaling alone, so the browser can be back before the daemon's interactive
+lane is. While the peer stays authenticated the daemon keeps dialing a failed signaling or
+interactive lane with backoff; while a carrier gap is armed, the gap's deadline ends the
+interactive one. The relay can still hold the daemon's dead attachment and pair the browser with
+it, and a HELLO written there is lost. When the relay reports a new daemon attachment on a data
+lane whose HELLO is unacknowledged, the client sends the claim and the HELLO again.
+
 Inbound display alone proves only the downlink. A pong, an input ACK, or a display frame that states
 emitted input proves the round trip. Attempt timers bound retained work; they cannot prove remote death.
 Dormancy remains separate from candidate selection and is not armed while a direct path carries

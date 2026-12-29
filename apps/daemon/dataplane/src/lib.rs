@@ -3942,7 +3942,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                     &mut next_edge_lane_generation,
                 ) {
                     info!(
-                        "carrier gap still armed; background edge redial: peer={} session_id={}",
+                        "edge lane still down; background edge redial: peer={} session_id={}",
                         request.peer_id, request.session_id,
                     );
                     spawn_edge_dial(request, &edge_attach_tx);
@@ -8171,8 +8171,23 @@ fn retire_or_restart_edge_lane(
     })
 }
 
+/// Whether a browser that is here waits on a lane whose dial failed.
+///
+/// A rebind commits over signaling alone and ends the carrier gap, so the browser can be back
+/// before the interactive lane is. That lane is then owed as signaling is, with no deadline: the
+/// peer's own end is what stops the ladder. While a gap is armed its deadline decides instead.
+fn browser_waits_on_failed_lane(
+    peer: &connection::PeerDisplayState,
+    state: &EdgeDialState,
+) -> bool {
+    peer.authenticated
+        && (state.signaling.state == EdgeDialLaneState::Failed
+            || (peer.edge_rebind.is_none()
+                && state.interactive.state == EdgeDialLaneState::Failed))
+}
+
 /// Schedule the next background redial after a failed dial, while the peer
-/// still has a carrier gap worth repairing.
+/// still has a carrier gap worth repairing or a browser waiting on the lane.
 ///
 /// The permit model alone was a deadlock. It granted one autonomous redial per
 /// session/auth event and a successful attach never replenished it, so a second
@@ -8197,9 +8212,9 @@ fn schedule_background_edge_redial(
     let peer = peers.get(peer_id)?;
     let deadline = peer.edge_rebind.map(|window| window.deadline_ms);
     let state = edge_dials.get_mut(peer_id)?;
-    let signaling_gap = peer.authenticated && state.signaling.state == EdgeDialLaneState::Failed;
+    let browser_waits = browser_waits_on_failed_lane(peer, state);
     if state.session_id != session_id
-        || (!signaling_gap && !deadline.is_some_and(|deadline| now_ms < deadline))
+        || (!browser_waits && !deadline.is_some_and(|deadline| now_ms < deadline))
         || !EdgeLane::ALL
             .into_iter()
             .any(|lane| state.lane(lane).state == EdgeDialLaneState::Failed)
@@ -8212,7 +8227,7 @@ fn schedule_background_edge_redial(
     let delay_ms = state.lifecycle.redial_backoff.next_delay().as_secs_f64() * 1_000.0;
     // Never past the deadline that terminates the ladder: a retry scheduled
     // beyond it would fire against a peer the sweep has already parked.
-    let due_at_ms = if signaling_gap {
+    let due_at_ms = if browser_waits {
         now_ms + delay_ms
     } else {
         (now_ms + delay_ms).min(deadline?)
@@ -8247,9 +8262,7 @@ fn take_due_edge_redials(
         let armed = peer
             .edge_rebind
             .is_some_and(|window| now_ms < window.deadline_ms);
-        let signaling_gap =
-            peer.authenticated && state.signaling.state == EdgeDialLaneState::Failed;
-        if !armed && !signaling_gap {
+        if !armed && !browser_waits_on_failed_lane(peer, state) {
             continue;
         }
         for lane in EdgeLane::ALL {

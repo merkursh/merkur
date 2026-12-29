@@ -4604,6 +4604,9 @@ impl Session {
             }
             return;
         }
+        if matches!(event, SpliceControlEvent::CounterpartAttached { .. }) {
+            return self.greet_new_counterpart(now_ms, conn);
+        }
         if !self
             .lanes
             .as_ref()
@@ -4620,6 +4623,33 @@ impl Session {
             }
             _ => {}
         }
+    }
+
+    /// The daemon attached anew under data lane `conn`. HELLOs nothing acknowledged went to the
+    /// attachment it replaced, which may have been dead: the new one gets its own.
+    fn greet_new_counterpart(&mut self, now_ms: u64, conn: ConnId) {
+        let Some(lanes) = self.lanes.as_mut().filter(|lanes| lanes.signaling_up) else {
+            return;
+        };
+        let Some(index) = [lanes.interactive, lanes.bulk]
+            .iter()
+            .position(|data| *data == conn)
+        else {
+            return;
+        };
+        let lane = &mut lanes.data[index];
+        if !lane.up || lane.attempts == 0 || lane.counterpart.is_some() {
+            return;
+        }
+        lane.attempts = 0;
+        Self::push_hello(
+            &mut self.actions,
+            lanes.signaling,
+            conn,
+            index,
+            lane,
+            now_ms,
+        );
     }
 
     fn on_data_handshake(&mut self, now_ms: u64, conn: ConnId, source: u64, payload: &[u8]) {

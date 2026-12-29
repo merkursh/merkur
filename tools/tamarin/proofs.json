@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "9bae9cd3326d8857b2625131286b796b8c42dd9f358fb67f56c0c5cb2815dddd",
-        "basis": "The early send is the ordinary input run under the next counter; the rules model any number of runs at any time, and admission by sequence is unchanged"
+        "sha256": "c639c2083950116e668a13ccf9b5298e76189b292293e5bf999a3f89fab4db5c",
+        "basis": "Redial timing and one repeated data-lane HELLO: the daemon keeps dialing a failed interactive relay lane while its peer is authenticated, and the client repeats the same claim and HELLO, same nonce, to a daemon attachment that replaced a dead one. No transcript, KDF input, MAC tag, message shape, state transition or receiver check changes."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "2095ad6f7e1eb4ed4f09c132c4462b22b88e3f93d521eb55d1c0eef130313b2d",
-        "basis": "The early send is the ordinary input run under the next counter; the rules model any number of runs at any time, and admission by sequence is unchanged"
+        "sha256": "a6ee91b677c639fdb89ae8e315a0592960582f0bc0eff51af2bd97518f5b144e",
+        "basis": "Redial timing and one repeated data-lane HELLO: the daemon keeps dialing a failed interactive relay lane while its peer is authenticated, and the client repeats the same claim and HELLO, same nonce, to a daemon attachment that replaced a dead one. No transcript, KDF input, MAC tag, message shape, state transition or receiver check changes."
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "f95db26d1bfa409cd4ee2cb99e9f2743ae4048cbd52acc15f02cd86693b32cb8",
-        "basis": "The early send is the ordinary input run under the next counter; the rules model any number of runs at any time, and admission by sequence is unchanged"
+        "sha256": "69405b68067a0303a63f4b2c43e475091dcbcd84072feb8d9688645b5b728657",
+        "basis": "Redial timing and one repeated data-lane HELLO: the daemon keeps dialing a failed interactive relay lane while its peer is authenticated, and the client repeats the same claim and HELLO, same nonce, to a daemon attachment that replaced a dead one. No transcript, KDF input, MAC tag, message shape, state transition or receiver check changes."
       }
     },
     "merkur_box_link.spthy": {

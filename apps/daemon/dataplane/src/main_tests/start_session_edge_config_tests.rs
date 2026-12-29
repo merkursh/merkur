@@ -2133,8 +2133,25 @@ async fn a_failed_redial_keeps_trying_while_the_carrier_gap_is_armed() {
     assert_eq!(due[0].peer_id, "browser-1");
     assert_eq!(due[0].lane, EdgeLane::Interactive);
 
+    // A rebind that commits over signaling ends the gap with this dial still
+    // out. Its failure must schedule another, and that one must be taken: the
+    // browser is back and waits on the lane.
+    peers.get_mut("browser-1").expect("the peer").edge_rebind = None;
+    assert!(accept_edge_attach(
+        &mut dials,
+        &attach_for("session-1", due[0].generation, EdgeLane::Interactive),
+        false,
+    ));
+    let due_at_ms =
+        schedule_background_edge_redial(&mut dials, &peers, "browser-1", "session-1", due_at_ms)
+            .expect("a browser that is back still needs its lane");
+    let due = take_due_edge_redials(&mut dials, &peers, due_at_ms, &mut next_generation);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].lane, EdgeLane::Interactive);
+
     // And the window is the terminating condition: once it lapses there is
     // no lineage left to repair and the ladder stops on its own.
+    peers.get_mut("browser-1").expect("the peer").edge_rebind = Some(window);
     assert!(accept_edge_attach(
         &mut dials,
         &attach_for("session-1", due[0].generation, EdgeLane::Interactive),

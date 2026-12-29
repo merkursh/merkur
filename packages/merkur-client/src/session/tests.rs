@@ -1117,6 +1117,23 @@ fn an_unanswered_hello_is_retried_three_times_then_left_to_recovery() {
     // Only the epoch's renewal, at half the issued 60 s lifetime, is left on
     // the clock: the heartbeat starts at Ready.
     assert_eq!(harness.session.next_deadline(), Some(NOW + 20 + 30_000));
+
+    // Those went to a daemon attachment that was dead. The one that replaces it is greeted at once.
+    harness.session.handle(
+        NOW + 5_000,
+        Event::Splice(
+            harness.interactive,
+            merkur_edge_protocol::SpliceControlEvent::CounterpartAttached {
+                counterpart_attachment_id: 9,
+            },
+        ),
+        &mut harness.entropy,
+    );
+    assert!(drain(&mut harness.session).contains(&Action::SendReliable {
+        conn: harness.interactive,
+        channel: CHANNEL_DATA_HELLO,
+        payload: encode_data_handshake_frame(DataHandshakeKind::Hello, &nonce),
+    }));
 }
 
 /// The message types of every control frame in `actions`, as the daemon opens
