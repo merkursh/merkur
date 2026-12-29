@@ -88,14 +88,6 @@ export function forgetAnswers(): void {
   for (const forget of forgetters) forget();
 }
 
-/** An array or an object literal, which is all a JSON answer is made of; bytes and the like are not. */
-function isPlain(value: unknown): value is object {
-  return (
-    value instanceof Object &&
-    (Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype)
-  );
-}
-
 /**
  * `next`, with each part equal to `before`'s replaced by `before`'s own. A list
  * draws a row again only when its record is another object, so an answer that
@@ -103,33 +95,40 @@ function isPlain(value: unknown): value is object {
  * A list's records are matched by what they say, not by place, so the rows
  * around one that left or arrived stay too.
  */
-export function keepingUnchanged<T>(before: unknown, next: T): T {
+export function keepingUnchanged<T>(before: T | undefined, next: T): T {
   if (Object.is(before, next)) return next;
-  if (!isPlain(before) || !isPlain(next)) return next;
-  if (Array.isArray(before) !== Array.isArray(next)) return next;
+  if (!(before instanceof Object) || !(next instanceof Object)) return next;
   if (Array.isArray(before) && Array.isArray(next)) {
-    // Each record is given out once: two rows must never share one object.
-    const left: unknown[] = [...before];
-    const records = next.map((record: unknown) => {
-      const at = left.findIndex((had) => Object.is(keepingUnchanged(had, record), had));
-      return at === -1 ? record : left.splice(at, 1)[0];
-    });
+    const records = keepingRecords(before, next);
     const same =
       before.length === records.length &&
       records.every((record, index) => Object.is(before[index], record));
     // SAFETY: a list equal to `next`, record for record.
-    return (same ? before : records) as T;
+    return same ? before : (records as typeof next);
   }
-  const had = new Map<string, unknown>(Object.entries(before));
-  const parts = Object.entries(next).map(([key, value]): [string, unknown] => [
-    key,
-    keepingUnchanged(had.get(key), value),
-  ]);
+  // Object literals are the rest of what a JSON answer is made of; bytes and the like are not.
+  if (Object.getPrototypeOf(before) !== Object.prototype) return next;
+  if (Object.getPrototypeOf(next) !== Object.prototype) return next;
+  const had = new Map(Object.entries(before));
+  const parts = Object.entries(next).map(
+    ([key, value]) => [key, keepingUnchanged(had.get(key), value)] as const,
+  );
   const same =
     had.size === parts.length &&
     parts.every(([key, value]) => had.has(key) && Object.is(had.get(key), value));
-  // SAFETY: `before` has exactly `next`'s keys, or `parts` does, and each holds an equal value.
-  return (same ? before : Object.fromEntries(parts)) as T;
+  // SAFETY: `parts` has exactly `next`'s keys, and each holds an equal value.
+  return same ? before : (Object.fromEntries(parts) as typeof next);
+}
+
+/** `next`, each record that `before` also has given as `before`'s own. */
+function keepingRecords<R>(before: readonly R[], next: readonly R[]): R[] {
+  // Each record is given out once: two rows must never share one object.
+  const left = [...before];
+  return next.map((record) => {
+    const at = left.findIndex((had) => Object.is(keepingUnchanged(had, record), had));
+    const [kept = record] = at === -1 ? [] : left.splice(at, 1);
+    return kept;
+  });
 }
 
 /**
