@@ -73,8 +73,8 @@
       "clippy::too_many_lines": 3
     },
     "apps/daemon/dataplane/src/display/send.rs": {
-      "clippy::cast_possible_truncation": 32,
-      "clippy::cast_sign_loss": 5,
+      "clippy::cast_possible_truncation": 31,
+      "clippy::cast_sign_loss": 4,
       "clippy::too_many_lines": 8
     },
     "apps/daemon/dataplane/src/display/send/tests.rs": {
@@ -250,7 +250,7 @@
     "apps/daemon/dataplane/src/session/liveness.rs": {
       "clippy::cast_possible_truncation": 6,
       "clippy::cast_sign_loss": 2,
-      "clippy::let_underscore_must_use": 2,
+      "clippy::let_underscore_must_use": 1,
       "clippy::too_many_lines": 2
     },
     "apps/daemon/dataplane/src/session/rebind_flow.rs": {
