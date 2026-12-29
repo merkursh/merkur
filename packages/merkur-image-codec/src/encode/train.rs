@@ -1,8 +1,11 @@
-//! Fitting the start table to a set of tiles.
+//! Fitting what every tile starts from to a set of tiles.
 
 use super::Encoder;
+use super::fit::Fit;
 use crate::entropy::{Counts, Model, SYMBOLS};
-use crate::syntax::contexts;
+use crate::plan::Start;
+use crate::state::State;
+use crate::walk::contexts;
 
 /// How often each symbol was coded in each context.
 pub struct Observations(Counts);
@@ -14,7 +17,7 @@ impl Default for Observations {
 }
 
 impl Observations {
-    /// Encodes a tile, starting from `table`, and adds what it says.
+    /// Encodes a tile, adds what it says and returns the object's length.
     pub fn observe(
         &mut self,
         encoder: &mut Encoder,
@@ -35,16 +38,29 @@ impl Observations {
         }
     }
 
-    /// The table a next round starts from, as `src/start.bin` holds it.
-    pub fn table(&self) -> Vec<u8> {
-        Model::trained(&self.0).store()
+    /// `start` with probabilities from these counts, as `src/start.bin` holds it.
+    pub fn improve(&self, start: &[u8]) -> Vec<u8> {
+        let mut start = Start::load(start);
+        start.model = Model::trained(&self.0);
+        start.store()
     }
 }
 
-/// An encoder that starts from `table` instead of the built-in one, or from nothing.
-pub fn start_table(table: Option<&[u8]>) -> Encoder {
-    Encoder::starting_from(table.map_or_else(
-        || Model::flat(contexts::ALL),
-        |table| Model::load(table, contexts::ALL),
-    ))
+/// Weights fitted to all the tiles, with no probabilities yet. The first round starts from
+/// this.
+pub fn first_start(tiles: &[((usize, usize), &[u8])]) -> Vec<u8> {
+    let mut fit = Fit::new();
+    let mut state = State::new();
+    for ((width, height), rgba) in tiles {
+        let alpha = state.take(*width, *height, rgba);
+        fit.gather(&state, 1, alpha);
+    }
+    let model = Model::flat(contexts::ALL);
+    let weights = fit.solve(None);
+    Start { model, weights }.store()
+}
+
+/// An encoder that starts from `start` instead of the built-in file.
+pub fn encoder_from(start: &[u8]) -> Encoder {
+    Encoder::starting_from(Start::load(start))
 }

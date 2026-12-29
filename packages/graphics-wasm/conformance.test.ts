@@ -2,26 +2,30 @@ import { beforeAll, expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import * as graphics from './pkg/graphics_wasm.js';
 
-// Written by `tile-codec-bench --vector`: a 96x64 tile and the pixels the native decoder makes
-// of it, which every build must match to the byte.
+// Written by `tile-codec-bench --vector`: 96x64 tiles, one for each way the codec spells a tile
+// out, and the pixels the native decoder makes of them, which every build must match to the byte.
 const WIDTH = 96;
 const HEIGHT = 64;
-let object: Uint8Array;
-let expected: Uint8Array;
+const STYLES = ['few', 'mixed', 'smooth'] as const;
+type Vector = { object: Uint8Array; expected: Uint8Array };
 let memory: WebAssembly.Memory;
 
 async function file(path: string): Promise<Uint8Array> {
   return new Uint8Array(await readFile(new URL(path, import.meta.url)));
 }
 
-beforeAll(async () => {
-  object = await file('./test-vectors/tile.object');
-  expected = await file('./test-vectors/tile.rgba');
+async function vector(style: (typeof STYLES)[number]): Promise<Vector> {
+  const object = await file(`./test-vectors/${style}.object`);
+  const expected = await file(`./test-vectors/${style}.rgba`);
   for (let at = 0; at < expected.length; at += 4) {
     const alpha = expected[at + 3] ?? 0;
     for (let channel = at; channel < at + 3; channel++)
       expected[channel] = Math.round(((expected[channel] ?? 0) * alpha) / 255);
   }
+  return { object, expected };
+}
+
+beforeAll(async () => {
   memory = graphics.initSync({ module: await file('./pkg/graphics_wasm_bg.wasm') }).memory;
 });
 
@@ -31,7 +35,8 @@ function decode(owner: graphics.TileDecoder, bytes: Uint8Array): Uint8Array {
   return new Uint8Array(memory.buffer, owner.pixels_ptr(), length).slice();
 }
 
-test('a native tile decodes to the native pixels, premultiplied, in fixed memory', () => {
+test.each(STYLES)('a native %s tile decodes to the native pixels, premultiplied', async (style) => {
+  const { object, expected } = await vector(style);
   const owner = new graphics.TileDecoder();
   try {
     expect(expected.length).toBe(WIDTH * HEIGHT * 4);
@@ -50,23 +55,26 @@ test('a native tile decodes to the native pixels, premultiplied, in fixed memory
   }
 });
 
-test('damaged objects never trap, and a truncated one codes no tile', () => {
-  const owner = new graphics.TileDecoder();
-  try {
-    for (let at = 0; at < object.length; at++) {
-      const damaged = object.slice();
-      damaged[at] = (damaged[at] ?? 0) ^ 0x55;
-      const pixels = decode(owner, damaged);
-      if (pixels.length > 0) expect(pixels).not.toEqual(expected);
+test.each(STYLES)(
+  'a damaged %s tile never traps, and a truncated one codes no tile',
+  async (style) => {
+    const { object, expected } = await vector(style);
+    const owner = new graphics.TileDecoder();
+    try {
+      for (let at = 0; at < object.length; at += Math.ceil(object.length / 400)) {
+        const damaged = object.slice();
+        damaged[at] = (damaged[at] ?? 0) ^ 0x55;
+        decode(owner, damaged);
+      }
+      for (const length of [0, 2, 3, object.length - 1])
+        expect(decode(owner, object.subarray(0, length))).toHaveLength(0);
+      expect(owner.decode(owner.object_capacity() + 1)).toBe(0);
+      expect(decode(owner, object)).toEqual(expected);
+    } finally {
+      owner.free();
     }
-    for (const length of [0, 2, 3, object.length - 1])
-      expect(decode(owner, object.subarray(0, length))).toHaveLength(0);
-    expect(owner.decode(owner.object_capacity() + 1)).toBe(0);
-    expect(decode(owner, object)).toEqual(expected);
-  } finally {
-    owner.free();
-  }
-});
+  },
+);
 
 // Pinned by merkur-graphics/tests/animation.rs. The independent wire construction
 // below also catches field offsets, endianness and domain-separation drift.

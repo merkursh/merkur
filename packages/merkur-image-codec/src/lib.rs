@@ -13,20 +13,17 @@
 //! ```
 #![forbid(unsafe_code)]
 
-mod colour;
 mod decode;
 mod encode;
 mod entropy;
-mod history;
+mod plan;
 mod predict;
 mod state;
-mod syntax;
-mod tables;
-mod transform;
+mod walk;
 
 pub use decode::Decoder;
 pub use encode::Encoder;
-pub use encode::train::{Observations, start_table};
+pub use encode::train::{Observations, encoder_from, first_start};
 
 /// The shortest and longest side a tile can have: one pixel with a gutter around it,
 /// and a full 256-pixel tile with one.
@@ -102,9 +99,5 @@ pub fn header(object: &[u8]) -> Option<Header> {
 
 const _: () = assert!(MAX_SIDE - MIN_SIDE == u8::MAX as usize);
 
-/// Probabilities every tile starts from. `examples/train.rs` makes them.
+/// What every tile starts from. `examples/train.rs` makes it.
 static START: &[u8] = include_bytes!("start.bin");
-
-fn start_model() -> entropy::Model {
-    entropy::Model::load(START, syntax::contexts::ALL)
-}

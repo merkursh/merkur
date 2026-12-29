@@ -68,7 +68,7 @@ impl Encoder {
     /// Encodes one tile of one pyramid level into output storage the caller supplies and
     /// charges, and returns its shape and length. Reduction and encoding share one
     /// admitted context: no mip allocation or blocking-task handoff occurs between levels.
-    /// `cancelled` is asked before every reduced row and every row of 32 tile pixels.
+    /// `cancelled` is asked before every reduced row and every 32 tile rows.
     pub fn encode_level(
         &mut self,
         source: &impl Raster,
@@ -257,9 +257,10 @@ mod tests {
                     assert!(verifier.finish());
                     let mut shown = vec![0; shape.bytes()];
                     assert!(decoder.decode(object, &mut shown));
-                    let pixels = expected(&source, x, y, shape);
-                    let close = pixels.iter().zip(&shown).all(|(a, b)| a.abs_diff(*b) <= 12);
-                    assert!(close, "{w}x{h}, tile {x},{y}");
+                    assert!(
+                        shown == expected(&source, x, y, shape),
+                        "{w}x{h}, tile {x},{y}"
+                    );
                 }
             }
         }

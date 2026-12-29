@@ -53,8 +53,12 @@ wasm_package_files(
 
 bun_test_files(
     files = {"conformance.test.ts": {"data": [
-        "test-vectors/tile.object",
-        "test-vectors/tile.rgba",
+        "test-vectors/few.object",
+        "test-vectors/few.rgba",
+        "test-vectors/mixed.object",
+        "test-vectors/mixed.rgba",
+        "test-vectors/smooth.object",
+        "test-vectors/smooth.rgba",
     ]}},
     tests = glob(
         ["**/*.test.ts"],

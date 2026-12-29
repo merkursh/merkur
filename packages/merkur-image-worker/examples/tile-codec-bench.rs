@@ -10,7 +10,7 @@
 //! ```
 //!
 //! With a directory it writes each tile and the pixels it decodes to, which
-//! `scripts/bench-graphics-codec-browser.ts` decodes in browsers. `--vector` writes the one tile
+//! `scripts/bench-graphics-codec-browser.ts` decodes in browsers. `--vector` writes the tiles
 //! that `packages/graphics-wasm/conformance.test.ts` holds the browser's decoder to.
 use merkur_graphics::budget::Budget;
 use merkur_graphics::processing::Pixels;
@@ -125,7 +125,7 @@ fn main() {
     let mut arguments = std::env::args().skip(1);
     match (arguments.next().as_deref(), arguments.next()) {
         (None, _) => measure(),
-        (Some("--vector"), Some(directory)) => write_vector(Path::new(&directory)),
+        (Some("--vector"), Some(directory)) => write_vectors(Path::new(&directory)),
         (Some(directory), _) => write_browser_fixtures(Path::new(directory)),
     }
 }
@@ -187,33 +187,49 @@ fn write_browser_fixtures(directory: &Path) {
     std::fs::write(directory.join("index.json"), index).unwrap();
 }
 
-/// A small tile that takes the codec through every kind of block: flat, few colours, soft
-/// colours, and alpha that is clear, solid, sharp and soft.
-fn write_vector(directory: &Path) {
+/// One small tile for each way the codec can spell a tile out. `mixed` also has alpha: clear,
+/// solid, sharp and soft.
+fn write_vectors(directory: &Path) {
     let (width, height) = (94, 62);
-    let mut rgba = Vec::with_capacity(width * height * 4);
-    for y in 0..height {
-        for x in 0..width {
-            let wave = wave(x as f64 * 0.21, y as f64 * 0.17, 90.0);
-            rgba.extend_from_slice(&match (x / 24, y / 32) {
-                (0, 0) => [36, 40, 52, 255],
-                (1, 0) if (x / 3 + y / 5) % 3 == 0 => [250, 120, 40, 255],
-                (1, 0) => [36, 40, 52, 255],
-                (2, 0) => [wave, 255 - wave, wave / 2 + 60, 255],
-                (0, 1) => [90, 200, 120, 0],
-                (1, 1) if (x + y) % 7 < 3 => [240, 240, 90, 255],
-                (1, 1) => [0; 4],
-                (2, 1) => [wave, 60, 180, (x * 10 % 256) as u8],
-                _ => [60, wave, wave, 255 - wave / 2],
-            });
-        }
-    }
-    let pixels = Pixels::new(width as u32, height as u32, rgba.into_boxed_slice()).unwrap();
+    let mut random = 0x1234_5678_9abc_def0u64;
     let mut bench = Bench::new();
-    let (shape, object, _) = bench.encode(&pixels, [0, 0]);
-    let object = object.to_vec();
-    bench.decode(shape, &object);
     std::fs::create_dir_all(directory).unwrap();
-    std::fs::write(directory.join("tile.object"), &object).unwrap();
-    std::fs::write(directory.join("tile.rgba"), &bench.shown).unwrap();
+    for style in ["few", "mixed", "smooth"] {
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                let wave = wave(x as f64 * 0.21, y as f64 * 0.17, 90.0);
+                rgba.extend_from_slice(&match (style, x / 24, y / 32) {
+                    ("few", ..) => match (x / 3 * (y / 5) + x / 7) % 9 {
+                        0..5 => [18, 18, 24, 255],
+                        5..7 => [240, 200, 60, 255],
+                        7 => [90, 140, 120, 255],
+                        _ => [90, 160, 120, 255],
+                    },
+                    ("smooth", ..) => {
+                        let noise = (random % 13) as u8;
+                        [wave + noise, 240 - wave, wave / 2 + 2 * noise, 255]
+                    }
+                    (_, 0, 0) => [36, 40, 52, 255],
+                    (_, 1, 0) if (x / 3 + y / 5) % 3 == 0 => [250, 120, 40, 255],
+                    (_, 1, 0) => [36, 40, 52, 255],
+                    (_, 2, 0) => [wave, 255 - wave, wave / 2 + 60, 255],
+                    (_, 0, 1) => [90, 200, 120, 0],
+                    (_, 1, 1) if (x + y) % 7 < 3 => [240, 240, 90, 255],
+                    (_, 1, 1) => [0; 4],
+                    (_, 2, 1) => [wave, 60, 180, (x * 10 % 256) as u8],
+                    _ => [60, wave, wave, 255 - wave / 2],
+                });
+            }
+        }
+        let pixels = Pixels::new(width as u32, height as u32, rgba.into_boxed_slice()).unwrap();
+        let (shape, object, _) = bench.encode(&pixels, [0, 0]);
+        let object = object.to_vec();
+        bench.decode(shape, &object);
+        std::fs::write(directory.join(format!("{style}.object")), &object).unwrap();
+        std::fs::write(directory.join(format!("{style}.rgba")), &bench.shown).unwrap();
+    }
 }

@@ -243,7 +243,7 @@ Bun and TypeScript handle the application and orchestration; Rust owns the termi
 | `packages/merkur-port-watch`        | The TCP listeners a box user opens and closes, read from the kernel.        |
 | `packages/merkur-tunnel`            | One tunnel flow between a local socket and its sealed, resumable segments.  |
 | `packages/merkur-graphics`          | Kitty graphics ingestion, placement, and resource ownership.                 |
-| `packages/merkur-image-codec`       | Lossy codec for terminal image tiles.                                        |
+| `packages/merkur-image-codec`       | Lossless codec for terminal image tiles.                                     |
 | `packages/merkur-image-worker`      | Isolated image decoding and tile encoding.                                   |
 | `packages/display-fixture`          | Native MZ fixtures for browser compression benchmarks and calibration.       |
 | `packages/alacritty-terminal-patch` | Patched authoritative terminal grid.                                         |

@@ -1,14 +1,15 @@
-//! Fits the table every tile starts from to a set of tiles and writes `src/start.bin`.
+//! Fits what every tile starts from to a set of tiles and writes `src/start.bin`.
 //!
 //! ```sh
 //! cargo run --release -p merkur-image-codec --example train -- out.bin tiles/*.rgba
 //! ```
 //!
-//! Each input is one full tile, 258x258 pixels of straight-alpha RGBA. Every round encodes
-//! all of them from the last round's table and counts what was coded. The result depends on
+//! Each input is one full tile, 258x258 pixels of straight-alpha RGBA. Weights are fitted
+//! once; then every round encodes all tiles from the last round's probabilities and counts
+//! what was coded. The result depends on
 //! the tiles and the encoder alone, so the same inputs give the same file.
 
-use merkur_image_codec::{MAX_SIDE, Observations, start_table};
+use merkur_image_codec::{MAX_SIDE, Observations, encoder_from, first_start};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The counts settle after the third round.
@@ -25,12 +26,16 @@ fn main() -> std::io::Result<()> {
         .map(std::fs::read)
         .collect::<Result<Vec<_>, _>>()?;
     let workers = std::thread::available_parallelism()?.get();
-    let mut table: Option<Vec<u8>> = None;
+    let shaped: Vec<_> = tiles
+        .iter()
+        .map(|tile| ((MAX_SIDE, MAX_SIDE), &tile[..]))
+        .collect();
+    let mut start = first_start(&shaped);
     for round in 0..ROUNDS {
         let next = AtomicUsize::new(0);
         let (counts, bytes) = std::thread::scope(|scope| {
             let work = || {
-                let mut encoder = start_table(table.as_deref());
+                let mut encoder = encoder_from(&start);
                 let mut counts = Observations::default();
                 let mut bytes = 0;
                 while let Some(tile) = tiles.get(next.fetch_add(1, Ordering::Relaxed)) {
@@ -48,7 +53,7 @@ fn main() -> std::io::Result<()> {
             sum
         });
         eprintln!("round {round}: {bytes} bytes from {} tiles", tiles.len());
-        table = Some(counts.table());
+        start = counts.improve(&start);
     }
-    std::fs::write(target, table.unwrap_or_default())
+    std::fs::write(target, start)
 }

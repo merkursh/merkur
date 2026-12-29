@@ -1,12 +1,14 @@
 //! Adaptive 16-symbol models over a 32-bit range coder (rANS): 15-bit probabilities,
-//! 16-bit renormalization. The decoder reads forwards, so the encoder records its choices
-//! and writes them last to first.
+//! 16-bit renormalization. The decoder reads forwards, so the encoder records its symbols
+//! and writes them last to first. Bits that no model could predict skip the coder.
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_possible_wrap,
     reason = "a probability is below 2^15, a symbol below 16, and the coder writes its low half on purpose"
 )]
+
+use std::hint::select_unpredictable;
 
 pub const SYMBOLS: usize = 16;
 const PROBABILITY_BITS: u32 = 15;
@@ -69,11 +71,6 @@ impl Cumulative {
 pub struct Model {
     tables: Box<[Cumulative]>,
     uses: Box<[u8]>,
-}
-
-pub struct Snapshot<const COUNT: usize> {
-    tables: [Cumulative; COUNT],
-    uses: [u8; COUNT],
 }
 
 /// Bytes one context takes in a stored start table.
@@ -142,181 +139,81 @@ impl Model {
         self.uses.copy_from_slice(&other.uses);
     }
 
-    pub fn copy_range(&mut self, other: &Self, range: std::ops::Range<usize>) {
-        self.tables[range.clone()].copy_from_slice(&other.tables[range.clone()]);
-        self.uses[range.clone()].copy_from_slice(&other.uses[range]);
-    }
-
-    /// `COUNT` contexts from `first` on, to go back to.
-    pub fn snapshot<const COUNT: usize>(&self, first: usize) -> Snapshot<COUNT> {
-        Snapshot {
-            tables: std::array::from_fn(|i| self.tables[first + i]),
-            uses: std::array::from_fn(|i| self.uses[first + i]),
-        }
-    }
-
-    pub fn restore<const COUNT: usize>(&mut self, first: usize, snapshot: &Snapshot<COUNT>) {
-        self.tables[first..first + COUNT].copy_from_slice(&snapshot.tables);
-        self.uses[first..first + COUNT].copy_from_slice(&snapshot.uses);
-    }
-
     #[inline(always)]
     pub fn adapt(&mut self, context: usize, symbol: usize) {
         let uses = &mut self.uses[context];
         let rate = match *uses {
             0..8 => 4,
             8..40 => 5,
-            _ => 6,
+            40..200 => 6,
+            _ => 7,
         };
         *uses += u8::from(*uses < 200);
         let targets = &TARGETS[symbol];
         let table = &mut self.tables[context].0;
+        // Into an array of its own: updated in place, this is not always vectorized.
+        let mut next = [0; SYMBOLS];
         for entry in 0..SYMBOLS {
             let value = table[entry] as i16;
-            table[entry] = value.wrapping_add(targets[entry].wrapping_sub(value) >> rate) as u16;
+            next[entry] = value.wrapping_add(targets[entry].wrapping_sub(value) >> rate) as u16;
         }
-        table[0] = 0;
-    }
-
-    /// The cost of a symbol in bits.
-    #[inline(always)]
-    pub fn bits(&self, context: usize, symbol: usize) -> f32 {
-        bits(self.tables[context].share(symbol))
-    }
-
-    pub fn all_bits(&self, context: usize) -> [f32; SYMBOLS] {
-        std::array::from_fn(|symbol| self.bits(context, symbol))
+        *table = next;
     }
 }
 
-/// `11 - log2(i)`, for shares in sixteenths.
-static LOG: [f32; 2049] = {
-    let mut out = [0.0; 2049];
-    out[0] = 12.0;
-    let mut i = 1;
-    while i < 2049 {
-        let mut x = i as f64;
-        let mut log = 0.0;
-        while x >= 2.0 {
-            x /= 2.0;
-            log += 1.0;
-        }
-        let (mut bit, mut turn) = (0.5, 0);
-        while turn < 16 {
-            x *= x;
-            if x >= 2.0 {
-                x /= 2.0;
-                log += bit;
-            }
-            bit /= 2.0;
-            turn += 1;
-        }
-        out[i] = (11.0 - log) as f32;
-        i += 1;
-    }
-    out
-};
-
-#[inline(always)]
-fn bits(share: u32) -> f32 {
-    let large = u32::from(share >= 512);
-    let at = (share >> (4 * large)) as usize;
-    LOG[at.min(2048)] + 4.0 * (1 - large) as f32
-}
-
-/// One walk over an object's syntax: writing it, reading it, pricing it, or only
-/// replaying its effect on the state. `symbol` and `raw` take the value to code and
-/// return the value coded, which is what a reader finds.
+/// One walk over a tile's pixels, writing them or reading them. Both take the value to code
+/// and return the value coded, which is what a reader finds.
 pub trait Coder {
     /// The values come from the object, not from the caller.
     const READS: bool;
-    /// The walk must rebuild samples; otherwise the planes already hold them.
-    const REBUILDS: bool = true;
 
     fn symbol(&mut self, context: usize, symbol: usize) -> usize;
-    /// `count` equally likely bits, at most 15.
+    /// `count` equally likely bits. One pixel may take [`Self::refill`]'s 56.
     fn raw(&mut self, value: u32, count: u32) -> u32;
-
-    /// An unbounded value in Elias-gamma form.
-    #[inline(never)]
-    fn unbounded(&mut self, value: u32) -> u32 {
-        let value = value.wrapping_add(1);
-        let mut length = 0;
-        if Self::READS {
-            while length < 20 && self.raw(0, 1) == 0 {
-                length += 1;
-            }
-        } else {
-            let zeros = 31 - value.leading_zeros();
-            while length < zeros {
-                self.raw(0, 1);
-                length += 1;
-            }
-            self.raw(1, 1);
-        }
-        let low = if length > 15 {
-            let high = self.raw(value >> 15 & ((1 << (length - 15)) - 1), length - 15);
-            high << 15 | self.raw(value & 0x7fff, 15)
-        } else {
-            self.raw(value & ((1 << length) - 1), length)
-        };
-        (1 << length | low) - 1
-    }
+    /// Called before each pixel that may have raw bits.
+    #[inline(always)]
+    fn refill(&mut self) {}
 }
 
 /// Symbol counts by context, for training a start table.
 pub type Counts = Vec<[u32; SYMBOLS]>;
 
-/// Recorded choices, each a start in the high half and a share in the low half. A full
-/// record drops the rest and says so: the object is then too long to be worth keeping.
-pub struct Record {
-    choices: Vec<u32>,
-    overflowed: bool,
-}
+/// Recorded symbols, each a start in the high half and a share in the low half.
+pub struct Record(Vec<u32>);
 
 impl Record {
     pub fn new(capacity: usize) -> Self {
-        Self {
-            choices: Vec::with_capacity(capacity),
-            overflowed: false,
-        }
+        Self(Vec::with_capacity(capacity))
     }
 
     pub fn clear(&mut self) {
-        self.choices.clear();
-        self.overflowed = false;
+        self.0.clear();
     }
 
-    /// Wipes every choice recorded since the last wipe; they describe the image.
+    /// Wipes every symbol recorded since the last wipe; they describe the image.
     pub fn wipe(&mut self) {
-        self.choices.fill(0);
-        self.clear();
+        self.0.fill(0);
+        self.0.clear();
     }
 
-    #[inline(always)]
-    fn push(&mut self, start: u32, share: u32) {
-        if self.choices.len() < self.choices.capacity() {
-            self.choices.push(start << 16 | share);
-        } else {
-            self.overflowed = true;
-        }
+    #[cfg(test)]
+    pub fn is_clear(&self) -> bool {
+        self.0.is_empty()
     }
 
-    /// Writes the coded choices at the front of `out`, clears what that took beyond them,
+    /// Writes the coded symbols at the front of `out`, clears what that took beyond them,
     /// and returns their length, or `None` when they do not fit.
     pub fn write(&self, out: &mut [u8]) -> Option<usize> {
-        if self.overflowed {
-            return None;
-        }
         let mut at = out.len();
         let mut state = REST;
-        for choice in self.choices.iter().rev() {
+        for choice in self.0.iter().rev() {
             let (start, share) = (choice >> 16, choice & 0xffff);
-            if state >> 17 >= share {
-                at = at.checked_sub(2)?;
-                out[at..at + 2].copy_from_slice(&(state as u16).to_be_bytes());
-                state >>= 16;
-            }
+            // Whether a word is due is close to random, so both outcomes are computed.
+            let due = state >> 17 >= share;
+            let to = at.checked_sub(2)?;
+            out[to..at].copy_from_slice(&(state as u16).to_be_bytes());
+            at = select_unpredictable(due, to, at);
+            state = select_unpredictable(due, state >> 16, state);
             state = ((state / share) << PROBABILITY_BITS) + state % share + start;
         }
         at = at.checked_sub(4)?;
@@ -328,21 +225,78 @@ impl Record {
     }
 }
 
+/// Raw bits, which an object holds behind its symbols, last byte first: the reader takes
+/// symbols from the front and these from the end.
+pub struct Bits {
+    bytes: Vec<u8>,
+    held: u64,
+    count: u32,
+}
+
+impl Bits {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(capacity),
+            held: 0,
+            count: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        (self.held, self.count) = (0, 0);
+    }
+
+    pub fn wipe(&mut self) {
+        self.bytes.fill(0);
+        self.clear();
+    }
+
+    #[cfg(test)]
+    pub fn is_clear(&self) -> bool {
+        self.bytes.is_empty() && self.held == 0
+    }
+
+    #[inline(always)]
+    fn push(&mut self, value: u32, count: u32) {
+        self.held |= u64::from(value) << self.count;
+        self.count += count;
+        if self.count >= 32 {
+            self.bytes
+                .extend_from_slice(&(self.held as u32).to_le_bytes());
+            self.held >>= 32;
+            self.count -= 32;
+        }
+    }
+
+    /// Writes the bits at the front of `out` and returns their length, or `None` when they
+    /// do not fit.
+    pub fn write(&self, out: &mut [u8]) -> Option<usize> {
+        let held = &self.held.to_le_bytes()[..self.count.div_ceil(8) as usize];
+        let length = self.bytes.len() + held.len();
+        let bytes = held.iter().rev().chain(self.bytes.iter().rev());
+        for (out, byte) in out.get_mut(..length)?.iter_mut().zip(bytes) {
+            *out = *byte;
+        }
+        Some(length)
+    }
+}
+
 pub struct Writer<'a> {
     pub model: &'a mut Model,
     pub record: &'a mut Record,
+    pub bits: &'a mut Bits,
     pub counts: Option<&'a mut Counts>,
 }
 
 impl Coder for Writer<'_> {
     const READS: bool = false;
-    const REBUILDS: bool = false;
 
     #[inline(always)]
     fn symbol(&mut self, context: usize, symbol: usize) -> usize {
         let table = &self.model.tables[context];
-        self.record
-            .push(u32::from(table.0[symbol]), table.share(symbol));
+        let start = u32::from(table.0[symbol]);
+        self.record.0.push(start << 16 | table.share(symbol));
         self.model.adapt(context, symbol);
         if let Some(counts) = &mut self.counts {
             counts[context][symbol] += 1;
@@ -352,113 +306,42 @@ impl Coder for Writer<'_> {
 
     #[inline(always)]
     fn raw(&mut self, value: u32, count: u32) -> u32 {
-        if count > 0 {
-            let share = 1 << (PROBABILITY_BITS - count);
-            self.record.push(value * share, share);
-        }
-        value
-    }
-}
-
-/// Replays a block's effect on the coding state, with its samples already in place.
-pub struct Replay;
-
-impl Coder for Replay {
-    const READS: bool = false;
-    const REBUILDS: bool = false;
-    #[inline(always)]
-    fn symbol(&mut self, _: usize, symbol: usize) -> usize {
-        symbol
-    }
-    #[inline(always)]
-    fn raw(&mut self, value: u32, _: u32) -> u32 {
-        value
-    }
-}
-
-/// Replays a block and rebuilds its samples.
-pub struct Rebuild;
-
-impl Coder for Rebuild {
-    const READS: bool = false;
-    #[inline(always)]
-    fn symbol(&mut self, _: usize, symbol: usize) -> usize {
-        symbol
-    }
-    #[inline(always)]
-    fn raw(&mut self, value: u32, _: u32) -> u32 {
-        value
-    }
-}
-
-/// Adds up what a walk would cost under a model that adapts as it goes.
-pub struct Price<'a> {
-    pub model: &'a mut Model,
-    pub bits: f32,
-}
-
-impl Coder for Price<'_> {
-    const READS: bool = false;
-    #[inline(always)]
-    fn symbol(&mut self, context: usize, symbol: usize) -> usize {
-        self.bits += self.model.bits(context, symbol);
-        self.model.adapt(context, symbol);
-        symbol
-    }
-    #[inline(always)]
-    fn raw(&mut self, value: u32, count: u32) -> u32 {
-        self.bits += count as f32;
+        self.bits.push(value, count);
         value
     }
 }
 
 pub struct Reader<'a> {
     model: &'a mut Model,
-    state: u32,
     bytes: &'a [u8],
-    /// The object ended before its last symbol.
-    short: bool,
+    state: u32,
+    /// Where the next word of symbols starts.
+    front: usize,
+    /// Where the raw bits taken so far start. Below zero in a damaged object, whose missing
+    /// bytes read as zeros.
+    back: isize,
+    held: u64,
+    count: u32,
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(model: &'a mut Model, bytes: &'a [u8]) -> Self {
-        let mut reader = Self {
+    pub fn new(model: &'a mut Model, bytes: &'a [u8]) -> Option<Self> {
+        Some(Self {
             model,
-            state: 0,
             bytes,
-            short: false,
-        };
-        reader.state = reader.word() << 16;
-        reader.state |= reader.word();
-        reader
+            state: u32::from_be_bytes(*bytes.first_chunk()?),
+            front: 4,
+            back: bytes.len() as isize,
+            held: 0,
+            count: 0,
+        })
     }
 
-    /// Whether the object held exactly the symbols that were read.
+    /// Whether the object held exactly what was read.
     pub fn finished(&self) -> bool {
-        !self.short && self.bytes.is_empty() && self.state == REST
-    }
-
-    #[inline(always)]
-    fn word(&mut self) -> u32 {
-        if let Some((word, rest)) = self.bytes.split_first_chunk::<2>() {
-            self.bytes = rest;
-            u32::from(u16::from_be_bytes(*word))
-        } else {
-            self.short = true;
-            0
-        }
-    }
-
-    #[inline(always)]
-    fn advance(&mut self, start: u32, share: u32) {
-        // A damaged object can leave the state anywhere; it may not overflow.
-        self.state = share
-            .wrapping_mul(self.state >> PROBABILITY_BITS)
-            .wrapping_add(self.state & MASK)
-            .wrapping_sub(start);
-        if self.state < REST {
-            self.state = self.state << 16 | self.word();
-        }
+        let unread = (self.count / 8) as isize;
+        let padding = self.held & ((1 << (self.count % 8)) - 1);
+        self.state == REST && self.front as isize == self.back + unread && padding == 0
     }
 }
 
@@ -475,78 +358,46 @@ impl Coder for Reader<'_> {
         }
         let symbol = (starts - 1) as usize % SYMBOLS;
         let (start, share) = (u32::from(table.0[symbol]), table.share(symbol));
-        self.advance(start, share);
+        // A damaged object can leave the state anywhere; it may not overflow.
+        let state = share
+            .wrapping_mul(self.state >> PROBABILITY_BITS)
+            .wrapping_add(self.state & MASK)
+            .wrapping_sub(start);
+        let word = self.bytes.get(self.front..self.front + 2);
+        let word = word.map_or(0, |word| u32::from(word[0]) << 8 | u32::from(word[1]));
+        // Whether a word is due is close to random, so both outcomes are computed.
+        let due = state < REST;
+        self.state = select_unpredictable(due, state << 16 | word, state);
+        self.front += 2 * usize::from(due);
         self.model.adapt(context, symbol);
         symbol
     }
 
     #[inline(always)]
     fn raw(&mut self, _: u32, count: u32) -> u32 {
-        if count == 0 {
-            return 0;
-        }
-        let value = (self.state & MASK) >> (PROBABILITY_BITS - count);
-        let share = 1 << (PROBABILITY_BITS - count);
-        self.advance(value * share, share);
+        let value = self.held as u32 & ((1 << count) - 1);
+        self.held >>= count;
+        self.count -= count;
         value
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_mixed_walk_reads_back_and_ends_at_rest() {
-        let mut model = Model::flat(3);
-        let mut record = Record::new(1 << 18);
-        let mut writer = Writer {
-            model: &mut model,
-            record: &mut record,
-            counts: None,
-        };
-        let values: Vec<u32> = (0..4000u32)
-            .map(|i| i.wrapping_mul(0x9E37_79B1) >> 7)
-            .collect();
-        for value in &values {
-            writer.symbol(*value as usize % 3, *value as usize % 5);
-            writer.raw(value & 0x7ff, 11);
-            writer.unbounded(value >> 9 & 0xf_ffff);
-        }
-        let mut out = vec![0; 1 << 16];
-        let length = record.write(&mut out).unwrap();
-        for (bytes, whole) in [
-            (&out[..length], true),
-            (&out[..length - 2], false),
-            (&out[..length + 1], false),
-        ] {
-            let mut model = Model::flat(3);
-            let mut reader = Reader::new(&mut model, bytes);
-            let mut same = true;
-            for value in &values {
-                same &= reader.symbol(*value as usize % 3, 0) == *value as usize % 5;
-                same &= reader.raw(0, 11) == value & 0x7ff;
-                same &= reader.unbounded(0) == value >> 9 & 0xf_ffff;
+    #[inline(always)]
+    fn refill(&mut self) {
+        let from = self.back - 8;
+        let whole = usize::try_from(from).ok();
+        if let Some(bytes) = whole.and_then(|from| self.bytes[from..].first_chunk::<8>()) {
+            let taken = (63 - self.count) / 8;
+            // Bits past the ones counted are there again, unchanged, for the next refill.
+            self.held |= u64::from_be_bytes(*bytes) << self.count;
+            self.count += taken * 8;
+            self.back -= taken as isize;
+        } else {
+            while self.count < 56 {
+                self.back -= 1;
+                let byte = usize::try_from(self.back).map_or(0, |at| self.bytes[at]);
+                self.held |= u64::from(byte) << self.count;
+                self.count += 8;
             }
-            assert_eq!(same && reader.finished(), whole);
         }
-        // Neither a full record nor a short output yields a truncated object.
-        assert!(record.write(&mut out[..length - 1]).is_none());
-        let mut small = Record::new(1);
-        small.push(0, 1);
-        small.push(0, 1);
-        assert!(small.write(&mut out).is_none());
-    }
-
-    #[test]
-    fn start_tables_store_exactly() {
-        let mut counts = vec![[0; SYMBOLS]; 2];
-        counts[1][3] = 900;
-        counts[1][15] = 100;
-        let model = Model::trained(&counts);
-        let stored = model.store();
-        assert_eq!(Model::load(&stored, 2).store(), stored);
-        assert!(model.bits(1, 3) < 0.2 && model.bits(1, 15) < 3.6);
-        assert!((0..SYMBOLS).all(|symbol| (model.bits(0, symbol) - 4.0).abs() < 0.1));
     }
 }

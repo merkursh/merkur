@@ -1117,9 +1117,10 @@ of the tile into its own buffer and codes them with
 [`merkur-image-codec`](../packages/merkur-image-codec/README.md) into its reusable output
 span; one copy moves the encoded length into the transfer's own allocation, and a wipe clears
 the span and the encoder's scratch before the context returns to the pool. The pool owns one
-context for every two CPUs, up to eight, and allocates each, about 5 MiB, once; coding a tile
-allocates nothing. Coding takes several milliseconds of one core, so the pool works on as many
-of a picture's tiles at once as it has contexts, and never on the terminal owner. A job
+context for every two CPUs, up to eight, and allocates each, about 4 MiB, once; coding a tile
+allocates nothing. Coding a tile takes up to several milliseconds of one core, so the pool
+works on as many of a picture's tiles at once as it has contexts, and never on the terminal
+owner. A job
 acquires an actual context before entering the blocking pool, a returned context wakes exactly
 one waiting request, and cancellation retains its context, source and transfer credit until
 execution retires. The native fetch owner initializes the pool outside the terminal

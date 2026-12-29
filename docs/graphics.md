@@ -63,12 +63,12 @@ and never grants access outside the requesting terminal's live authority.
 | --- | --- |
 | Tile interior | 256 pixels |
 | Tile gutter | 1 pixel, clipped from the source neighbour |
-| Object | [`merkur-image-codec`](../packages/merkur-image-codec/README.md): lossy, with alpha |
+| Object | [`merkur-image-codec`](../packages/merkur-image-codec/README.md): lossless, with alpha |
 | Decoded pixels | Held on the GPU by the browser, in memory by the terminal client |
 
-The codec shows images, it does not archive them: a tile looks like its source at the
-size it is shown, and is not equal to it pixel by pixel. Text, line art and flat colour come
-back exact or close to it.
+Every tile comes back exactly as it was encoded, whatever the image holds. Only the colour of
+a fully transparent pixel, which nothing shows, is not kept. An image shown smaller than its
+source is reduced first, in linear light, and the reduced tile is the exact one.
 
 A bounded processing pool encodes only the requested footprint with reusable scratch.
 Derived tiles are finite transfer objects, not a daemon cache and not a charge against

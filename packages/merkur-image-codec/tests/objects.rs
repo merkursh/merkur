@@ -95,26 +95,19 @@ fn decode(decoder: &mut Decoder, object: &[u8]) -> Option<Vec<u8>> {
     decoder.decode(object, &mut rgba).then_some(rgba)
 }
 
-/// Mean absolute difference of the colours as they show over black, and the largest
-/// difference in alpha.
-fn difference(left: &[u8], right: &[u8]) -> (f32, u8) {
-    let (mut colour, mut alpha) = (0.0, 0);
-    let pixels = left.as_chunks::<4>().0.iter().zip(right.as_chunks::<4>().0);
-    for ([r, g, b, a], [r2, g2, b2, a2]) in pixels {
-        for (one, two) in [(r, r2), (g, g2), (b, b2)] {
-            let shown = |value: &u8, alpha: &u8| f32::from(*value) * f32::from(*alpha) / 255.0;
-            colour += (shown(one, a) - shown(two, a2)).abs();
-        }
-        alpha = alpha.max(a.abs_diff(*a2));
-    }
-    (colour / (left.len() / 4 * 3) as f32, alpha)
+/// What a tile comes back as: itself, but for the colours of clear pixels.
+fn kept(rgba: &[u8]) -> Vec<u8> {
+    let pixels = rgba.as_chunks::<4>().0.iter();
+    pixels
+        .flat_map(|pixel| if pixel[3] == 0 { [0; 4] } else { *pixel })
+        .collect()
 }
 
-/// Sides around every block boundary the codec has, and both limits.
-const SIDES: [usize; 15] = [3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 130, 255, 257, 258];
+/// Both limits, and sides around the ones where the encoder looks at more rows.
+const SIDES: [usize; 15] = [3, 4, 5, 8, 9, 10, 11, 17, 31, 32, 33, 130, 255, 257, 258];
 
 #[test]
-fn every_shape_and_scene_comes_back_close() {
+fn every_shape_and_scene_comes_back_exact() {
     let mut encoder = Encoder::new();
     let mut decoder = Decoder::new();
     for (i, width) in SIDES.into_iter().enumerate() {
@@ -130,41 +123,40 @@ fn every_shape_and_scene_comes_back_close() {
                 let header = header(&object).unwrap();
                 assert_eq!((header.width(), header.height()), (width, height));
                 let shown = decode(&mut decoder, &object).expect("a sound object");
-                let (colour, alpha) = difference(&rgba, &shown);
-                let most = match scene {
-                    Scene::Flat => 0.0,
-                    Scene::Shade | Scene::Glow => 2.0,
-                    Scene::Marks | Scene::Holes => 4.0,
-                    Scene::Noise | Scene::Grain => 40.0,
-                };
-                assert!(
-                    colour <= most && (alpha <= 8 || matches!(scene, Scene::Noise)),
-                    "{scene:?} {width}x{height}: colour {colour}, alpha {alpha}"
-                );
+                assert!(shown == kept(&rgba), "{scene:?} {width}x{height}");
             }
         }
     }
 }
 
+/// The steepest edges there are, which give the largest errors a prediction can make.
 #[test]
-fn clear_and_solid_pixels_stay_so() {
+fn extremes_come_back_exact() {
+    let mut dice = Dice(99);
     let mut encoder = Encoder::new();
     let mut decoder = Decoder::new();
-    for scene in [Scene::Glow, Scene::Holes, Scene::Noise] {
-        let rgba = paint(scene, 130, 97);
-        let object = encode(&mut encoder, 130, 97, &rgba);
-        let shown = decode(&mut decoder, &object).unwrap();
-        for (from, to) in rgba.chunks(4).zip(shown.chunks(4)) {
-            if from[3] == 0 || from[3] == 255 {
-                assert!(from[3].abs_diff(to[3]) <= 1, "{scene:?}");
-            }
+    for opaque in [true, false] {
+        for _ in 0..8 {
+            let rgba: Vec<u8> = (0..90 * 70)
+                .flat_map(|_| {
+                    let bits = dice.roll();
+                    let mut pixel = [0, 1, 2, 3].map(|i| if bits >> i & 1 == 1 { 255 } else { 0 });
+                    // Enough other colours that the tile does not count as having few.
+                    pixel[bits as usize >> 8 & 1] ^= (bits >> 16) as u8 & 7;
+                    if opaque {
+                        pixel[3] = 255;
+                    }
+                    pixel
+                })
+                .collect();
+            let object = encode(&mut encoder, 90, 70, &rgba);
+            assert!(decode(&mut decoder, &object).unwrap() == kept(&rgba));
         }
     }
 }
 
-/// A resumed transfer encodes the tile again and must get the same bytes.
 #[test]
-fn a_tile_of_one_colour_is_exact() {
+fn a_tile_of_one_colour_is_tiny() {
     let mut encoder = Encoder::new();
     let mut decoder = Decoder::new();
     let levels = [0, 1, 85, 127, 128, 254, 255];
@@ -186,6 +178,7 @@ fn a_tile_of_one_colour_is_exact() {
     }
 }
 
+/// A resumed transfer encodes the tile again and must get the same bytes.
 #[test]
 fn a_tile_encodes_the_same_whatever_came_before() {
     let mut used = Encoder::new();
@@ -234,7 +227,7 @@ fn a_plain_object_is_exact() {
 
 #[test]
 fn a_tile_that_does_not_pay_is_stored_plain() {
-    // Alpha is close to exact, so nine random pixels cost more coded than as they are.
+    // Nine random pixels cost more coded than as they are.
     let mut dice = Dice(7);
     let mut encoder = Encoder::new();
     let mut plain = 0;
@@ -244,7 +237,7 @@ fn a_tile_that_does_not_pay_is_stored_plain() {
         assert!(object.len() <= HEADER_BYTES + rgba.len());
         if object[2] == Form::Plain as u8 {
             plain += 1;
-            assert_eq!(decode(&mut Decoder::new(), &object).unwrap(), rgba);
+            assert_eq!(decode(&mut Decoder::new(), &object).unwrap(), kept(&rgba));
         }
     }
     assert!(plain > 0);
