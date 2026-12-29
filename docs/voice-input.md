@@ -301,10 +301,18 @@ sizes and the installed set stays until another is verified.
 Bazel compiles whisper.cpp, an `http_archive` of the pinned commit, with the Bazel Central
 Registry's Emscripten (`emsdk`) and the flags and sources of whisper.cpp's own CMake build for
 ggml's CPU backend: SIMD, pthreads with a pre-spawned pool, LTO, ES module output, linked with
-`packages/whisper-wasm/src/shim.c` (`//tools/bazel/wasm/whisper-wasm:pkg`). One patch
-(`whisper-logits.patch`) has the decoder project onto the vocabulary only the batch rows whose
+`packages/whisper-wasm/src/shim.c` (`//tools/bazel/wasm/whisper-wasm:pkg`). Two patches change
+it. `whisper-logits.patch` has the decoder project onto the vocabulary only the batch rows whose
 logits are read: upstream projects every token of a prompt, the decoder's largest matrix once
 per prompt token, though a decode reads only the last.
+
+`whisper-simd128.patch` changes three of ggml's WebAssembly kernels. The `q8_0` dot product,
+where Small and Medium spend most of a decode, multiplies 8-bit lanes and adds two products in
+16 bits, which `q8_0`'s range of -127 to 127 always fits. Upstream widens to 16 bits first and
+uses `i32x4.dot_i16x8_s`, which x86 has as one instruction and ARM as three. The quantiser
+rounds, as ggml's reference does; upstream's WebAssembly one truncates, which moves half of all
+activations by a step and doubles the quantisation error. An F16 load converts four lanes at
+once instead of one at a time through a table.
 
 Each module declares the memory its largest model needs as its maximum: 1 GB for the CPU module,
 where Medium peaks at 915 MB over 60 s of speech, and 1.5 GB for the GPU module, where Large was

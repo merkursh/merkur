@@ -1,0 +1,79 @@
+ggml's WebAssembly kernels, for the ARM cores that run voice input.
+
+- The Q8_0 dot product, most of a decode, widened both operands to 16 bits and used
+  `i32x4.dot_i16x8_s`, which an ARM engine compiles to three instructions. It multiplies
+  8-bit lanes instead (`smull`, `smlal2`, `saddlp`), summing two products in 16 bits:
+  Q8_0 values lie in [-127, 127], so they always fit.
+- `quantize_row_q8_0` truncated towards zero where ggml's reference rounds, which put half
+  of all activations one step out and doubled the quantisation error.
+- F16 loads, which flash attention makes for every key and value, converted one lane at a
+  time through a lookup table.
+
+diff --git a/ggml/src/ggml-cpu/arch/wasm/quants.c b/ggml/src/ggml-cpu/arch/wasm/quants.c
+--- a/ggml/src/ggml-cpu/arch/wasm/quants.c
++++ b/ggml/src/ggml-cpu/arch/wasm/quants.c
+@@ -69,7 +69,7 @@
+         y[i].d = GGML_CPU_FP32_TO_FP16(d);
+ 
+         for (int j = 0; j < 8; j++) {
+-            const v128_t v  = wasm_f32x4_mul(srcv[j], wasm_f32x4_splat(id));
++            const v128_t v  = wasm_f32x4_nearest(wasm_f32x4_mul(srcv[j], wasm_f32x4_splat(id)));
+             const v128_t vi = wasm_i32x4_trunc_sat_f32x4(v);
+ 
+             y[i].qs[4*j + 0] = wasm_i32x4_extract_lane(vi, 0);
+@@ -642,25 +642,10 @@
+         const v128_t y0_0 = wasm_v128_load(y0->qs);
+         const v128_t y0_1 = wasm_v128_load(y0->qs + 16);
+ 
+-        // Extend 8-bit to 16-bit
+-        const v128_t x0_0l = wasm_i16x8_extend_low_i8x16(x0_0);
+-        const v128_t x0_0h = wasm_i16x8_extend_high_i8x16(x0_0);
+-        const v128_t x0_1l = wasm_i16x8_extend_low_i8x16(x0_1);
+-        const v128_t x0_1h = wasm_i16x8_extend_high_i8x16(x0_1);
+-
+-        const v128_t y0_0l = wasm_i16x8_extend_low_i8x16(y0_0);
+-        const v128_t y0_0h = wasm_i16x8_extend_high_i8x16(y0_0);
+-        const v128_t y0_1l = wasm_i16x8_extend_low_i8x16(y0_1);
+-        const v128_t y0_1h = wasm_i16x8_extend_high_i8x16(y0_1);
+-
+-        // Compute dot products
+-        const v128_t dx0_0 = wasm_i32x4_dot_i16x8(x0_0l, y0_0l);
+-        const v128_t dx0_1 = wasm_i32x4_dot_i16x8(x0_0h, y0_0h);
+-        const v128_t dx1_0 = wasm_i32x4_dot_i16x8(x0_1l, y0_1l);
+-        const v128_t dx1_1 = wasm_i32x4_dot_i16x8(x0_1h, y0_1h);
+-
+-        // Sum all dot products
+-        const v128_t sum_dots = wasm_i32x4_add(wasm_i32x4_add(dx0_0, dx0_1), wasm_i32x4_add(dx1_0, dx1_1));
++        // Values lie in [-127, 127], so two products always fit an i16 lane
++        const v128_t p0 = wasm_i16x8_add(wasm_i16x8_extmul_low_i8x16(x0_0, y0_0), wasm_i16x8_extmul_high_i8x16(x0_0, y0_0));
++        const v128_t p1 = wasm_i16x8_add(wasm_i16x8_extmul_low_i8x16(x0_1, y0_1), wasm_i16x8_extmul_high_i8x16(x0_1, y0_1));
++        const v128_t sum_dots = wasm_i32x4_add(wasm_i32x4_extadd_pairwise_i16x8(p0), wasm_i32x4_extadd_pairwise_i16x8(p1));
+ 
+         // Convert to float and accumulate
+         const float scale = GGML_CPU_FP16_TO_FP32(x0->d) * GGML_CPU_FP16_TO_FP32(y0->d);
+diff --git a/ggml/src/ggml-cpu/simd-mappings.h b/ggml/src/ggml-cpu/simd-mappings.h
+--- a/ggml/src/ggml-cpu/simd-mappings.h
++++ b/ggml/src/ggml-cpu/simd-mappings.h
+@@ -859,14 +859,14 @@
+ #define GGML_F16_EPR  4
+ 
+ inline static v128_t __wasm_f16x4_load(const ggml_fp16_t * p) {
+-    float tmp[4];
+-
+-    tmp[0] = GGML_CPU_FP16_TO_FP32(p[0]);
+-    tmp[1] = GGML_CPU_FP16_TO_FP32(p[1]);
+-    tmp[2] = GGML_CPU_FP16_TO_FP32(p[2]);
+-    tmp[3] = GGML_CPU_FP16_TO_FP32(p[3]);
+-
+-    return wasm_v128_load(tmp);
++    // Exponent and mantissa moved into place, then rebased by a multiplication, which
++    // also normalises subnormals; infinities and NaNs get the full exponent back.
++    const v128_t h    = wasm_u32x4_load16x4(p);
++    const v128_t mag  = wasm_v128_and(h, wasm_i32x4_const_splat(0x7fff));
++    const v128_t sign = wasm_i32x4_shl(wasm_v128_xor(h, mag), 16);
++    const v128_t wide = wasm_f32x4_mul(wasm_i32x4_shl(mag, 13), wasm_f32x4_const_splat(0x1p112f));
++    const v128_t inf  = wasm_v128_and(wasm_i32x4_gt(mag, wasm_i32x4_const_splat(0x7bff)), wasm_i32x4_const_splat(0x7f800000));
++    return wasm_v128_or(wasm_v128_or(wide, inf), sign);
+ }
+ 
+ inline static void __wasm_f16x4_store(ggml_fp16_t * p, v128_t x) {

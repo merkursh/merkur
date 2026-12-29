@@ -35,6 +35,8 @@ the device, and that is enforced, not intended.
   prose's is a bare list (a punctuated one strips Whisper's punctuation). Keep
   `whisper-logits.patch` across a whisper.cpp bump, or measure its replacement with
   `scripts/run-voice-replay.ts --mode command`.
+- `whisper-simd128.patch` is written for ARM: on x86 its dot product is no faster than
+  upstream's, so judge a change to it, or dropping it at a whisper.cpp bump, on a phone.
 - The live transcript is drawn on an OffscreenCanvas in the dictation's own panel or strip,
   never as terminal preedit and never as DOM text over the terminal.
 - No timers in capture or decoding: utterance end is the committed sample index, partial
