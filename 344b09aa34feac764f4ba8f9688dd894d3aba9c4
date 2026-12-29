@@ -1,0 +1,28 @@
+Security-Review-Diff: sha256:b3a7da53abc755e991c673e25c6e6e49b2a31ff694578b6214dd456b36431dfb
+
+# Security review: redial a failed relay lane, repeat a HELLO to a new daemon attachment
+
+Reviewer: the authoring Claude Code session, by reading the staged diff and the code it reaches.
+Not an independent review.
+
+Scope: `apps/daemon/dataplane/src/lib.rs` (`browser_waits_on_failed_lane`,
+`schedule_background_edge_redial`, `take_due_edge_redials`), `packages/merkur-client/src/session.rs`
+(`on_splice`, `greet_new_counterpart`), `tools/tamarin/proofs.json`.
+
+- Authentication: no change. The daemon redials only for a peer already `authenticated`, under the
+  same session id, with the same attach ticket admission. A new attachment is linked only by
+  `link_data_tunnel`, whose checks (authenticated, E2E ready, no handshake or rebind in flight,
+  matching nonce) are untouched.
+- The repeated HELLO: the same frame and nonce the lane already sent, which the relay already saw.
+  The nonce is no secret and grants nothing without the claim sealed on signaling. The ACK check
+  (`nonce == lane.nonce`, live signaling) is unchanged.
+- A hostile relay can now cause up to three more HELLOs and sealed claims per
+  `counterpart_attached` it invents, only while the lane is unacknowledged. The claims are few and
+  use their lane's own counter; the 35 s attachment deadline is not extended. A relay can already
+  drop or delay everything, so it gains nothing.
+- Resource use: the new daemon redials follow the existing backoff, one dial per failed lane, and
+  end when the peer is parked or removed. A paused relay leaves lanes `Paused`, not `Failed`.
+- Tamarin: no message, derivation, MAC or receiver check changes. Repeating a public frame is
+  within what the network adversary can already do.
+
+Findings: none.
