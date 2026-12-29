@@ -6,7 +6,6 @@ import {
   Errored,
   For,
   type Element as JsxElement,
-  Loading,
   Match,
   onSettled,
   Show,
@@ -24,6 +23,7 @@ import {
   PROVIDER_NAME,
   trustedProviderUrl,
 } from '../app/connections';
+import { SkeletonLoading } from '../components/Arrival';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
@@ -322,7 +322,9 @@ const ConnectionsSettings: Component<Props> = (props) => {
           <p class="text-[12.5px] leading-[1.55] text-meta">Subscriptions are unavailable.</p>
         }
       >
-        <Loading
+        <SkeletonLoading
+          // The providers' names stand in the skeleton already.
+          bones=".pref-row > :not(:has(.pref-name))"
           fallback={
             <SkeletonSection label="Loading connections">
               <MessageSlot error="" reserve={ERRORS} class="text-[12.5px] leading-[1.55] text-meta">
@@ -371,7 +373,7 @@ const ConnectionsSettings: Component<Props> = (props) => {
               </section>
             </Match>
           </Switch>
-        </Loading>
+        </SkeletonLoading>
       </Errored>
     </>
   );

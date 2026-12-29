@@ -6,7 +6,6 @@ import {
   Errored,
   For,
   flush,
-  Loading,
   type Setter,
   Show,
 } from 'solid-js';
@@ -20,6 +19,7 @@ import {
   type SecretProfiles,
   type SecretWriteOutcome,
 } from '../app/secret-profiles';
+import { SkeletonLoading } from '../components/Arrival';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
@@ -92,7 +92,7 @@ const SecretSettings: Component<Props> = (props) => (
   <Errored
     fallback={<p class="text-[12.5px] leading-[1.55] text-meta">Secrets are unavailable.</p>}
   >
-    <Loading
+    <SkeletonLoading
       fallback={
         <SkeletonSection label="Loading secret profiles">
           <div class="flex items-center justify-between gap-3">
@@ -117,7 +117,7 @@ const SecretSettings: Component<Props> = (props) => (
         </Show>
         <ProfileList secrets={props.secrets} />
       </Show>
-    </Loading>
+    </SkeletonLoading>
   </Errored>
 );
 

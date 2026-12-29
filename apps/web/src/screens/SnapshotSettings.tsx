@@ -1,8 +1,9 @@
 import type { BoxSize, BoxSnapshot } from '@merkur/shared/api-schema';
-import { type Component, createSignal, Errored, For, flush, Loading, Show } from 'solid-js';
+import { type Component, createSignal, Errored, For, flush, Show } from 'solid-js';
 
 import type { BoxSnapshots } from '../app/box-snapshots';
 import type { SnapshotStart } from '../app/navigation';
+import { SkeletonLoading } from '../components/Arrival';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
 import RowChevron from '../components/RowChevron';
@@ -111,7 +112,7 @@ const SnapshotSettings: Component<Props> = (props) => {
     <Errored
       fallback={<p class="text-[12.5px] leading-[1.55] text-meta">Snapshots are unavailable.</p>}
     >
-      <Loading
+      <SkeletonLoading
         fallback={
           <SkeletonSection label="Loading snapshots">
             <div class="flex items-baseline justify-between gap-3">
@@ -145,7 +146,7 @@ const SnapshotSettings: Component<Props> = (props) => {
             >
               {props.snapshots.list().snapshots.length > 0 ? DESCRIPTION : NONE_YET}
             </MessageSlot>
-            <span class="shrink-0 font-mono text-[11.5px] tabular-nums text-meta">
+            <span class="shrink-0 font-mono text-[11.5px] tabular-nums text-meta" data-arrives>
               {allowanceText(props.snapshots.list().allowance)}
             </span>
           </div>
@@ -174,7 +175,7 @@ const SnapshotSettings: Component<Props> = (props) => {
             </div>
           </Show>
         </section>
-      </Loading>
+      </SkeletonLoading>
     </Errored>
   );
 };

@@ -7,7 +7,7 @@ import {
   type WaitedQuarters,
 } from '@merkur/shared/api-schema';
 import { Effect } from 'effect';
-import { type Accessor, createSignal, onCleanup, refresh } from 'solid-js';
+import { type Accessor, createSignal, onCleanup, refresh, untrack } from 'solid-js';
 
 import {
   type BillingOutcome,
@@ -26,9 +26,11 @@ import {
 } from '../api';
 import type { ActiveBrowserAccount } from '../auth/account-workflow';
 import { runForComputation } from '../lib/effect-solid';
-import { heldForSkeleton, screenLifetime } from '../lib/skeleton-hold';
+import { heldForSkeleton, rememberAnswer, screenLifetime } from '../lib/skeleton-hold';
 
 const logger = createLogger('billing');
+
+const lastPlan = rememberAnswer<BillingResponse>();
 
 /**
  * Quarter pools a box of `size` needs beyond the room the account's pools have
@@ -220,6 +222,11 @@ export interface Billing {
    * read in both.
    */
   readonly view: Accessor<BillingResponse | null>;
+  /**
+   * The plan another screen read before this one opened, for drawing what
+   * `view` will most likely say while it is null. Nothing is bought from it.
+   */
+  readonly lastKnown: BillingResponse | null;
   /** Ask again, keeping what is on screen until the answer lands. */
   refresh(): void;
   /**
@@ -250,12 +257,22 @@ export interface Billing {
  * A checkout or the portal opens in its own tab. What is paid or changed there
  * shows here once Paddle has told the server: the server announces it on the
  * account's event stream (`billing-changed`), and the plan is read again.
+ *
+ * `lastKnown` starts from the plan another screen read last, for a screen that
+ * only shows it. One that buys goes without: a purchase names absolute counts,
+ * and counted from an old plan it would buy the wrong ones.
  */
-export function createBilling(source: () => BillingSource): Billing {
+export function createBilling(
+  source: () => BillingSource,
+  options: { readonly lastKnown?: boolean } = {},
+): Billing {
+  const lastKnown = untrack(() => lastPlan.recall(source().account())) ?? null;
+  const known = options.lastKnown === true ? lastKnown : null;
   const [view] = createSignal<BillingResponse | null>(
     (previous) => {
       const { account, authorize } = source();
-      if (account() === null) return null;
+      const current = account();
+      if (current === null) return null;
       const request = new AbortController();
       onCleanup(() => request.abort());
       return runForComputation(
@@ -263,19 +280,19 @@ export function createBilling(source: () => BillingSource): Billing {
           try: () => {
             const answer = authorize(request.signal, (token) =>
               fetchBilling(token, request.signal),
-            );
-            return previous === undefined ? heldForSkeleton(answer) : answer;
+            ).then((next) => lastPlan.keep(current, next));
+            return previous === undefined && known === null ? heldForSkeleton(answer) : answer;
           },
           catch: (cause) => cause,
         }).pipe(
           Effect.tapError((cause) =>
             Effect.sync(() => logger.warn('billing_read_failed', { error: String(cause) })),
           ),
-          Effect.orElseSucceed(() => previous ?? null),
+          Effect.orElseSucceed(() => previous ?? known),
         ),
       );
     },
-    { loadingValue: null },
+    { loadingValue: known },
   );
 
   /** The currency Paddle bills this visitor in, by their address: asked once, for prices before a plan. */
@@ -320,6 +337,7 @@ export function createBilling(source: () => BillingSource): Billing {
   }
 
   const changed = () => {
+    lastPlan.forget();
     source().changed();
     refresh(view);
   };
@@ -337,6 +355,7 @@ export function createBilling(source: () => BillingSource): Billing {
 
   return {
     view: shown,
+    lastKnown,
     refresh: () => refresh(view),
     checkout: (plan, tab, missing) =>
       inTab(

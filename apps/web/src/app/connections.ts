@@ -37,7 +37,7 @@ import { type CertifiedLinkKey, certifiedLinkKeys } from '../auth/box-link';
 import { loadSecretVaultKey } from '../auth/delegation-vault';
 import { decodeBase64Url, decodeBase64UrlExact, encodeBase64Url } from '../auth/encoding';
 import { isApiError } from '../lib/api-error';
-import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
+import { readForAccount, rememberAnswer, screenLifetime, startingFrom } from '../lib/skeleton-hold';
 import {
   type DeliverySigner,
   everyBox,
@@ -900,6 +900,10 @@ const SIGNED_OUT: ConnectionsView = {
   connections: { claude: null, codex: null },
 };
 
+/** When each connection ends and is renewed, never its tokens: a summary holds no secret. */
+const lastView = rememberAnswer<ConnectionsView>();
+const lastProviders = rememberAnswer<readonly ConnectionProvider[]>();
+
 async function readView(
   source: Pick<ConnectionsSource, 'authorize'>,
   account: ActiveBrowserAccount,
@@ -962,12 +966,19 @@ export interface Connections {
  * read while it is mounted, released with it.
  */
 export function createConnections(source: () => ConnectionsSource): Connections {
-  const [view] = createOptimistic<ConnectionsView>((previous) => {
-    const { account, authorize } = source();
-    return readForAccount(previous, account(), SIGNED_OUT, (current, signal) =>
-      readView({ authorize }, current, signal),
-    );
-  });
+  const [view] = createOptimistic<ConnectionsView>(
+    (previous) => {
+      const { account, authorize } = source();
+      return readForAccount(
+        previous,
+        account(),
+        SIGNED_OUT,
+        (current, signal) => readView({ authorize }, current, signal),
+        lastView,
+      );
+    },
+    startingFrom(lastView, () => source().account()),
+  );
 
   const lifetime = {
     signal: screenLifetime(
@@ -976,22 +987,23 @@ export function createConnections(source: () => ConnectionsSource): Connections 
     ),
   };
 
+  /** One change of a connection, which makes the last view untrue, and the view read again after it. */
+  const change = <T>(run: () => Promise<T>): Promise<T> => {
+    lastView.forget();
+    lastProviders.forget();
+    return run().finally(() => refresh(view));
+  };
+
   return {
     view,
     refresh: () => refresh(view),
     connect: (provider, onPrompt, signal) =>
-      connectProvider(
-        source(),
-        provider,
-        onPrompt,
-        AbortSignal.any([signal, lifetime.signal]),
-      ).finally(() => refresh(view)),
-    disconnect: (provider) =>
-      disconnectProvider(source(), provider, lifetime.signal).finally(() => refresh(view)),
-    renewCodex: () =>
-      renewDueConnection(source(), lifetime.signal, new Set(), Date.now(), true).finally(() =>
-        refresh(view),
+      change(() =>
+        connectProvider(source(), provider, onPrompt, AbortSignal.any([signal, lifetime.signal])),
       ),
+    disconnect: (provider) => change(() => disconnectProvider(source(), provider, lifetime.signal)),
+    renewCodex: () =>
+      change(() => renewDueConnection(source(), lifetime.signal, new Set(), Date.now(), true)),
   };
 }
 
@@ -1002,14 +1014,23 @@ export function createConnections(source: () => ConnectionsSource): Connections 
 export function createConnectedProviders(
   source: () => Pick<ConnectionsSource, 'account' | 'authorize'>,
 ): Accessor<readonly ConnectionProvider[]> {
-  const [providers] = createOptimistic<readonly ConnectionProvider[]>((previous) => {
-    const { account, authorize } = source();
-    return readForAccount(previous, account(), [], async (_current, signal) => {
-      const list = await readConnections({ authorize }, signal);
-      return CONNECTION_PROVIDERS.filter((provider) =>
-        list.connections.some((record) => record.provider === provider && record.active),
+  const [providers] = createOptimistic<readonly ConnectionProvider[]>(
+    (previous) => {
+      const { account, authorize } = source();
+      return readForAccount(
+        previous,
+        account(),
+        [],
+        async (_current, signal) => {
+          const list = await readConnections({ authorize }, signal);
+          return CONNECTION_PROVIDERS.filter((provider) =>
+            list.connections.some((record) => record.provider === provider && record.active),
+          );
+        },
+        lastProviders,
       );
-    });
-  });
+    },
+    startingFrom(lastProviders, () => source().account()),
+  );
   return providers;
 }

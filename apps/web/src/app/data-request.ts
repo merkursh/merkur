@@ -11,7 +11,7 @@ import {
   startDataRequest,
 } from '../api';
 import { isApiError } from '../lib/api-error';
-import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
+import { readForAccount, rememberAnswer, screenLifetime, startingFrom } from '../lib/skeleton-hold';
 import type { BoxSnapshotsSource } from './box-snapshots';
 
 const logger = createLogger('data-request');
@@ -25,6 +25,8 @@ const NONE: DataRequestStatus = {
   completedAt: null,
   items: [],
 };
+
+const lastStatus = rememberAnswer<DataRequestStatus>();
 
 export interface DataRequest {
   /** The transfer, as an async read: under `<Loading>` until it first lands. */
@@ -52,12 +54,19 @@ export interface DataRequest {
  * the account and its token: the transfer covers exactly those snapshots.
  */
 export function createDataRequest(source: () => BoxSnapshotsSource): DataRequest {
-  const [status, setStatus] = createOptimistic<DataRequestStatus>((previous) => {
-    const { account, authorize } = source();
-    return readForAccount(previous, account(), NONE, (_current, signal) =>
-      authorize(signal, (token) => fetchDataRequest(token, signal)),
-    );
-  });
+  const [status, setStatus] = createOptimistic<DataRequestStatus>(
+    (previous) => {
+      const { account, authorize } = source();
+      return readForAccount(
+        previous,
+        account(),
+        NONE,
+        (_current, signal) => authorize(signal, (token) => fetchDataRequest(token, signal)),
+        lastStatus,
+      );
+    },
+    startingFrom(lastStatus, () => source().account()),
+  );
 
   const lifetime = {
     signal: screenLifetime(
@@ -75,6 +84,7 @@ export function createDataRequest(source: () => BoxSnapshotsSource): DataRequest
     event: string,
     request: (token: string, signal: AbortSignal) => Promise<DataRequestStatus>,
   ): Promise<string | null> => {
+    lastStatus.forget();
     try {
       const next = await source().authorize(lifetime.signal, (token) =>
         request(token, lifetime.signal),

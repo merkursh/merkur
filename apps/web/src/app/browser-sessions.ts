@@ -9,7 +9,7 @@ import {
 } from '../auth/account-api';
 import { type ActiveBrowserAccount, unlockActiveBrowserDelegation } from '../auth/account-workflow';
 import { createBrowserRevocation } from '../auth/browser-delegation';
-import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
+import { readForAccount, rememberAnswer, screenLifetime, startingFrom } from '../lib/skeleton-hold';
 
 /** How old a server clock reading may be before a revocation signs against it. */
 const SERVER_CLOCK_MAX_AGE_MS = 20_000;
@@ -27,6 +27,8 @@ export interface BrowserSessionsList {
 }
 
 const SIGNED_OUT: BrowserSessionsList = { sessions: [], clock: null };
+
+const lastList = rememberAnswer<BrowserSessionsList>();
 
 /** What the account's session list is read and revoked through. */
 export interface BrowserSessionsSource {
@@ -78,12 +80,19 @@ type Send = (
  * again, and the rows stay gone until that answer replaces them.
  */
 export function createBrowserSessions(source: () => BrowserSessionsSource): BrowserSessions {
-  const [list, setList] = createOptimistic<BrowserSessionsList>((previous) => {
-    const { account, authorize } = source();
-    return readForAccount(previous, account(), SIGNED_OUT, (_current, signal) =>
-      readList(authorize, signal),
-    );
-  });
+  const [list, setList] = createOptimistic<BrowserSessionsList>(
+    (previous) => {
+      const { account, authorize } = source();
+      return readForAccount(
+        previous,
+        account(),
+        SIGNED_OUT,
+        (_current, signal) => readList(authorize, signal),
+        lastList,
+      );
+    },
+    startingFrom(lastList, () => source().account()),
+  );
   const [error, setError] = createSignal('');
 
   /** Ends every revocation in flight when the screen that asked for it goes. */
@@ -110,6 +119,7 @@ export function createBrowserSessions(source: () => BrowserSessionsSource): Brow
     const targets = pick(shown.sessions);
     if (targets.length === 0) return true;
     const leaving = new Set(targets.map((target) => target.delegationId));
+    lastList.forget();
     setList((current) => ({
       ...current,
       sessions: current.sessions.filter((session) => !leaving.has(session.delegationId)),

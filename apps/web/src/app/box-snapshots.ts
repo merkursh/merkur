@@ -9,9 +9,11 @@ import {
   saveSnapshot,
 } from '../api';
 import type { ActiveBrowserAccount } from '../auth/account-workflow';
-import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
+import { readForAccount, rememberAnswer, screenLifetime, startingFrom } from '../lib/skeleton-hold';
 
 const logger = createLogger('box-snapshots');
+
+const lastList = rememberAnswer<SnapshotListResponse>();
 
 const SIGNED_OUT: SnapshotListResponse = {
   snapshots: [],
@@ -64,12 +66,19 @@ function withoutSnapshot(list: SnapshotListResponse, snapshotId: string): Snapsh
  * because only it knows the snapshot's size.
  */
 export function createBoxSnapshots(source: () => BoxSnapshotsSource): BoxSnapshots {
-  const [list, setList] = createOptimistic<SnapshotListResponse>((previous) => {
-    const { account, authorize } = source();
-    return readForAccount(previous, account(), SIGNED_OUT, (_current, signal) =>
-      authorize(signal, (token) => listSnapshots(token, signal)),
-    );
-  });
+  const [list, setList] = createOptimistic<SnapshotListResponse>(
+    (previous) => {
+      const { account, authorize } = source();
+      return readForAccount(
+        previous,
+        account(),
+        SIGNED_OUT,
+        (_current, signal) => authorize(signal, (token) => listSnapshots(token, signal)),
+        lastList,
+      );
+    },
+    startingFrom(lastList, () => source().account()),
+  );
 
   /** Ends every change in flight when the screen that asked for it goes. */
   const lifetime = {
@@ -89,6 +98,7 @@ export function createBoxSnapshots(source: () => BoxSnapshotsSource): BoxSnapsho
     );
 
   const remove = action(function* (snapshotId: string) {
+    lastList.forget();
     setList((current) => withoutSnapshot(current, snapshotId));
     const removed: boolean = yield settle(
       source().authorize(lifetime.signal, (token) =>
@@ -100,6 +110,7 @@ export function createBoxSnapshots(source: () => BoxSnapshotsSource): BoxSnapsho
   });
 
   const rename = action(function* (snapshotId: string, name: string) {
+    lastList.forget();
     setList((current) => ({
       ...current,
       snapshots: current.snapshots.map((snapshot) =>

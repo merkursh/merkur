@@ -1362,17 +1362,28 @@ const DeviceList: Component<Props> = (props) => {
         Connecting to this machine
       </span>
 
-      <Show when={props.machineUsage}>
-        {(usage) => (
-          <div class="shrink-0 px-3 py-2 text-[11px] text-meta" role="status" data-machine-usage>
-            {machineUsageText(usage())}
-          </div>
-        )}
-      </Show>
+      {/* The count comes with the link command, a round trip after the screen;
+          its line is there from the start, so it takes no height from the rows. */}
+      <div class="shrink-0 px-3 py-2 text-[11px] text-meta" role="status" data-machine-usage>
+        <Show
+          when={props.machineUsage}
+          fallback={
+            <span class="block h-[1lh]" aria-hidden="true">
+              <Show when={props.linkCommandStatus === 'loading'}>
+                <span class="skeleton-late inline-block">
+                  <span class="bone-text-sub">{USAGE_BONES}</span>
+                </span>
+              </Show>
+            </span>
+          }
+        >
+          {(usage) => machineUsageText(usage())}
+        </Show>
+      </div>
       <AddMachineFooter
         planless={props.machineUsage?.limit === 0}
         copyState={copyState()}
-        hasDevices={props.devices.length > 0}
+        folded={props.devices.length > 0 || props.listStatus === 'initial-loading'}
         linkCommand={props.linkCommand}
         linkCommandStatus={props.linkCommandStatus}
         onApprove={props.onOpenLinkApproval}
@@ -1398,6 +1409,12 @@ function deviceKey(device: Device): string {
  * standing as a panel of its own. It opens itself when there are no machines,
  * because then it is not a secondary action, it is the only one.
  */
+/** The link command's length on this origin, its one-use token (52 characters) left blank. */
+const LINK_COMMAND_BONES = `curl -fsSL "${globalThis.location.origin}/install" | MERKUR_LINK_TOKEN=${'0'.repeat(52)} sh`;
+
+/** The count's line before the count: the length most accounts' reads at. */
+const USAGE_BONES = '2 / 25 machine slots used';
+
 /** The account's machine count against its plan's slots, as the list's foot says it. */
 function machineUsageText(usage: MachineUsage): string {
   if (usage.limit === null) return `${usage.used} machines · Unlimited`;
@@ -1407,7 +1424,8 @@ function machineUsageText(usage: MachineUsage): string {
 
 const AddMachineFooter: Component<{
   readonly copyState: 'idle' | 'command' | 'error';
-  readonly hasDevices: boolean;
+  /** Machines on the list, or a list still on its way: only an account known to have none opens it. */
+  readonly folded: boolean;
   readonly linkCommand: string;
   readonly linkCommandStatus: LinkCommandStatus;
   /** The account has no trial or plan left, so it links nothing (`machineUsage.limit` 0). */
@@ -1420,21 +1438,25 @@ const AddMachineFooter: Component<{
   let panelEl!: HTMLDivElement;
   let reveal: ReturnType<typeof animate> | null = null;
   onCleanup(() => reveal?.stop());
-  const [open, setOpen] = createSignal(() => !props.hasDevices);
+  const [open, setOpen] = createSignal(() => !props.folded);
+  let arrivesOpen = untrack(() => !props.folded);
 
   return (
     <details
       ref={detailsEl}
       class="shrink-0"
-      open={!props.hasDevices}
+      open={!props.folded}
       data-rail-fade
       data-add-machine
       // With machines on the list, only the reader opens this. Without any it
-      // opens itself as the screen's only action and arrives with the screen,
-      // under the screen's own fade, which a second fade would multiply.
+      // opens itself as the screen's only action. If that was known when the
+      // screen was drawn it arrives under the screen's own fade, which a
+      // second fade would multiply.
       onToggle={() => {
         setOpen(detailsEl.open);
-        if (!detailsEl.open || !props.hasDevices) return;
+        const withScreen = arrivesOpen;
+        arrivesOpen = false;
+        if (!detailsEl.open || withScreen) return;
         reveal?.stop();
         reveal = revealDisclosure(panelEl);
       }}
@@ -1449,7 +1471,7 @@ const AddMachineFooter: Component<{
             the help sheet (`?`) lists the same keys. */}
           <span class="contents" aria-hidden="true" onClick={(event) => event.preventDefault()}>
             <Show
-              when={props.hasDevices}
+              when={props.folded}
               fallback={
                 <span class="hint keys-only">
                   <span class="kbd">?</span> all
@@ -1620,14 +1642,14 @@ const AddMachineFooter: Component<{
         {/* The box is drawn at its final size before the command exists. It sits
           under a `flex-1` list, so a footer that grows when the command lands —
           a network round trip after the screen appears — takes rows out of the
-          list above it and slides them under the reader. The box holds one line
-          box of the type it will contain, so the reservation follows the type
-          rather than a measured constant that drifts away from it, and the
-          reservation is not made of characters: `#link-command` is how the
+          list above it and slides them under the reader. A command of the same
+          length, set in the same type, holds the box open behind it and is what
+          the wait draws as bones, so both wrap to the same lines at every
+          width. It stands beside `#link-command`, not in it: that is how the
           suite waits for a real command, and invisible text is text to
-          `textContent`. Failure keeps its own box for
-          the same reason — it must not be mistaken for a command that
-          arrived. */}
+          `textContent`. Failure keeps its own box for the same reason — it must
+          not be mistaken for a command that arrived — and takes the same
+          room. */}
         <Show
           when={props.linkCommandStatus !== 'limited'}
           fallback={
@@ -1638,29 +1660,34 @@ const AddMachineFooter: Component<{
             </p>
           }
         >
-          <Show
-            when={props.linkCommandStatus !== 'error'}
-            fallback={
-              <div
-                id="link-command-error"
-                class="flex min-h-10 items-center rounded-sm border border-solid border-line2 bg-panel px-3 py-[9px] font-mono text-[12px] leading-[1.5] text-badink"
-              >
-                Link command unavailable. Refresh to try again.
-              </div>
-            }
-          >
-            <code
-              id="link-command"
-              class="block min-h-10 cursor-text select-all whitespace-pre-wrap break-all rounded-sm border border-solid border-line2 bg-panel px-3 py-[9px] font-mono text-[12px] leading-[1.5] text-body"
+          <div class="grid rounded-sm border border-solid border-line2 bg-panel font-mono text-[12px] leading-[1.5] [&>*]:[grid-area:1/1]">
+            <Show
+              when={props.linkCommandStatus !== 'error'}
+              fallback={
+                <div id="link-command-error" class="flex items-center px-3 py-[9px] text-badink">
+                  Link command unavailable. Refresh to try again.
+                </div>
+              }
             >
-              <Show
-                when={props.linkCommand.length > 0}
-                fallback={<span class="block h-3 w-[78%] rounded bg-white/7" />}
+              <code
+                id="link-command"
+                class="block cursor-text select-all whitespace-pre-wrap break-all px-3 py-[9px] font-mono text-[12px] leading-[1.5] text-body"
               >
                 {props.linkCommand}
+              </code>
+            </Show>
+            <span
+              class="pointer-events-none select-none whitespace-pre-wrap break-all px-3 py-[9px]"
+              aria-hidden="true"
+            >
+              <Show
+                when={props.linkCommand.length === 0 && props.linkCommandStatus !== 'error'}
+                fallback={<span class="invisible">{LINK_COMMAND_BONES}</span>}
+              >
+                <span class="skeleton-late bone-text-sub">{LINK_COMMAND_BONES}</span>
               </Show>
-            </code>
-          </Show>
+            </span>
+          </div>
 
           {/* One command installs (or reinstalls) Merkur and links this machine.
           The account's link token rides in the installer's environment, never
@@ -1698,11 +1725,17 @@ const AddMachineFooter: Component<{
  * type rather than from constants is what keeps them equal after someone
  * changes the type.
  *
- * The bars hold still. A pulse is an idle loop running while nothing is
- * happening, and it reads as progress the network is not making.
+ * The bars wait 400 ms, as every skeleton's do, so a list that answers at once
+ * never flashes them, and then hold still. A pulse is an idle loop running
+ * while nothing is happening, and it reads as progress the network is not
+ * making.
  */
 const DeviceListSkeleton: Component = () => (
-  <div role="status" aria-label="Loading machines" class="flex flex-col px-[5px] py-[3px]">
+  <div
+    role="status"
+    aria-label="Loading machines"
+    class="skeleton-late flex flex-col px-[5px] py-[3px]"
+  >
     <For each={[0, 1, 2]}>
       {(index) => (
         <div
@@ -1713,10 +1746,12 @@ const DeviceListSkeleton: Component = () => (
           <span class="grid min-w-0 flex-1 grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-[9px]">
             <span class="h-[9px] w-[9px] justify-self-center rounded-full bg-white/10" />
             <span class="flex min-w-0 flex-col gap-[2px]">
-              <span class="relative block h-[1lh] text-[14px] font-medium">
+              {/* ui-allow truncate: a bone in the row's own type, with no text to cut off. */}
+              <span class="row-name relative h-[1lh]">
                 <span class="absolute inset-y-[3px] left-0 w-[42%] rounded bg-white/9" />
               </span>
-              <span class="relative block h-[1lh] font-mono text-[11px]">
+              {/* ui-allow truncate: as above. */}
+              <span class="row-meta relative h-[1lh]">
                 <span class="absolute inset-y-[2px] left-0 w-[64%] rounded bg-white/5" />
               </span>
             </span>

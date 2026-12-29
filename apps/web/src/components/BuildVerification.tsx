@@ -4,7 +4,9 @@ import { type Component, createMemo, createSignal, For, Match, Show, Switch } fr
 import { ariaBool } from '../lib/aria';
 import { loadE2eWasmModule } from '../lib/e2e-wasm-module';
 import { runForComputation } from '../lib/effect-solid';
+import { heldForSkeleton } from '../lib/skeleton-hold';
 import { createSubmission, DONE, refused } from '../lib/submission';
+import { createArrival } from './Arrival';
 import { tooltip } from './tooltip';
 
 const PUBLIC_KEY = process.env.MERKUR_RELEASE_MLDSA87_PUBLIC_KEY ?? '';
@@ -62,6 +64,9 @@ const SENTENCE: Record<Verdict['kind'], string> = {
   unverified: 'Signatures not verified',
 };
 
+/** What the check decides: its sentence, its chip or Reload, and the ID row. */
+const VERDICT = '[data-arrives], .pref-row > :not(:has(.pref-name))';
+
 /**
  * What this tab is running, stated the way a specification sheet states it.
  *
@@ -71,9 +76,10 @@ const SENTENCE: Record<Verdict['kind'], string> = {
 const BuildVerification: Component = () => {
   /** Checked once, when the card opens; a local build has no signature to check. */
   const verdict = createMemo<Verdict>(
-    () => (PUBLIC_KEY === '' ? DEVELOPMENT : runForComputation(checkSignatures)),
+    () => (PUBLIC_KEY === '' ? DEVELOPMENT : heldForSkeleton(runForComputation(checkSignatures))),
     { loadingValue: VERIFYING },
   );
+  const { host, waiting, Landed } = createArrival();
   const [copied, setCopied] = createSignal(false);
   const copyId = createSubmission(async (id: string) => {
     try {
@@ -111,6 +117,7 @@ const BuildVerification: Component = () => {
 
   return (
     <section
+      ref={host}
       class="pref-group shrink-0"
       aria-label="Build verification"
       aria-busy={ariaBool(verdict().kind === 'verifying')}
@@ -119,12 +126,17 @@ const BuildVerification: Component = () => {
         <span class="min-w-0 flex-1">
           <span class="pref-name">Build</span>
           <span class="pref-sub" role="status">
-            {SENTENCE[verdict().kind]}
+            <Show
+              when={verdict().kind !== 'verifying'}
+              fallback={<span class="skeleton-late">{SENTENCE.verifying}</span>}
+            >
+              <span data-arrives>{SENTENCE[verdict().kind]}</span>
+            </Show>
           </span>
         </span>
         <Switch>
           <Match when={verdict().kind === 'verifying'}>
-            <span class="chip" aria-hidden="true">
+            <span class="chip skeleton-late" aria-hidden="true">
               <span class="spinner h-[11px] w-[11px]" />
               Verifying
             </span>
@@ -160,8 +172,8 @@ const BuildVerification: Component = () => {
         </Switch>
       </div>
 
-      <Show when={verdict().kind === 'verifying'}>
-        <BuildVerificationSkeleton />
+      <Show when={verdict().kind !== 'verifying'} fallback={waiting(<BuildVerificationSkeleton />)}>
+        <Landed framed bones={VERDICT} />
       </Show>
 
       <Show when={verified()}>
@@ -258,7 +270,7 @@ export default BuildVerification;
 
 /** The ID row's footprint, held while the proofs are in flight so nothing below it moves. */
 const BuildVerificationSkeleton: Component = () => (
-  <div class="pref-row" aria-hidden="true">
+  <div class="pref-row skeleton-late" aria-hidden="true">
     <span class="min-w-0 flex-1">
       <span class="relative block h-[1lh] text-[10px] frame:text-[12px]">
         <span class="absolute inset-y-[3px] left-0 w-[92px] rounded bg-white/5" />

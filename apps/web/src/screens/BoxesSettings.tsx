@@ -45,6 +45,7 @@ import {
   type SecretProfiles,
   type SecretProfilesSource,
 } from '../app/secret-profiles';
+import { createArrival, SkeletonLoading } from '../components/Arrival';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
@@ -227,7 +228,7 @@ interface Props {
  * opens its sheet. An account without pools sees the rack Ultra would give it.
  */
 const BoxesSettings: Component<Props> = (props) => {
-  const billing = createBilling(() => props.billing);
+  const billing = createBilling(() => props.billing, { lastKnown: true });
   const shown = useViewShown();
   createEffect(shown, (now, before) => {
     if (now && before === false) billing.refresh();
@@ -249,33 +250,83 @@ const BoxesSettings: Component<Props> = (props) => {
     },
   );
 
+  // An account with boxes has a plan that holds them, so what they share is
+  // read beside the plan, not after it: the lines land with the rack.
+  const paid = createMemo(() => {
+    const view = billing.view();
+    return view !== null && (view.pools.total !== 0 || buysExtras(view));
+  });
+  const reads = createMemo(() => props.boxes.length > 0 || paid());
+  const shared = createMemo(() => (reads() ? createSharedReads(props) : null));
+
+  const { host, waiting, bonesDelay, Landed } = createArrival();
   return (
-    <Show when={billing.view()} fallback={<BoxesPending boxes={props.boxes} />}>
-      {(view) => (
-        <Switch>
-          <Match when={view().pools.total !== 0 || buysExtras(view())}>
-            <BoxesView
-              view={view()}
-              sources={props}
-              sheetOpen={sheetOpen()}
-              sheetKind={sheetKind()}
-              onOpenSheet={openSheet}
-              onCloseSheet={() => setSheetOpen(false)}
-            />
-          </Match>
-          <Match when={view().available}>
-            <Teaser soldOut={boxSoldOut(view(), 'mini')} onOpenBilling={props.onOpenBilling} />
-          </Match>
-          <Match when={true}>
-            <p class="px-[2px] text-[12.5px] leading-[1.55] text-meta frame:text-[13px]">
-              This server offers no boxes.
-            </p>
-          </Match>
-        </Switch>
-      )}
-    </Show>
+    <div ref={host} class="contents">
+      <Show when={billing.view()} fallback={waiting(<BoxesPending boxes={props.boxes} />)}>
+        {(view) => (
+          <>
+            <Switch>
+              <Match when={paid() && shared()}>
+                {(reads) => (
+                  <BoxesView
+                    view={view()}
+                    sources={props}
+                    shared={reads()}
+                    bonesDelay={bonesDelay()}
+                    sheetOpen={sheetOpen()}
+                    sheetKind={sheetKind()}
+                    onOpenSheet={openSheet}
+                    onCloseSheet={() => setSheetOpen(false)}
+                  />
+                )}
+              </Match>
+              <Match when={view().available}>
+                <Teaser soldOut={boxSoldOut(view(), 'mini')} onOpenBilling={props.onOpenBilling} />
+              </Match>
+              <Match when={true}>
+                <p class="px-[2px] text-[12.5px] leading-[1.55] text-meta frame:text-[13px]">
+                  This server offers no boxes.
+                </p>
+              </Match>
+            </Switch>
+            <Landed bones={props.boxes.length > 0 ? AFTER_ROW_NAMES : AFTER_RACK_HEADING} />
+          </>
+        )}
+      </Show>
+    </div>
   );
 };
+
+/** All of the tab but its first heading: an account without boxes waits over the rack alone. */
+const AFTER_RACK_HEADING =
+  ':scope > :not(section), :scope > section:first-of-type > :not(.eyebrow), :scope > section ~ section';
+/**
+ * With boxes the shared rows wait too, already named: only what their facts
+ * say is new, and a line still waiting for its own fact keeps its bone.
+ */
+const AFTER_ROW_NAMES =
+  ':scope > :not(section), :scope > section:first-of-type > :not(.eyebrow), .pref-sub:not(:has(.skeleton-late))';
+
+/** What every box shares, read while the tab is open. */
+interface SharedReads {
+  readonly snapshots: BoxSnapshots;
+  readonly secrets: SecretProfiles;
+  readonly connections: Connections;
+}
+
+function createSharedReads(sources: Props): SharedReads {
+  const snapshots = createBoxSnapshots(() => sources.snapshots);
+  const secrets = createSecretProfiles(() => sources.secrets);
+  const connections = createConnections(() => sources.connections);
+  const shown = useViewShown();
+  createEffect(shown, (now, before) => {
+    if (!now || before !== false) return;
+    snapshots.refresh();
+    secrets.refresh();
+    connections.refresh();
+  });
+  return { snapshots, secrets, connections };
+}
 
 /**
  * The tab while the plan is read. The device stream has already named the
@@ -324,22 +375,14 @@ const BoxesPending: Component<{ readonly boxes: readonly Box[] }> = (props) => {
 const BoxesView: Component<{
   readonly view: BillingResponse;
   readonly sources: Props;
+  readonly shared: SharedReads;
+  /** How long a shared line's bone waits to show: none if the tab's own bones already did. */
+  readonly bonesDelay: string;
   readonly sheetOpen: boolean;
   readonly sheetKind: BoxesSheet;
   onOpenSheet(kind: BoxesSheet): void;
   onCloseSheet(): void;
 }> = (props) => {
-  const snapshots = createBoxSnapshots(() => props.sources.snapshots);
-  const secrets = createSecretProfiles(() => props.sources.secrets);
-  const connections = createConnections(() => props.sources.connections);
-  const shown = useViewShown();
-  createEffect(shown, (now, before) => {
-    if (!now || before !== false) return;
-    snapshots.refresh();
-    secrets.refresh();
-    connections.refresh();
-  });
-
   const ordered = createMemo(() => inRackOrder(props.sources.boxes));
   /** The box whose sheet is up. */
   const [openId, setOpenId] = createSignal<string | null>(null);
@@ -425,17 +468,17 @@ const BoxesView: Component<{
       </section>
       <section class="flex flex-col gap-[10px]">
         <h2 class="eyebrow px-[2px]">Shared by every box</h2>
-        <div class="pref-group">
+        <div class="pref-group" style={{ '--skeleton-delay': props.bonesDelay }}>
           <SharedRow title="Subscriptions" onOpen={() => props.onOpenSheet('subscriptions')}>
-            <Subscriptions connections={connections} />
+            <Subscriptions connections={props.shared.connections} />
           </SharedRow>
           <SharedRow title="Secret profiles" onOpen={() => props.onOpenSheet('profiles')}>
-            <Profiles secrets={secrets} />
+            <Profiles secrets={props.shared.secrets} />
           </SharedRow>
           <SharedRow title="Snapshots" onOpen={() => props.onOpenSheet('snapshots')}>
             <Pending mono>
               <span class="font-mono text-[11.5px] tabular-nums">
-                {allowanceText(snapshots.list().allowance)}
+                {allowanceText(props.shared.snapshots.list().allowance)}
               </span>
             </Pending>
           </SharedRow>
@@ -448,13 +491,16 @@ const BoxesView: Component<{
       >
         <Switch>
           <Match when={props.sheetKind === 'subscriptions'}>
-            <ConnectionsSettings connections={connections} />
+            <ConnectionsSettings connections={props.shared.connections} />
           </Match>
           <Match when={props.sheetKind === 'profiles'}>
-            <SecretSettings secrets={secrets} />
+            <SecretSettings secrets={props.shared.secrets} />
           </Match>
           <Match when={props.sheetKind === 'snapshots'}>
-            <SnapshotSettings snapshots={snapshots} onNewBox={props.sources.onCreateBoxFrom} />
+            <SnapshotSettings
+              snapshots={props.shared.snapshots}
+              onNewBox={props.sources.onCreateBoxFrom}
+            />
           </Match>
         </Switch>
       </Sheet>
@@ -469,8 +515,8 @@ const BoxesView: Component<{
               box={box()}
               state={stateOf(box())}
               held={held()}
-              snapshots={snapshots}
-              secrets={secrets}
+              snapshots={props.shared.snapshots}
+              secrets={props.shared.secrets}
               onConnect={() => props.sources.onConnect(box())}
               onStart={() => void start(box())}
               onRemove={() => {
@@ -1167,7 +1213,8 @@ const SharedRow: Component<{
  */
 const Pending: Component<{ readonly mono?: boolean; readonly children: Element }> = (props) => (
   <Errored fallback={<span>Unavailable right now</span>}>
-    <Loading
+    <SkeletonLoading
+      bones=":scope > *"
       fallback={
         <BoneLine
           width="100%"
@@ -1181,7 +1228,7 @@ const Pending: Component<{ readonly mono?: boolean; readonly children: Element }
       }
     >
       {props.children}
-    </Loading>
+    </SkeletonLoading>
   </Errored>
 );
 

@@ -11,10 +11,12 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  type Element,
+  Errored,
   For,
-  Loading,
   Match,
   onSettled,
+  Reveal,
   Show,
   Switch,
 } from 'solid-js';
@@ -42,6 +44,7 @@ import {
 } from '../app/connections';
 import type { SnapshotStart } from '../app/navigation';
 import { createSecretProfiles, type SecretProfilesSource } from '../app/secret-profiles';
+import { SkeletonLoading } from '../components/Arrival';
 import BusyLabel from '../components/BusyLabel';
 import ChoiceTile from '../components/ChoiceTile';
 import MessageSlot from '../components/MessageSlot';
@@ -438,18 +441,20 @@ const CreateBoxForm: Component<{
   /** A snapshot restores only into its own size or a larger one. */
   const smallest = (): BoxSize => startFrom()?.size ?? 'mini';
   const tooSmall = (choice: BoxSize): boolean => rank(choice) < rank(smallest());
+  /**
+   * The plan the size, the room and the price are drawn from: until this
+   * dialog's own answer lands, the last one known, so the size offered and the
+   * rack under it stand still when it does. The form is read-only until then.
+   */
+  const plan = (): BillingResponse | null => props.billing.view() ?? props.billing.lastKnown;
   /** Once the create is on its way its own box takes the room, so nothing is judged then. */
-  const soldOut = (choice: BoxSize): boolean =>
-    !create.pending() && boxSoldOut(props.billing.view(), choice);
+  const soldOut = (choice: BoxSize): boolean => !create.pending() && boxSoldOut(plan(), choice);
   const size = (): BoxSize => {
     const choice = picked();
-    return choice !== null && !tooSmall(choice)
-      ? choice
-      : defaultBoxSize(props.billing.view(), smallest());
+    return choice !== null && !tooSmall(choice) ? choice : defaultBoxSize(plan(), smallest());
   };
   /** The quarter pools the create buys first; none for a size that cannot be bought. */
-  const poolsNeeded = (): number =>
-    soldOut(size()) ? 0 : quartersToAdd(props.billing.view(), size());
+  const poolsNeeded = (): number => (soldOut(size()) ? 0 : quartersToAdd(plan(), size()));
   const create = createSubmission(
     async (
       boxId: string,
@@ -594,7 +599,7 @@ const CreateBoxForm: Component<{
         </span>
       </div>
 
-      <Loading fallback={null}>
+      <Addition unavailable="Your snapshots can't be read right now.">
         <Show when={stored().length > 0}>
           <fieldset class="m-0 flex min-w-0 flex-col gap-[6px] border-0 p-0">
             <legend id="create-box-from" class="field-cap p-0 pb-[6px]">
@@ -644,7 +649,7 @@ const CreateBoxForm: Component<{
             </div>
           </fieldset>
         </Show>
-      </Loading>
+      </Addition>
 
       <fieldset class="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
         <legend id="create-box-size" class="field-cap p-0 pb-[6px]">
@@ -701,40 +706,44 @@ const CreateBoxForm: Component<{
           </For>
         </div>
         <RoomPreview
-          pools={props.billing.view()?.pools.total ?? null}
+          pools={plan()?.pools.total ?? null}
           adding={poolsNeeded()}
           boxes={props.boxes}
           size={size()}
           name={name().trim()}
         />
-        <CostLine view={props.billing.view()} needed={poolsNeeded()} soldOut={soldOut(size())} />
+        <CostLine view={plan()} needed={poolsNeeded()} soldOut={soldOut(size())} />
       </fieldset>
 
-      <Loading fallback={null}>
-        <Show when={secrets.view().profiles.length > 0}>
-          <OptionalChoice
-            label="Secrets"
-            none="None"
+      {/* Both stand over the password field, so they come in one step: landing
+          apart they would move it twice under the reader's hands. */}
+      <Reveal order="together">
+        <Addition unavailable="Your secrets can't be read right now.">
+          <Show when={secrets.view().profiles.length > 0}>
+            <OptionalChoice
+              label="Secrets"
+              none="None"
+              busy={pending()}
+              options={secrets.view().profiles.map((profile) => ({
+                value: profile.id,
+                label: profile.name,
+              }))}
+              onChoose={(value) => {
+                if (!locked()) setSecretProfile(value);
+              }}
+            />
+          </Show>
+        </Addition>
+        <Addition>
+          <ConnectedLine
+            source={props.connections}
             busy={pending()}
-            options={secrets.view().profiles.map((profile) => ({
-              value: profile.id,
-              label: profile.name,
-            }))}
-            onChoose={(value) => {
-              if (!locked()) setSecretProfile(value);
+            onManage={() => {
+              if (!pending()) props.onOpenConnections();
             }}
           />
-        </Show>
-      </Loading>
-      <Loading fallback={null}>
-        <ConnectedLine
-          source={props.connections}
-          busy={pending()}
-          onManage={() => {
-            if (!pending()) props.onOpenConnections();
-          }}
-        />
-      </Loading>
+        </Addition>
+      </Reveal>
 
       <label class="field-label">
         <span class="field-cap">Merkur password</span>
@@ -810,6 +819,29 @@ function createLabel(quarters: number): string {
   if (quarters === 0) return 'Create box';
   return `Add ${quartersText(quarters)} and create`;
 }
+
+/**
+ * A part of the form an account may not have, blank while it is read. A box
+ * can be made without any of them, so one that cannot be read costs its own
+ * place and nothing else.
+ */
+const Addition: Component<{
+  /** Said where the part would be, for one whose absence would change what is made. */
+  readonly unavailable?: string;
+  readonly children: Element;
+}> = (props) => (
+  <SkeletonLoading fallback={null} bones=":scope > *">
+    <Errored
+      fallback={
+        <Show when={props.unavailable}>
+          {(sentence) => <p class="text-[11.5px] leading-[1.5] text-meta">{sentence()}</p>}
+        </Show>
+      }
+    >
+      {props.children}
+    </Errored>
+  </SkeletonLoading>
+);
 
 /** A size's footprint: one pip per quarter pool it takes, lit in the accent when chosen. */
 const Footprint: Component<{ readonly quarters: number; readonly lit: boolean }> = (props) => (

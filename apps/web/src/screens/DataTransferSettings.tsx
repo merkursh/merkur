@@ -4,7 +4,7 @@ import {
   RETRIEVAL_DAYS,
   TRANSITION_DAYS,
 } from '@merkur/shared/api-schema';
-import { type Component, createEffect, Errored, For, Loading, Show } from 'solid-js';
+import { type Component, createEffect, Errored, For, Show } from 'solid-js';
 
 import type { DataRequest } from '../app/data-request';
 import {
@@ -12,6 +12,7 @@ import {
   type SecretProfile,
   type SecretProfilesSource,
 } from '../app/secret-profiles';
+import { SkeletonLoading } from '../components/Arrival';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
@@ -139,7 +140,7 @@ const DataTransferSettings: Component<Props> = (props) => {
     <Errored
       fallback={<p class="text-[12.5px] leading-[1.55] text-meta">Data transfer is unavailable.</p>}
     >
-      <Loading
+      <SkeletonLoading
         fallback={
           <SkeletonSection label="Loading data transfer">
             <span class="eyebrow">Take your data elsewhere</span>
@@ -307,34 +308,34 @@ const DataTransferSettings: Component<Props> = (props) => {
                       Download
                     </button>
                   </div>
-                  <Loading fallback={null}>
-                    <Show when={!secrets.view().locked && secrets.view().profiles.length > 0}>
-                      <div class="pref-row">
-                        <span class="min-w-0 flex-1">
-                          <span class="pref-name">Secret profiles</span>
-                          <span class="pref-sub">
-                            Your browser decrypts them. The file is not encrypted: keep it safe.
-                          </span>
+                  {/* Under the screen's one boundary, so the row comes with the
+                      rest and pushes nothing down after it. */}
+                  <Show when={!secrets.view().locked && secrets.view().profiles.length > 0}>
+                    <div class="pref-row">
+                      <span class="min-w-0 flex-1">
+                        <span class="pref-name">Secret profiles</span>
+                        <span class="pref-sub">
+                          Your browser decrypts them. The file is not encrypted: keep it safe.
                         </span>
-                        <button
-                          type="button"
-                          class="btn-quiet btn-sm shrink-0"
-                          onClick={() =>
-                            saveFile(
-                              'secret-profiles.json',
-                              json(
-                                secrets
-                                  .view()
-                                  .profiles.map(({ name, entries }) => ({ name, entries })),
-                              ),
-                            )
-                          }
-                        >
-                          Download
-                        </button>
-                      </div>
-                    </Show>
-                  </Loading>
+                      </span>
+                      <button
+                        type="button"
+                        class="btn-quiet btn-sm shrink-0"
+                        onClick={() =>
+                          saveFile(
+                            'secret-profiles.json',
+                            json(
+                              secrets
+                                .view()
+                                .profiles.map(({ name, entries }) => ({ name, entries })),
+                            ),
+                          )
+                        }
+                      >
+                        Download
+                      </button>
+                    </div>
+                  </Show>
                 </div>
                 <div class="pref-group">
                   <Show when={!transfer.status().transitionExtended && transitionRuns()}>
@@ -415,7 +416,7 @@ const DataTransferSettings: Component<Props> = (props) => {
             )}
           </Show>
         </section>
-      </Loading>
+      </SkeletonLoading>
     </Errored>
   );
 };

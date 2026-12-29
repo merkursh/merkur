@@ -16,7 +16,6 @@ import {
   createSignal,
   For,
   flush,
-  Loading,
   onSettled,
   refresh,
   Show,
@@ -735,6 +734,11 @@ const ROW_INSTALL_FAILURE: Record<ModelFailure, string> = {
 };
 const ROW_FAILURES = [ROW_REMOVE_FAILURE, ...Object.values(ROW_INSTALL_FAILURE)];
 const GPU_UNAVAILABLE_ID = 'voice-model-gpu-unavailable';
+/**
+ * The row's state until the device answers: nothing to remove, and Large ruled
+ * out only where the browser has no WebGPU to ask, which needs no answer.
+ */
+const CHECKING: VoiceModelStatus = { installed: null, part: null, gpu: 'gpu' in navigator };
 
 /**
  * Keyboard settings' voice model row: which size is on this device, the three
@@ -748,7 +752,11 @@ const GPU_UNAVAILABLE_ID = 'voice-model-gpu-unavailable';
  * takes it off.
  */
 export const VoiceModelRow: Component = () => {
-  const [status, setStatus] = createOptimistic(() => voiceModelStatus());
+  const [status, setStatus] = createOptimistic<VoiceModelStatus>(() => voiceModelStatus(), {
+    loadingValue: CHECKING,
+  });
+  /** The device has not answered yet: every control stands, and takes no press. */
+  const checking = (): boolean => status() === CHECKING;
   const installed = (): VoiceTier | null => status().installed;
   const { received, tier: downloadingTier, submission: download, install } = createModelDownload();
   const removal = createSubmission(
@@ -766,7 +774,7 @@ export const VoiceModelRow: Component = () => {
   });
 
   async function choose(tier: VoiceTier): Promise<void> {
-    if (busy() || installed() === tier) return;
+    if (checking() || busy() || installed() === tier) return;
     removal.clear();
     await install(tier, partOf(status(), tier));
     refresh(status);
@@ -818,75 +826,76 @@ export const VoiceModelRow: Component = () => {
           reserve={ROW_FAILURES}
           attempt={download.attempt() + removal.attempt()}
         >
-          <Loading fallback="Checking this device…">{summary()}</Loading>
+          <Show
+            when={download.pending() || !checking()}
+            fallback={<span class="skeleton-late">Checking this device…</span>}
+          >
+            {summary()}
+          </Show>
         </MessageSlot>
       </div>
       {/* Always rendered, so the press that removes the model leaves focus on
           a control that is still there; with nothing installed it takes no
           press and the line beside it says why. A running download turns it
           into Stop, in the same cell. */}
-      <Loading fallback={null}>
-        <button
-          type="button"
-          aria-disabled={ariaBool(!download.pending() && (removal.pending() || !removable()))}
-          aria-busy={ariaBool(removal.pending())}
-          class={[
-            'focusable shrink-0 min-h-[44px] cursor-pointer rounded-sm border-none bg-transparent px-[10px] text-[13px] font-medium active:bg-lifted aria-disabled:(cursor-default text-meta active:bg-transparent)',
-            download.pending() ? 'text-accentink' : 'text-badink',
-          ]}
-          onClick={() => {
-            if (download.pending()) stopVoiceModelInstall();
-            else if (!removal.pending() && removable()) void remove();
-          }}
-        >
-          <span class="swap-inline">
-            <span data-on={!download.pending()}>Remove</span>
-            <span data-on={download.pending()}>Stop</span>
-          </span>
-        </button>
-      </Loading>
+      <button
+        type="button"
+        aria-disabled={ariaBool(!download.pending() && (removal.pending() || !removable()))}
+        aria-busy={ariaBool(removal.pending())}
+        class={[
+          'focusable shrink-0 min-h-[44px] cursor-pointer rounded-sm border-none bg-transparent px-[10px] text-[13px] font-medium active:bg-lifted aria-disabled:(cursor-default text-meta active:bg-transparent)',
+          download.pending() ? 'text-accentink' : 'text-badink',
+        ]}
+        onClick={() => {
+          if (download.pending()) stopVoiceModelInstall();
+          else if (!removal.pending() && removable()) void remove();
+        }}
+      >
+        <span class="swap-inline">
+          <span data-on={!download.pending()}>Remove</span>
+          <span data-on={download.pending()}>Stop</span>
+        </span>
+      </button>
       {/* The sizes, one Tab stop with arrows. Pressing one downloads it; the
           pressed one is on this device. */}
-      <Loading fallback={null}>
-        <div
-          role="toolbar"
-          aria-label="Voice model size"
-          class="mt-2 grid w-full grid-cols-3 gap-1 rounded-md border border-solid border-edge p-1"
-          ref={rovingFocus({ axis: 'horizontal' })}
-        >
-          <For each={VOICE_TIERS}>
-            {(tier) => (
-              <button
-                type="button"
-                data-roving-item=""
-                data-voice-tier={tier}
-                aria-pressed={ariaBool(installed() === tier)}
-                aria-disabled={ariaBool(busy() || unavailable(tier))}
-                aria-busy={ariaBool(download.pending() && downloadingTier() === tier)}
-                aria-describedby={unavailable(tier) ? GPU_UNAVAILABLE_ID : undefined}
-                onClick={() => {
-                  if (unavailable(tier)) return;
-                  void choose(tier);
-                }}
-                class={[
-                  'focusable flex cursor-pointer flex-col items-center rounded-sm border border-solid py-2 [@media(pointer:coarse)]:min-h-11 aria-disabled:cursor-default',
-                  installed() === tier
-                    ? 'border-edge bg-lifted text-ink'
-                    : 'border-transparent bg-transparent text-meta',
-                ]}
-              >
-                <span class="text-[12px] font-semibold">{TIER_NAME[tier]}</span>
-                <span class="text-[11px] tabular-nums">{tierMegabytes(tier)} MB</span>
-              </button>
-            )}
-          </For>
-        </div>
-        <Show when={!status().gpu}>
-          <p id={GPU_UNAVAILABLE_ID} class="mt-1 w-full text-[12px] text-meta">
-            Large needs a GPU, which this browser lacks.
-          </p>
-        </Show>
-      </Loading>
+      <div
+        role="toolbar"
+        aria-label="Voice model size"
+        class="mt-2 grid w-full grid-cols-3 gap-1 rounded-md border border-solid border-edge p-1"
+        ref={rovingFocus({ axis: 'horizontal' })}
+      >
+        <For each={VOICE_TIERS}>
+          {(tier) => (
+            <button
+              type="button"
+              data-roving-item=""
+              data-voice-tier={tier}
+              aria-pressed={ariaBool(installed() === tier)}
+              aria-disabled={ariaBool(checking() || busy() || unavailable(tier))}
+              aria-busy={ariaBool(download.pending() && downloadingTier() === tier)}
+              aria-describedby={unavailable(tier) ? GPU_UNAVAILABLE_ID : undefined}
+              onClick={() => {
+                if (unavailable(tier)) return;
+                void choose(tier);
+              }}
+              class={[
+                'focusable flex cursor-pointer flex-col items-center rounded-sm border border-solid py-2 [@media(pointer:coarse)]:min-h-11 aria-disabled:cursor-default',
+                installed() === tier
+                  ? 'border-edge bg-lifted text-ink'
+                  : 'border-transparent bg-transparent text-meta',
+              ]}
+            >
+              <span class="text-[12px] font-semibold">{TIER_NAME[tier]}</span>
+              <span class="text-[11px] tabular-nums">{tierMegabytes(tier)} MB</span>
+            </button>
+          )}
+        </For>
+      </div>
+      <Show when={!status().gpu}>
+        <p id={GPU_UNAVAILABLE_ID} class="mt-1 w-full text-[12px] text-meta">
+          Large needs a GPU, which this browser lacks.
+        </p>
+      </Show>
     </div>
   );
 };

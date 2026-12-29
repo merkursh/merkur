@@ -764,18 +764,23 @@ export default defineConfig({
         /*
          * A skeleton holds its layout from the first frame but shows its bones
          * only 400ms in, so a list that answers at once never flashes them.
-         * The owner keeps them at least 200ms once they have appeared. A step,
-         * not a fade: kept under reduced motion, since it is not motion.
+         * They fade in once and then hold still. The owner keeps them at least
+         * 200ms once they have begun to appear. Hidden, not only clear, until
+         * then, so the wait is not announced either. Under reduced motion the
+         * delay stays and the fade goes.
          */
         .skeleton-late {
-          animation: skeleton-late 0s linear 400ms both;
+          animation: skeleton-late 120ms linear var(--skeleton-delay, 400ms) both;
         }
         @keyframes skeleton-late {
           from {
+            opacity: 0;
             visibility: hidden;
           }
-          to {
-            visibility: visible;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .skeleton-late {
+            animation-duration: 0s;
           }
         }
 

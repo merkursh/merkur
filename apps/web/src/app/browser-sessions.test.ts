@@ -3,6 +3,7 @@ import { createEffect, createRoot, createSignal, flush } from 'solid-js';
 
 import type { BrowserSessionRecord, RevocationAuthorization } from '../auth/account-api';
 import type { ActiveBrowserAccount } from '../auth/account-workflow';
+import { forgetAnswers } from '../lib/skeleton-hold';
 
 // `account-api.ts` resolves request paths against `location.origin`. Writable,
 // because other suites in the same shard install their own with assignment.
@@ -59,6 +60,8 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  // Every test here signs in as the same user, who would start from the last one's list.
+  forgetAnswers();
 });
 
 // SAFETY: the list reads only the account's identity, never its keys or token.
@@ -202,6 +205,33 @@ describe('createBrowserSessions', () => {
     request(1).answer(listed(session('current', true)));
     await settle();
     expect(screen.drawn.at(-1)).toEqual(['current']);
+  });
+
+  test('a screen opened again starts from the last list, and asks behind it', async () => {
+    const first = mount();
+    request(0).answer(listed(session('current', true), session('other')));
+    await settle();
+    first.dispose();
+
+    const again = mount();
+    expect(again.drawn).toEqual([['current', 'other']]);
+    request(1).answer(listed(session('current', true)));
+    await settle();
+    expect(again.drawn.at(-1)).toEqual(['current']);
+    again.dispose();
+  });
+
+  test("another account never starts from this one's list", async () => {
+    const first = mount();
+    request(0).answer(listed(session('current', true)));
+    await settle();
+    first.dispose();
+
+    // SAFETY: as `ACCOUNT`, another identity.
+    const other = { username: 'else', session: { userId: 'else' } } as ActiveBrowserAccount;
+    const screen = mount({ account: () => other });
+    expect(screen.drawn).toEqual([]);
+    screen.dispose();
   });
 
   test('leaving the screen aborts the read in flight', () => {

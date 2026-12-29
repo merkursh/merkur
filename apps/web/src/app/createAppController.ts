@@ -50,6 +50,7 @@ import { type SwUpdateState, useServiceWorkerLifecycle } from '../hooks/useServi
 import { isApiError, shouldRefreshSessionRequest } from '../lib/api-error';
 import { knownMissingSessionFeatures, missingSessionFeatures } from '../lib/browser-support';
 import { loadCachedDeviceList } from '../lib/device-list-cache';
+import { forgetAnswers } from '../lib/skeleton-hold';
 import { STORAGE_NAMES } from '../lib/storage-names';
 import { createTransportAutotuner } from '../lib/transport-autotuner';
 import { machineNotificationPath } from '../notification-route';
@@ -1395,6 +1396,7 @@ export function createAppController(): AppController {
     stopDeviceList();
     connectionRenewals.stop();
     deviceList.clearDevices();
+    forgetAnswers();
     teardown();
   }
 

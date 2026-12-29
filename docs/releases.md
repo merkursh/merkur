@@ -201,8 +201,8 @@ deployment commit; source runs report `dev`. It also stamps the server with the 
 
 Opening account settings automatically verifies both ML-DSA-87 signatures, their commit
 and manifest bindings, and the loaded client's embedded marker. The Build card's header
-row carries one sentence and one verdict: a “Verifying” chip while the proofs are in
-flight, with a skeleton holding the ID row's footprint; a green “Verified” chip on
+row carries one sentence and one verdict: a “Verifying” chip once the proofs have been in
+flight for 400 ms, with a skeleton holding the ID row's footprint from the start; a green “Verified” chip on
 success, with a second row showing the UUID-shaped ID, the short commit, and one icon-only
 copy button; a “Reload” button when the client is stale; an “Unverified” chip when the
 proof is invalid or unavailable; a “Development” chip on an unpinned local build.

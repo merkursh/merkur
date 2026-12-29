@@ -7,12 +7,12 @@ import {
   For,
   flush,
   isPending,
-  Loading,
   Show,
 } from 'solid-js';
 
 import { type BrowserSessionsSource, createBrowserSessions } from '../app/browser-sessions';
 import type { BrowserSessionRecord } from '../auth/account-api';
+import { SkeletonLoading } from '../components/Arrival';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
 import { BoneControl, SkeletonRow, SkeletonSection } from '../components/SettingsSkeleton';
@@ -144,7 +144,7 @@ const SessionSettings: Component<Props> = (props) => {
       </p>
 
       <Errored fallback={(_error, retry) => <SessionsUnavailable retry={retry} />}>
-        <Loading fallback={<SessionSettingsSkeleton />}>
+        <SkeletonLoading fallback={<SessionSettingsSkeleton />}>
           <Show
             when={visibleSessions().length > 0}
             fallback={
@@ -214,7 +214,7 @@ const SessionSettings: Component<Props> = (props) => {
               </div>
             </section>
           </Show>
-        </Loading>
+        </SkeletonLoading>
       </Errored>
 
       {/* Below the lists, the description and a revocation's failure share one

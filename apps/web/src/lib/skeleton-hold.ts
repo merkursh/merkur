@@ -1,4 +1,4 @@
-import { onCleanup, onSettled } from 'solid-js';
+import { onCleanup, onSettled, untrack } from 'solid-js';
 
 /**
  * `.skeleton-late` in `uno.config.ts`: a skeleton's bones become visible this
@@ -32,23 +32,138 @@ export function heldForSkeleton<T>(answer: Promise<T>): Promise<T> {
   return answer.finally(holdRemaining);
 }
 
+/** What is left of the delay of a skeleton mounted at `since`; 0 once its bones show. */
+export function skeletonDelayLeft(since: number): number {
+  return Math.max(0, SKELETON_DELAY_MS - (performance.now() - since));
+}
+
+/** Whether the bones of a skeleton mounted at `since` (`performance.now()`) have begun to show. */
+export function skeletonShown(since: number): boolean {
+  return performance.now() - since > SKELETON_DELAY_MS;
+}
+
+/** The part of the signed-in account that says whose answer this is. */
+interface AnswerOwner {
+  readonly session: { readonly userId: string };
+}
+
+/** The last answer one kind of read gave, for the account that asked. */
+export interface AnswerMemory<T> {
+  recall(account: AnswerOwner | null): T | undefined;
+  /** Keeps `next` and answers it, with every part the last answer already had kept as it was. */
+  keep(account: AnswerOwner, next: T): T;
+  /** Drops the answer: a write is about to make it untrue, whoever is left to read the next one. */
+  forget(): void;
+}
+
+const forgetters = new Set<() => void>();
+
+/**
+ * Remembers one kind of answer in memory between the screens that read it, so
+ * a tab opened again shows what it last knew in its first frame and asks
+ * again behind it. Never for plaintext a screen decrypts, and never for the
+ * plan a purchase is computed from.
+ */
+export function rememberAnswer<T>(): AnswerMemory<T> {
+  let kept: { readonly userId: string; readonly answer: T } | null = null;
+  const recall = (account: AnswerOwner | null): T | undefined =>
+    account !== null && kept?.userId === account.session.userId ? kept.answer : undefined;
+  const forget = (): void => {
+    kept = null;
+  };
+  forgetters.add(forget);
+  return {
+    recall,
+    forget,
+    keep(account, next) {
+      const answer = keepingUnchanged(recall(account), next);
+      kept = { userId: account.session.userId, answer };
+      return answer;
+    },
+  };
+}
+
+/** Drops every remembered answer: the account signed out. */
+export function forgetAnswers(): void {
+  for (const forget of forgetters) forget();
+}
+
+/** An array or an object literal, which is all a JSON answer is made of; bytes and the like are not. */
+function isPlain(value: unknown): value is object {
+  return (
+    value instanceof Object &&
+    (Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype)
+  );
+}
+
+/**
+ * `next`, with each part equal to `before`'s replaced by `before`'s own. A list
+ * draws a row again only when its record is another object, so an answer that
+ * says the same thing keeps every row, and the focus inside it, where it is.
+ * A list's records are matched by what they say, not by place, so the rows
+ * around one that left or arrived stay too.
+ */
+export function keepingUnchanged<T>(before: unknown, next: T): T {
+  if (Object.is(before, next)) return next;
+  if (!isPlain(before) || !isPlain(next)) return next;
+  if (Array.isArray(before) !== Array.isArray(next)) return next;
+  if (Array.isArray(before) && Array.isArray(next)) {
+    // Each record is given out once: two rows must never share one object.
+    const left: unknown[] = [...before];
+    const records = next.map((record: unknown) => {
+      const at = left.findIndex((had) => Object.is(keepingUnchanged(had, record), had));
+      return at === -1 ? record : left.splice(at, 1)[0];
+    });
+    const same =
+      before.length === records.length &&
+      records.every((record, index) => Object.is(before[index], record));
+    // SAFETY: a list equal to `next`, record for record.
+    return (same ? before : records) as T;
+  }
+  const had = new Map<string, unknown>(Object.entries(before));
+  const parts = Object.entries(next).map(([key, value]): [string, unknown] => [
+    key,
+    keepingUnchanged(had.get(key), value),
+  ]);
+  const same =
+    had.size === parts.length &&
+    parts.every(([key, value]) => had.has(key) && Object.is(had.get(key), value));
+  // SAFETY: `before` has exactly `next`'s keys, or `parts` does, and each holds an equal value.
+  return (same ? before : Object.fromEntries(parts)) as T;
+}
+
 /**
  * One async read of the signed-in account's state, as a screen's
  * `createOptimistic` makes it: `signedOut` without an account; otherwise
  * `read`, aborted when the next read supersedes it or the screen goes, and
- * held for the skeleton on the first read.
+ * held for the skeleton on the first read. With a `memory`, the answer is kept
+ * for the next screen that asks, and a read that starts from one has no
+ * skeleton to hold for.
  */
-export function readForAccount<T, A>(
+export function readForAccount<T, A extends AnswerOwner>(
   previous: T | undefined,
   account: A | null,
   signedOut: T,
   read: (account: A, signal: AbortSignal) => Promise<T>,
+  memory?: AnswerMemory<T>,
 ): T | Promise<T> {
   if (account === null) return signedOut;
   const request = new AbortController();
   onCleanup(() => request.abort());
-  const answer = read(account, request.signal);
-  return previous === undefined ? heldForSkeleton(answer) : answer;
+  const skeleton = previous === undefined && memory?.recall(account) === undefined;
+  const answer = read(account, request.signal).then((next) =>
+    memory === undefined ? keepingUnchanged(previous, next) : memory.keep(account, next),
+  );
+  return skeleton ? heldForSkeleton(answer) : answer;
+}
+
+/** The options of a read that shows what `memory` last knew until its own answer lands. */
+export function startingFrom<T>(
+  memory: AnswerMemory<T>,
+  account: () => AnswerOwner | null,
+): { readonly loadingValue: T } | undefined {
+  const known = memory.recall(untrack(account));
+  return known === undefined ? undefined : { loadingValue: known };
 }
 
 /**

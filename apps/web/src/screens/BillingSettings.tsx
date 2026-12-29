@@ -43,6 +43,7 @@ import {
   trialDaysLeft,
   ULTRA_POOL,
 } from '../app/billing';
+import { createArrival } from '../components/Arrival';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
@@ -385,33 +386,47 @@ const BillingSettings: Component<Props> = (props) => {
     },
   };
 
+  const { host, waiting, Landed } = createArrival();
   return (
-    <Show when={billing.view()} fallback={<PlanPending />}>
-      {(view) => (
-        <Switch fallback={<StandingOnly view={view()} />}>
-          <Match
-            when={
-              view().available &&
-              !view().unlimited &&
-              (view().plan === 'trial' || view().plan === 'none')
-            }
-          >
-            <ChooseView
-              view={view()}
-              controls={controls}
-              missing={missing()}
-              awaiting={awaiting()}
-              onCheckout={checkout}
-            />
-          </Match>
-          <Match when={view().available && !view().unlimited}>
-            <PaidView view={view()} controls={controls} confirmed={awaiting() === view().plan} />
-          </Match>
-        </Switch>
-      )}
-    </Show>
+    <div ref={host} class="contents">
+      <Show when={billing.view()} fallback={waiting(<PlanPending />)}>
+        {(view) => (
+          <>
+            <Switch fallback={<StandingOnly view={view()} />}>
+              <Match
+                when={
+                  view().available &&
+                  !view().unlimited &&
+                  (view().plan === 'trial' || view().plan === 'none')
+                }
+              >
+                <ChooseView
+                  view={view()}
+                  controls={controls}
+                  missing={missing()}
+                  awaiting={awaiting()}
+                  onCheckout={checkout}
+                />
+              </Match>
+              <Match when={view().available && !view().unlimited}>
+                <PaidView
+                  view={view()}
+                  controls={controls}
+                  confirmed={awaiting() === view().plan}
+                />
+              </Match>
+            </Switch>
+            <Landed bones={AFTER_PLAN_HEADING} />
+          </>
+        )}
+      </Show>
+    </div>
   );
 };
+
+/** Everything the plan's answer brings: all of the tab but its first heading, which the wait shows. */
+const AFTER_PLAN_HEADING =
+  ':scope > :not(section), :scope > section:first-of-type > :not(.eyebrow), :scope > section ~ section';
 
 /**
  * The plan while it is read: its heading and its plate, every line in the
