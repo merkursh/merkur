@@ -1,0 +1,22 @@
+Security-Review-Diff: sha256:c772828e895dd63fece711a5ac55b5279c0b0e186beadc66ef927a6918735a52
+
+Security review of the staged diff: a burst is sent no faster than the browser shows it.
+
+Written by the session that merges the change, from reading the whole staged diff of the review
+paths and of display/credit.rs and display/send.rs. The security-review skill cannot run in this
+checkout (it needs `origin/HEAD`). The author's session had a separate read-only review; it found
+no exploitable issue.
+
+- connection.rs: a cancelled preparation hands back its admission as well as its grant. Nothing it
+  prepared reached a carrier, so no counter, key or replay state is involved.
+- display/recv.rs: the grant bookkeeping of an authenticated acknowledgement gets one more argument,
+  whether the next state is due. The grant is still a cumulative serial, still bounded by the window,
+  and a stale or repeated one is still ignored.
+- lib.rs: a comment.
+- The new wait is on the peer's own presentation period, already bounded where it is received. A
+  peer that lies about it, or about its round trip, delays or multiplies only its own frames, and
+  the opening is capped at the grant window's own maximum.
+- What an observer sees: under a flood fewer datagrams, at the display's pace. A key starts the
+  opening again, so an echo is not held; its timing says no more than it did.
+
+Findings: none open.

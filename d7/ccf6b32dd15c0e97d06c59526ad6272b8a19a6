@@ -1,0 +1,14 @@
+Security-Review-Diff: sha256:67543925e0e296c891c845810935da73d444a660dbd2f06ee1f959070c0528b4
+
+Security review of the staged diff: idle heartbeat traffic (session/liveness.rs, connection.rs, lib.rs, webtransport/mod.rs, the client's liveness ladder, merkur-wire's ping body, the edge's keep-alive).
+
+Written by the session that made the change, from reading the diff.
+
+- A ping is taken only from a frame the session's current keys opened, as before. Its body is 4 bytes, or 10 with an echo; every other length is refused before anything is read from it.
+- The echo states the clock of an answer the daemon sent and how long the browser held it. The daemon does not check it against the answers it sent, only that the time it implies is between nothing and the stale threshold, so a peer holding the session's keys can claim a round trip it did not make. That keeps its own path looking alive and moves its own timers; it could do as much by answering the daemon's pings. The relay cannot: it holds no keys, and a replayed frame is refused by its counter.
+- The answer goes to the lane the ping came by and to no other path, so a ping draws at most one datagram and one stream frame.
+- signaling_ping is removed. It was sent in the clear to the edge and read by nothing; the edge learns less.
+- No key, nonce, counter, associated data, authentication or rebind rule changes. The rebind window opens when it did.
+- A browser that vanished is noticed up to 2 s later by the daemon's peer, and up to 8 s later by the edge's own keep-alive; no access is granted in that time that was not granted already.
+
+Findings: none.

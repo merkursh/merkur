@@ -1,0 +1,17 @@
+Security-Review-Diff: sha256:acd03f2785d5bf70232c845ded6cb2e34dca5f5116e7a47aac31ee110ea2ddb1
+
+Security review of the staged diff: the merge of the wire session's two changes (when QUIC
+acknowledgements to a browser go, and when the reliable copy of a display ACK goes) into the line
+that holds the new compressor and the spares.
+
+Written by the session that merges them, from reading the merged diff. The branch was reviewed on
+its own before, with nothing open. The two sides meet in no source file.
+
+- Acknowledgement timing: an attacker on the path sees fewer packets, at times that follow packets
+  that leave anyway. No plaintext, key, nonce or counter rule changes.
+- The reliable display ACK goes while a display datagram is missing. What it states is what it
+  stated before; the daemon reads it as before.
+- The compressor learns from acknowledged datagrams. A later acknowledgement makes it learn later at
+  both ends alike, since every frame names how far it went.
+
+Findings: none open.

@@ -1,0 +1,25 @@
+Security-Review-Diff: sha256:d642606fd94d6ef7603e05df486ae84f88ce2109f27cba6e4a6c36a6b763b9ce
+
+Security review of the staged diff: the retrained MZ model, codec version 40, and which frames an
+epoch declaration follows.
+
+Written by the session that merges the change, from reading the staged diff of the review paths and
+of display/mz_peer.rs, compressor.rs and send.rs. The security-review skill cannot run in this
+checkout (it needs `origin/HEAD`). An independent read-only review of both changes together came
+first; its two findings on the declaration rule are fixed in this diff.
+
+- connection.rs, display/recv.rs: a sent datagram remembers which of three parts it takes in the
+  compression epochs instead of two, and hands it on when it is acknowledged. No key, nonce, counter,
+  associated data, replay or acknowledgement rule changes.
+- A declaration's 14 bytes show in a datagram's length. When a declaration starts, what carries it
+  and when it ends no longer follow a typed echo. What a flush may answer is read when its output is
+  applied, so one held while a key comes in does not use up that key's protection, and it counts as
+  answered only when a carrier takes the flush.
+- Still open, and stated in docs/display-invariants.md: what one key draws after its first wide
+  flush, after a lost one, or when other output came between the key and its echo.
+- merkur-codec: the decoder reads fourteen recent colours and more contexts. A position past the
+  colours held is refused as before; the new context values stay inside their tables; the reviewer
+  found no new panic on hostile input.
+- The wire changes, so the codec version is 40, on both ends in this commit.
+
+Findings: none open.

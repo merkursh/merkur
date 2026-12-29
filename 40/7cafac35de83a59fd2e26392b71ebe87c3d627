@@ -1,0 +1,24 @@
+Security-Review-Diff: sha256:5ca8f4507baee93279274b1a2da8b7413a174dcb1ee091eccb451a25af77886b
+
+Security review of the staged diff: input waits 5 ms for its echo, a key's stream copy and its echo's
+spare start with the session's first loss, a run's first state asks for no grant, and the input timer
+starts from the pings' round trip.
+
+Written by the session that wrote the change, from reading the diff; no second reader.
+
+- When protection starts is decided by sequence gaps in authenticated ACKs, the authenticated
+  retransmit mark and the client's own timer. An attacker on the path can make it start by dropping
+  a packet, which costs the session about 200 bytes a key, as every session paid before. They cannot
+  stop it once it runs, and dropping packets tells them nothing they did not do themselves.
+- The rule looks at the path, never at what was typed: a letter, a space and a cursor key get the
+  same datagrams at the same instants in both states. The tests that compare their sizes and
+  instants pass.
+- Input that no datagram holds still goes on the reliable stream at once, and all held input goes
+  there again when a carrier ends, so none depends on a datagram alone. Input is applied by sequence
+  as before, so a second copy types nothing twice.
+- The state that asks for no grant keeps its run free until one that asks is acknowledged, so a
+  browser that never answers can hold back no more than it could. The run stays paced to one state a
+  presentation period meanwhile.
+- No key, nonce, counter or record form changes.
+
+Findings: none open.

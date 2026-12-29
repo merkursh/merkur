@@ -1,0 +1,23 @@
+Security-Review-Diff: sha256:478f890fc5af2aba35c59b43871229fc520f2d2b9c6a6e75eba6777140406a2b
+
+Security review of the staged diff: the merge of the mixing compressor (codec version 41) with the
+rules for when a state leaves and goes again.
+
+Written by the session that merges the two, from reading the conflicts and the code they meet in:
+display/compressor.rs, display/mz_peer.rs, display/send.rs and docs/display-invariants.md. Each side
+was reviewed on its own branch before; those reviews found nothing left open. This one covers what
+the two do together.
+
+- A flush that repeats an unconfirmed row now counts as a possible echo for the new compressor, as
+  it did for the epochs of the old one. Its cells near the cursor are coded flat and teach nothing,
+  so the repeat of an echo is as long whatever was typed, also after a wide flush.
+- What the frame counts as is written in what the browser reads, and both ends learn from the same
+  datagrams, so the added cases cannot make them differ.
+- A repeat of rows that were no echo is coded flat too. That costs bytes and tells nothing.
+- No key, nonce, counter, associated data, replay or session rule changes in the merge.
+- Found by the merge and fixed in it: a typed space that left the grid as it was forgot that its row
+  was confirmed before the presentation bookkeeping read that, so with the row's spare still
+  unacknowledged the frame named a predecessor where a letter's names none, and could be a byte
+  shorter. The headers of the two are now the same.
+
+Findings: none open.

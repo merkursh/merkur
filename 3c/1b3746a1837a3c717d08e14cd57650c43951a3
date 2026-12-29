@@ -1,0 +1,30 @@
+Security-Review-Diff: sha256:a899e56dc7267c1ad3c109ac486b6757901fe98b193979e501a2e03cdfe4abb1
+
+Security review of the staged diff: the daemon keeps its edge tunnel through a browser's silence.
+
+Reviewed by the author of the change, reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review.
+
+- What ends the silence: only `end_silence`, called where `handle_peer_message` credits a frame that
+  opened under the session's Noise keys on the edge transport. `OpenOutcome::Plaintext` and `Drop` (bad
+  tag, replay, no transport) never reach it. `Lost` does: it is a compact frame that opened and passed
+  the replay window, and whose content could not be applied.
+- The edge's report that a browser attached still ends nothing, so an edge, or anyone who learns the
+  session id, cannot resume a session. A recorded frame cannot either: its counter is spent.
+- The edge can keep a tunnel alive by acknowledging it. It could before, and gains only that the daemon
+  waits out the same 60 s window with the tunnel open. The window's deadline does not move.
+- The window is unchanged for a rebind: the lineage, its counter and the chaining secret stay, and a
+  rebind on the kept tunnel is admitted by the same proof as before.
+- Changed property: a browser that returns within the window now goes on under the same Noise transport,
+  where before the first key after 15 s of silence led to a rebind and fresh keys. Traffic keys stolen
+  before the silence stay useful after it, as they do in a session that never goes quiet. Counters go
+  on from where they were on both sides, so no nonce is used twice; an exhausted lane still parks.
+- Authorization: the authorization epoch's expiry is checked when a rebind is admitted
+  (`rebind_flow.rs`). A silence that ends without a rebind therefore no longer passes that check, where
+  before one longer than 15 s did. This is again what holds for a session that never goes quiet; resuming
+  neither extends nor renews the epoch, and the next rebind checks it.
+- A rebind already under way when an old frame ends the window is not refused: its admission is not
+  gated on the window (`a_peer_with_no_window_armed_is_still_rebindable`), and its commit resets the path.
+
+No change to keys, nonces, tags, the handshake or the rebind. Findings: none beyond the two changed
+properties, which are the price of resuming.

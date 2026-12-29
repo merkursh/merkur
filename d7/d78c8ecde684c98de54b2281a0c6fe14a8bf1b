@@ -1,0 +1,29 @@
+Security-Review-Diff: sha256:6908246e7f2757597d79a72004d30aa66d919104011d15c65d02325e1a294b4d
+
+Security review of the review-path part of "Code the content of a screen by mixing what the session has
+shown": `connection.rs`, `display/recv.rs`, `link.rs`, `link_up.rs` and `proofs.json`.
+
+Reviewed after the change was written, by the author of the line it lands in, reading this diff and the
+functions it calls (`MzHead`, `push_level`, the receiver's walk). The security-review skill could not run
+in this checkout. Not an independent review.
+
+- No key, nonce, counter, lane, tag, associated data or replay rule changes. The compact form is parsed
+  only from a record that opened, and only the browser parses this one; the daemon's parser (`link_up.rs`)
+  keeps its behaviour, since the one changed line passes the state it used before.
+- Parsing: the head's `rest` is at most `MzHead::REST` (192) bytes on every way in, is copied through
+  `get_mut` and read through `get`, and the length of the zeros is three bits and taken with
+  `split_at_checked`, so a malformed payload is refused and none panics or grows memory.
+- Which datagrams the coder may learn from now comes from `note_applied(seq, told)`: only a sequence the
+  browser's authenticated bitmap says it applied. A lost or expired one teaches nothing.
+- Lengths: a frame that may be a key's echo is brought to the length its longest walk takes
+  (`push_level` from the highest state), and up to seven zeros level what the rows leave. At this commit
+  that did not hold in every case: cells of an earlier echo could predict a later frame, and a line
+  inserted above typed text could show. "Keep what may have been typed from predicting anything else" and
+  "Ask a moved row about the nearest typed one" close the audited cases, later in this same line. What a
+  length can still tell is in `experiments/small-updates/CODEC.md`.
+- At this commit some rows with equal neighbours were read as other cells than were sent, and refused by
+  the check that follows. "Tell a screen of colours in the time of a frame" corrects it. That is a fault of
+  delivery, not of secrecy.
+
+Findings: the two length leaks above, both closed later in the line this commit lands with. The commit
+should not be run on its own.
