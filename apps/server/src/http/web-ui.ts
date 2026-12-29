@@ -42,12 +42,13 @@ const TRANSPORT_WORKER_CSP = transportWorkerContentSecurityPolicy(
   process.env.NODE_ENV === NODE_ENV_PRODUCTION,
 );
 
-// The voice worker and its two modules (`whisper-wasm` and `streaming-wasm`), each also its
-// pthread workers' script, hold audio and transcripts; their responses carry
-// `connect-src 'none'`.
+// The voice worker and its modules (`whisper-wasm`, and `streaming-wasm` with its relaxed SIMD
+// build), each also its pthread workers' script, hold audio and transcripts; their responses
+// carry `connect-src 'none'`.
 const VOICE_REALM_ASSET_PATTERN =
-  /^\/assets\/(?:voice-worker|whisper-wasm|streaming-wasm)-[A-Za-z0-9_-]+\.js$/;
-const VOICE_MODULE_FILE_PATTERN = /^(?:whisper|streaming)-wasm-[A-Za-z0-9_-]+\.js$/;
+  /^\/assets\/(?:voice-worker|whisper-wasm|streaming-wasm|streaming-relaxed-wasm)-[A-Za-z0-9_-]+\.js$/;
+const VOICE_MODULE_FILE_PATTERN =
+  /^(?:whisper|streaming|streaming-relaxed)-wasm-[A-Za-z0-9_-]+\.js$/;
 const ASSETS_DIRECTORY = 'assets';
 
 /** The Content-Security-Policy a static asset's response carries, or null for the global one. */

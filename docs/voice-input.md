@@ -200,11 +200,11 @@ Three sizes, each a recogniser and the shared speech gate, pinned by file name, 
 in `packages/whisper-wasm/src/model.ts` (`VOICE_RECOGNISERS`, `VOICE_VAD_MODEL`); one size is
 installed at a time, as one set:
 
-| Size | Recogniser | Download | Engine | Runs in |
-| --- | --- | --- | --- | --- |
-| Small | FUTO's base.en fine-tuned for a shortened window, `q8_0` | 83 MB | `whisper` | every browser |
-| Medium | FUTO's small.en fine-tuned for a shortened window, `q8_0` | 265 MB | `whisper` | every browser |
-| Large | NVIDIA's Nemotron speech streaming en 0.6b, `q8_0` | 701 MB | `streaming` | browsers with relaxed SIMD: Safari and iOS 27.3, Chrome 114, Firefox 146 |
+| Size | Recogniser | Download | Engine |
+| --- | --- | --- | --- |
+| Small | FUTO's base.en fine-tuned for a shortened window, `q8_0` | 83 MB | `whisper` |
+| Medium | FUTO's small.en fine-tuned for a shortened window, `q8_0` | 265 MB | `whisper` |
+| Large | NVIDIA's Nemotron speech streaming en 0.6b, `q8_0` | 701 MB | `streaming` |
 
 The speech gate, `VOICE_VAD_MODEL`, is Silero VAD v6.2.0 (MIT) in ggml-org's conversion for
 whisper.cpp, at a pinned revision, under 1 MB. On native whisper.cpp it scored at most 0.09 on
@@ -273,8 +273,24 @@ fetches the pins through its remote downloader. The server serves `/models/` imm
 repository never holds the binaries.
 
 On the device, the first press with no models opens a sheet with the three sizes and what each
-downloads. Medium, the most accurate size every browser runs, is chosen until the user picks;
-the button names the megabytes, and while the download runs it is the progress bar and stops it.
+downloads. The size the device runs best is marked Recommended and chosen until the user picks;
+while it is being found nothing is chosen, so what the button downloads never changes under the
+finger, and a pick does not wait for it. The button names the megabytes, and while the download
+runs it is the progress bar and stops it.
+
+The recommendation is measured, once per page, when the sheet or the settings row first shows
+(`recommendedVoiceTier`). A voice worker of its own runs the streaming recogniser on blank weights
+of the model's shapes (`nemotron_rehearsal`), one layer's standing for all 24, in 110 MB and with
+nothing of the model downloaded, and feeds it silence on the threads partials have. The device
+keeps up when the majority of nine chunks each take less time than the 560 ms of speech they hold
+(`voice-rehearsal.ts`): then the text is never behind the speaker, and Large is recommended.
+Otherwise Small is: Medium decodes the last phrase again after it ends, so a device too slow for
+Large waits seconds for it (Building, below). When the module cannot be fetched or started, nothing
+is recommended and the user picks.
+On a four-core x86 server without relaxed SIMD, a rehearsed chunk takes about 590 ms on two threads
+and 440 on three, and the model's own 593 and 429. A device that near the limit may be told either
+size on different days.
+
 The download worker (`voice-model-worker.ts`) streams each file of the tier's set (its recogniser
 and the speech gate) into OPFS through a sync access handle while hashing it, and writes one
 `.verified` marker, named for the tier and the set's digests, only when every length and SHA-256
@@ -295,9 +311,8 @@ Keyboard settings' voice model row names the installed size or the part an unfin
 left, removes either, and offers Small, Medium and Large with each download's size, the row's
 line counting the megabytes as they arrive and Remove turned to Stop. Choosing a size downloads
 it beside the one installed, which keeps working until the new set is verified and its marker
-written; then the old set is removed. Where the browser lacks relaxed SIMD, which it says by
-validating a module that uses it (`runsStreaming`), Large stays focusable and unavailable, with the
-reason. An install asked for while one runs, from the sheet or the row, joins it when it is the
+written; then the old set is removed. The line under the sizes names the recommended one and why.
+An install asked for while one runs, from the sheet or the row, joins it when it is the
 same size (`installVoiceModel`), so a set is fetched once.
 
 An installed model that will not load is replaced from the sheet that says so: it is removed and
@@ -308,7 +323,7 @@ the sizes are offered.
 | Guarantee | Mechanism |
 | --- | --- |
 | No platform or remote recognizer | The Web Speech API is never used; neither the server nor the daemon recognises speech. With no model the key offers the download and nothing else. |
-| The realms holding audio cannot connect | The voice worker and both recogniser modules, each of which its pthread workers load, are served with `connect-src 'none'` (`assetContentSecurityPolicies` in `apps/server/src/http/web-ui.ts`; the dev server sends the same `connect-src`). The voice worker's `worker-src` names only the build's two recogniser modules, and a pthread's names nothing, so neither can start a realm with a wider policy. The AudioWorklet scope has no network API. |
+| The realms holding audio cannot connect | The voice worker and every recogniser module, each of which its pthread workers load, are served with `connect-src 'none'` (`assetContentSecurityPolicies` in `apps/server/src/http/web-ui.ts`; the dev server sends the same `connect-src`). The voice worker's `worker-src` names only the build's recogniser modules, and a pthread's names nothing, so neither can start a realm with a wider policy. The AudioWorklet scope has no network API. |
 | The download never sees audio | The model is fetched by its own worker under the document's `connect-src 'self'`, past the HTTP cache (OPFS is its only copy); the voice worker only opens the verified file. Installing, removing and loading each hold the `merkur-voice-models` Web Lock exclusively, so no tab reads a set another is rewriting and no load meets a file another still has open. |
 | Nothing about content is reported | No audio, transcript or prompt text reaches telemetry or logs, and none of it reaches the server. A committed transcript reaches the daemon as terminal input, the same `TEXT` or `PASTE` record typing or a paste produces. |
 | Microphone scoped to the app | `Permissions-Policy: microphone=(self)`. |
@@ -318,11 +333,12 @@ the sizes are offered.
 Bazel compiles whisper.cpp, an `http_archive` of the pinned commit, with the Bazel Central
 Registry's Emscripten (`emsdk`) and the flags and sources of whisper.cpp's own CMake build for
 ggml's CPU backend: SIMD, pthreads with a pre-spawned pool, LTO, ES module output
-(`//tools/bazel/wasm/whisper-wasm:pkg`). Two modules come of it, each linked with
+(`//tools/bazel/wasm/whisper-wasm:pkg`). Each module is linked with
 `packages/whisper-wasm/src/speech.c` (the model reader, the audio buffer and Silero):
-`whisper-wasm.js` with `shim.c`, and `streaming-wasm.js` with `stream.c` and `nemotron.cpp`. They
-are two because the second is compiled for relaxed SIMD, and a browser without it refuses such a
-module whole. Two patches change
+`whisper-wasm.js` with `shim.c`, and the streaming recogniser with `stream.c` and `nemotron.cpp`,
+built twice. `streaming-relaxed-wasm.js` uses relaxed SIMD (Safari and iOS 27.3, Chrome 114, Firefox
+146), and a browser without it refuses such a module whole, so it is given `streaming-wasm.js`.
+The browser says which by validating a module of one relaxed instruction (`hasRelaxedSimd`). Two patches change
 whisper.cpp. `whisper-logits.patch` has the decoder project onto the vocabulary only the batch rows whose
 logits are read: upstream projects every token of a prompt, the decoder's largest matrix once
 per prompt token, though a decode reads only the last.
@@ -341,16 +357,21 @@ time goes. The matrix is repacked at load, eight rows interleaved, so one load o
 vector serves eight rows, and `i32x4.relaxed_dot_i8x16_i7x16_add_s` multiplies and adds sixteen
 bytes at once: ARM's `SDOT` in WebKit. The relaxed instruction leaves its result to the machine
 where the second operand passes seven bits, so the vector's signs are moved to the matrix's side
-and it never does; every machine gives the same transcript. On a four-core x86 server with three threads, a 560 ms
-chunk takes 583 ms with ggml's own product and 341 ms with this one.
+and it never does. Without relaxed SIMD the rows are interleaved in runs of two, and 8-bit lanes are
+multiplied and two products added in 16 bits, as in the patch above: the sums are the same integers.
+`-ffp-contract=off` (`flags.bzl`) keeps the compiler from fusing a float multiplication and addition
+in the relaxed build, which rounds differently and as the processor likes. So both builds write the
+same transcript: over 62 recordings not one differs, and with fusing two did. On a four-core x86
+server with three threads, a 560 ms chunk takes 583 ms with ggml's own product and 341 ms with the
+relaxed one; the other takes up to half as long again as the relaxed one.
 
-Both modules declare 1 GB as their maximum memory: Medium peaks at 915 MB over 60 s of speech, and
+Every module declares 1 GB as their maximum memory: Medium peaks at 915 MB over 60 s of speech, and
 Large at 809 MB over 41 s, which does not grow with the dictation. The maximum alone can stop a
 worker: on an iPhone 16 Pro (iOS 27.2) the voice worker is refused a shared memory with a 2 GB
 maximum, a `RangeError` when it is created and before any of the model is read, and is given one of
 1.5 GB.
 
-`bun run build:wasm` syncs both into the package's untracked `pkg` directory with the other
+`bun run build:wasm` syncs them into the package's untracked `pkg` directory with the other
 WASM packages, and tests and the release read them from Bazel.
 
 The models, each tier's recogniser and the speech gate, are `http_file` pins in

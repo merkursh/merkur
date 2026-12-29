@@ -457,6 +457,7 @@ float sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 struct nemotron {
   int chunk = 0;    // encoder frames per chunk
   int threads = 1;  // the most a call may ask for
+  bool rehearsal = false;  // blank weights, the first layer's standing for every layer's
 
   ggml_context *weights = nullptr;
   ggml_backend_t backend = nullptr;
@@ -503,6 +504,10 @@ struct nemotron {
   }
 
   ggml_tensor *weight(const std::string &name) const { return tensors.at(name); }
+
+  std::string layer_name(int layer) const {
+    return "encoder.layers." + std::to_string(rehearsal ? 0 : layer) + ".";
+  }
 
   // ── Loading ──
 
@@ -606,6 +611,78 @@ struct nemotron {
       }
     }
     return true;
+  }
+
+  // Blank weights of the model's shapes, for timing a chunk without its file. One
+  // layer's are more than a phone's second cache holds, so 24 passes over them
+  // cost what the 24 layers' own do.
+  bool blank_weights() {
+    struct Shape {
+      std::string name;
+      int64_t size[4];
+    };
+    std::vector<Shape> floats = {
+        {"preprocessor.fb", {kBins, kMels, 1, 1}},
+        {"encoder.pre_encode.out.bias", {kModel, 1, 1, 1}},
+        {"decoder.prediction.embed.weight", {kLstm, kVocabulary, 1, 1}},
+        {"joint.pred.bias", {kJoint, 1, 1, 1}},
+        {"joint.enc.bias", {kJoint, 1, 1, 1}},
+        {"joint.joint_net.2.bias", {kVocabulary, 1, 1, 1}},
+    };
+    std::vector<Shape> eights = {
+        {"encoder.pre_encode.out", {4352, kModel}},
+        {"joint.pred", {kLstm, kJoint}},
+        {"joint.enc", {kModel, kJoint}},
+        {"joint.joint_net.2", {kJoint, kVocabulary}},
+    };
+    for (const char *index : {"0", "2", "3", "5", "6"}) {
+      const std::string name = std::string("encoder.pre_encode.conv.") + index;
+      const bool mixes = *index == '3' || *index == '6';
+      floats.push_back({name + ".weight", {mixes ? 1 : 3, mixes ? 1 : 3, mixes ? 256 : 1, 256}});
+      floats.push_back({name + ".bias", {256, 1, 1, 1}});
+    }
+    const std::string block = layer_name(0);
+    for (const char *name : {"norm_feed_forward1", "norm_self_att", "norm_conv",
+                             "conv.batch_norm", "norm_feed_forward2", "norm_out"}) {
+      floats.push_back({block + name + ".weight", {kModel, 1, 1, 1}});
+      floats.push_back({block + name + ".bias", {kModel, 1, 1, 1}});
+    }
+    floats.push_back({block + "self_attn.pos_bias_u", {kHead, kHeads, 1, 1}});
+    floats.push_back({block + "self_attn.pos_bias_v", {kHead, kHeads, 1, 1}});
+    floats.push_back({block + "conv.depthwise_conv.weight", {kKernel, 1, kModel, 1}});
+    for (const char *name : {"q", "k", "v", "out"}) {
+      eights.push_back({block + "self_attn.linear_" + name, {kModel, kModel}});
+    }
+    for (const char *name : {"feed_forward1", "feed_forward2"}) {
+      eights.push_back({block + name + ".linear1", {kModel, 4 * kModel}});
+      eights.push_back({block + name + ".linear2", {4 * kModel, kModel}});
+    }
+    eights.push_back({block + "conv.pointwise_conv1", {kModel, 2 * kModel}});
+    eights.push_back({block + "conv.pointwise_conv2", {kModel, kModel}});
+    for (int layer = 0; layer < kLayersLstm; layer++) {
+      const std::string of = "_l" + std::to_string(layer);
+      for (const char *name : {"ih", "hh"}) {
+        const std::string gates = std::string("decoder.prediction.dec_rnn.lstm.") + name + of;
+        eights.push_back({gates, {kLstm, 4 * kLstm}});
+        floats.push_back({gates + ".bias", {4 * kLstm, 1, 1, 1}});
+      }
+    }
+
+    weights = ggml_init({ggml_tensor_overhead() * floats.size(), nullptr, true});
+    backend = ggml_backend_cpu_init();
+    if (weights == nullptr || backend == nullptr) return false;
+    for (const Shape &shape : floats) {
+      tensors[shape.name] = ggml_new_tensor(weights, GGML_TYPE_F32, GGML_MAX_DIMS, shape.size);
+    }
+    weight_buffer = ggml_backend_alloc_ctx_tensors(weights, backend);
+    if (weight_buffer == nullptr) return false;
+    ggml_backend_buffer_clear(weight_buffer, 0);
+    for (const Shape &shape : eights) {
+      const int inputs = int(shape.size[0]), outputs = int(shape.size[1]);
+      const std::vector<StoredBlock> stored(size_t(inputs / merkur::kBlock) * size_t(outputs));
+      matrices[shape.name + ".weight"].pack(stored.data(), outputs, inputs);
+    }
+    return take_decoder();
   }
 
   bool take_floats(const std::string &name, int64_t size, std::vector<float> &out) const {
@@ -766,8 +843,7 @@ struct nemotron {
         wave[d + 1] = float(std::cos(angle));
       }
       for (int layer = 0; layer < kLayers; layer++) {
-        const std::string name =
-            "encoder.layers." + std::to_string(layer) + ".self_attn.linear_pos.weight";
+        const std::string name = layer_name(layer) + "self_attn.linear_pos.weight";
         float projected[kModel] = {};
         matrices.at(name).add_product(wave, projected, scratch_of[0]);
         float *to = static_cast<float *>(positions[layer]->data);
@@ -799,7 +875,7 @@ struct nemotron {
     }
     state_buffer = ggml_backend_alloc_ctx_tensors(state_context, backend);
     if (state_buffer == nullptr) return false;
-    project_positions();
+    if (!rehearsal) project_positions();
 
     const size_t nodes = 4096;
     ggml_init_params params = {
@@ -814,7 +890,7 @@ struct nemotron {
     ggml_set_input(mask_input);
     ggml_tensor *x = subsample(c, mel_input);
     for (int layer = 0; layer < kLayers; layer++) {
-      const std::string block = "encoder.layers." + std::to_string(layer) + ".";
+      const std::string block = layer_name(layer);
       x = feed_forward(c, x, block, "feed_forward1");
       x = attention(c, x, block, layer);
       x = convolution(c, x, block, layer);
@@ -1061,6 +1137,17 @@ nemotron *nemotron_load(nemotron_read read, void *context, int chunk, int thread
   model->threads = threads;
   Reader reader = {read, context};
   if (!model->load(reader) || !model->prepare()) return nullptr;
+  model->reset("", false);
+  return model.release();
+}
+
+nemotron *nemotron_rehearsal(int chunk, int threads) {
+  auto model = std::make_unique<nemotron>();
+  model->chunk = chunk;
+  model->threads = threads;
+  model->rehearsal = true;
+  model->pieces.assign(size_t(kVocabulary), Piece());
+  if (!model->blank_weights() || !model->prepare()) return nullptr;
   model->reset("", false);
   return model.release();
 }

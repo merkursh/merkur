@@ -1,6 +1,8 @@
 // The product nearly all of the streaming recogniser's time goes to: an 8-bit
-// matrix by a few vectors of floats, on WebAssembly's relaxed dot product, which
-// an ARM engine compiles to one SDOT.
+// matrix by a few vectors of floats. It is compiled twice: on WebAssembly's
+// relaxed dot product, which an ARM engine compiles to one SDOT, and, for a
+// browser without relaxed SIMD, on 16-bit products. The sums are of integers and
+// the build fuses no float operations, so both give the same floats.
 //
 // ggml's kernel takes one row and one vector at a time and pays a table lookup, a
 // conversion and a scale for every 32 products. Here eight rows are interleaved,
@@ -31,18 +33,29 @@ struct StoredBlock {
 };
 static_assert(sizeof(StoredBlock) == 34);
 
-// The same block of eight rows. Each run of 32 bytes is four values of each row.
+// How many values of a row lie side by side: what one lane of a product sums.
+#ifdef __wasm_relaxed_simd__
+constexpr int kRun = 4;
+#else
+constexpr int kRun = 2;
+#endif
+
+// The same block of eight rows: a run of each, then the next run of each.
 struct RowsBlock {
   float scales[kRows];
   int8_t values[kRows * kBlock];
 };
 static_assert(sizeof(RowsBlock) == 288);
 
-// A vector's block, quantised as Q8_0 is, its signs apart: the relaxed dot
-// product is the same on every processor only while one side fits seven bits.
+// A vector's block, quantised as Q8_0 is. The relaxed dot product takes its signs
+// apart: it is the same on every processor only while one side fits seven bits.
 struct VectorBlock {
+#ifdef __wasm_relaxed_simd__
   int8_t magnitudes[kBlock];
   int8_t signs[kBlock];  // -1 or 0
+#else
+  int8_t values[kBlock];
+#endif
   float scale;
 };
 
@@ -68,8 +81,12 @@ inline void quantise(const float *from, int blocks, VectorBlock *to, int stride)
       }
       const v128_t bytes = wasm_i8x16_narrow_i16x8(wasm_i16x8_narrow_i32x4(n[0], n[1]),
                                                    wasm_i16x8_narrow_i32x4(n[2], n[3]));
+#ifdef __wasm_relaxed_simd__
       wasm_v128_store(to->magnitudes + 16 * half, wasm_i8x16_abs(bytes));
       wasm_v128_store(to->signs + 16 * half, wasm_i8x16_shr(bytes, 7));
+#else
+      wasm_v128_store(to->values + 16 * half, bytes);
+#endif
     }
   }
 }
@@ -93,8 +110,8 @@ class Matrix {
         RowsBlock &block = packed_[size_t(row / kRows) * size_t(blocks_) + size_t(b)];
         const int lane = row % kRows;
         block.scales[lane] = ggml_fp16_to_fp32(stored->scale);
-        for (int i = 0; i < kBlock; i += 4) {
-          std::memcpy(block.values + kRows * i + 4 * lane, stored->values + i, 4);
+        for (int i = 0; i < kBlock; i += kRun) {
+          std::memcpy(block.values + kRows * i + kRun * lane, stored->values + i, kRun);
         }
       }
     }
@@ -112,13 +129,7 @@ class Matrix {
       const v128_t high_scales = wasm_v128_load(block->scales + 4);
       for (int v = 0; v < count; v++, vectors++) {
         v128_t a = wasm_i32x4_const_splat(0), c = a;
-        for (int i = 0; i < kBlock; i += 4) {
-          const v128_t sign = wasm_v128_load32_splat(vectors->signs + i);
-          const v128_t magnitude = wasm_v128_load32_splat(vectors->magnitudes + i);
-          const int8_t *values = block->values + kRows * i;
-          a = add_dots(a, wasm_v128_load(values), sign, magnitude);
-          c = add_dots(c, wasm_v128_load(values + 16), sign, magnitude);
-        }
+        for (int i = 0; i < kBlock; i += 4) add_dots(a, c, block->values + kRows * i, *vectors, i);
         const v128_t scale = wasm_f32x4_splat(vectors->scale);
         low[v] = add_scaled(low[v], a, wasm_f32x4_mul(low_scales, scale));
         high[v] = add_scaled(high[v], c, wasm_f32x4_mul(high_scales, scale));
@@ -142,10 +153,35 @@ class Matrix {
   }
 
  private:
-  static v128_t add_dots(v128_t sum, v128_t values, v128_t sign, v128_t magnitude) {
-    const v128_t negated = wasm_i8x16_sub(wasm_v128_xor(values, sign), sign);
-    return wasm_i32x4_relaxed_dot_i8x16_i7x16_add(negated, magnitude, sum);
+  // Adds the dot products of four values of each row, `values`, with the
+  // vector's from `i` on: rows 0 to 3 to `low` and 4 to 7 to `high`.
+#ifdef __wasm_relaxed_simd__
+  static void add_dots(v128_t &low, v128_t &high, const int8_t *values, const VectorBlock &vector,
+                       int i) {
+    const v128_t sign = wasm_v128_load32_splat(vector.signs + i);
+    const v128_t magnitude = wasm_v128_load32_splat(vector.magnitudes + i);
+    const auto add = [&](v128_t sum, const int8_t *from) {
+      const v128_t negated = wasm_i8x16_sub(wasm_v128_xor(wasm_v128_load(from), sign), sign);
+      return wasm_i32x4_relaxed_dot_i8x16_i7x16_add(negated, magnitude, sum);
+    };
+    low = add(low, values);
+    high = add(high, values + 16);
   }
+#else
+  static void add_dots(v128_t &low, v128_t &high, const int8_t *values, const VectorBlock &vector,
+                       int i) {
+    const v128_t first = wasm_v128_load(values), second = wasm_v128_load(values + 16);
+    const v128_t x = wasm_v128_load16_splat(vector.values + i);
+    const v128_t y = wasm_v128_load16_splat(vector.values + i + 2);
+    // Two products of 8-bit values, the vector's at most 127, fit 16 bits.
+    low = wasm_i32x4_add(low, wasm_i32x4_extadd_pairwise_i16x8(wasm_i16x8_add(
+                                  wasm_i16x8_extmul_low_i8x16(first, x),
+                                  wasm_i16x8_extmul_low_i8x16(second, y))));
+    high = wasm_i32x4_add(high, wasm_i32x4_extadd_pairwise_i16x8(wasm_i16x8_add(
+                                    wasm_i16x8_extmul_high_i8x16(first, x),
+                                    wasm_i16x8_extmul_high_i8x16(second, y))));
+  }
+#endif
 
   static v128_t add_scaled(v128_t total, v128_t sum, v128_t scale) {
     return wasm_f32x4_add(total, wasm_f32x4_mul(wasm_f32x4_convert_i32x4(sum), scale));

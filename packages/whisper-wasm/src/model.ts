@@ -19,11 +19,9 @@ export const VOICE_TIERS: readonly VoiceTier[] = ['small', 'medium', 'large'];
 /** A recogniser, and what the voice worker runs it with. */
 export interface VoiceRecogniser extends VoiceModel {
   /**
-   * `whisper`, whisper.cpp in every browser, over a window of the utterance,
-   * which its model must be fine-tuned for (FUTO's whisper-acft: a stock decoder
-   * over a shortened window repeats itself); or `streaming`, the recogniser of
-   * `src/nemotron.cpp`, only where the browser has relaxed SIMD
-   * (`runsStreaming`).
+   * `whisper`, whisper.cpp over a window of the utterance, which its model must be
+   * fine-tuned for (FUTO's whisper-acft: a stock decoder over a shortened window
+   * repeats itself); or `streaming`, the recogniser of `src/nemotron.cpp`.
    */
   readonly engine: VoiceEngine;
 }

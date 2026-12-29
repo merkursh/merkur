@@ -20,6 +20,14 @@ EMSCRIPTEN_KEEPALIVE int merkur_stream_load(int threads) {
   return g_stream == NULL ? -1 : 0;
 }
 
+// Stands in for the model without its file, to time a chunk on this device.
+// Returns as `merkur_stream_load` does.
+EMSCRIPTEN_KEEPALIVE int merkur_stream_rehearse(int threads) {
+  nemotron_free(g_stream);
+  g_stream = nemotron_rehearsal(MERKUR_STREAM_CHUNK, threads);
+  return g_stream == NULL ? -1 : 0;
+}
+
 EMSCRIPTEN_KEEPALIVE int merkur_stream_step(void) {
   return g_stream == NULL ? -1 : nemotron_step(g_stream);
 }

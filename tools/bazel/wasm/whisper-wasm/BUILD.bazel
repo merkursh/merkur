@@ -33,6 +33,7 @@ _WHISPER_FUNCTIONS = _SPEECH_FUNCTIONS + [
 
 _STREAMING_FUNCTIONS = _SPEECH_FUNCTIONS + [
     "_merkur_stream_load",
+    "_merkur_stream_rehearse",
     "_merkur_stream_step",
     "_merkur_stream_reset",
     "_merkur_stream_feed",
@@ -101,9 +102,10 @@ cc_binary(
 )
 
 # The streaming recogniser's module: `nemotron.cpp` on the same ggml, with whisper.cpp for Silero.
-# Its own module because it is compiled for relaxed SIMD, which a browser without it refuses whole.
-cc_binary(
-    name = "streaming-wasm.js",
+# Built twice, for relaxed SIMD's dot product (`product.h`) and without it: a browser that lacks
+# relaxed SIMD refuses a module that uses it whole. Both write the same transcripts.
+[cc_binary(
+    name = name + "-wasm.js",
     srcs = [
         "//packages/whisper-wasm:src/nemotron.cpp",
         "//packages/whisper-wasm:src/nemotron.h",
@@ -113,16 +115,18 @@ cc_binary(
         "//packages/whisper-wasm:src/stream.c",
     ],
     conlyopts = ["-std=gnu11"],
-    copts = COPTS + ["-mrelaxed-simd"],
+    copts = COPTS + simd,
     cxxopts = CXXOPTS,
     features = ["-precise_long_double_printf"],
-    linkopts = _LINKOPTS + [
-        "-mrelaxed-simd",
+    linkopts = _LINKOPTS + simd + [
         "-sMAXIMUM_MEMORY=1GB",
         "-sEXPORTED_FUNCTIONS=" + ",".join(_STREAMING_FUNCTIONS),
     ],
     deps = ["@whisper_cpp//:whisper"],
-)
+) for name, simd in {
+    "streaming": [],
+    "streaming-relaxed": ["-mrelaxed-simd"],
+}.items()]
 
 [wasm_cc_binary(
     name = "pkg_" + name,
@@ -136,13 +140,15 @@ cc_binary(
 ) for name in [
     "whisper",
     "streaming",
+    "streaming-relaxed",
 ]]
 
-# The package as `packages/whisper-wasm/package.json` exports it, `pkg/`: both modules.
+# The package as `packages/whisper-wasm/package.json` exports it, `pkg/`: every module.
 filegroup(
     name = "pkg",
     srcs = [
         ":pkg_streaming",
+        ":pkg_streaming-relaxed",
         ":pkg_whisper",
     ],
 )

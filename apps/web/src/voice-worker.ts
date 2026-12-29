@@ -22,15 +22,22 @@ import {
   type VoiceRecogniser,
 } from '@merkur/whisper-wasm/model';
 import type { ModelSource, SpeechGate } from '@merkur/whisper-wasm/speech';
-import { createStreamingRuntime } from '@merkur/whisper-wasm/streaming';
+import {
+  createStreamingRuntime,
+  hasRelaxedSimd,
+  type StreamingRuntime,
+} from '@merkur/whisper-wasm/streaming';
 import { pcmChannelFrom } from './voice/pcm-channel';
 import { WHISPER_SAMPLE_RATE } from './voice/resampler';
 import { createStreamingDecoder } from './voice/streaming-decoder';
 import type { DecoderSink, VoiceDecoder } from './voice/utterance-loop';
 import { createWhisperDecoder } from './voice/voice-decoder';
 import { VOICE_MODEL_LOCK } from './voice/voice-model-protocol';
+import { keepsUpWithSpeech } from './voice/voice-rehearsal';
 import type {
   MainToVoiceWorker,
+  RehearsalResult,
+  RehearseCommand,
   UtteranceContext,
   VoiceWorkerToMain,
 } from './voice/voice-worker-protocol';
@@ -113,6 +120,17 @@ const SINK: DecoderSink = {
   final: (utterance, fixed, tail) => post({ kind: 'final', utterance, fixed, tail }),
 };
 
+/** `module`, the build this browser runs (`compileEngine`), with that build's own script. */
+async function startStreaming(
+  module: WebAssembly.Module,
+  threads: number,
+): Promise<StreamingRuntime> {
+  const { default: factory } = hasRelaxedSimd()
+    ? await import('@merkur/whisper-wasm/pkg-streaming-relaxed')
+    : await import('@merkur/whisper-wasm/pkg-streaming');
+  return createStreamingRuntime(factory, module, threads);
+}
+
 /**
  * Each engine's decoder, its models loaded and warm. The warm decode, of
  * silence, compiles nothing (the module is compiled) but faults in the weights
@@ -140,8 +158,7 @@ const DECODERS: Record<VoiceEngine, (command: InitCommand) => Promise<VoiceDecod
   },
 
   async streaming({ settings, module, tier, channel }) {
-    const factory = (await import('@merkur/whisper-wasm/pkg-streaming')).default;
-    const runtime = await createStreamingRuntime(factory, module, settings.finalThreads);
+    const runtime = await startStreaming(module, settings.finalThreads);
     await loadModels(runtime, VOICE_RECOGNISERS[tier]);
     runtime.open('', false);
     runtime.finish(0, settings.finalThreads);
@@ -165,10 +182,27 @@ async function init(command: InitCommand): Promise<void> {
   active.run().catch(() => post({ kind: 'failed', reason: 'decode' }));
 }
 
-self.onmessage = (event: MessageEvent<MainToVoiceWorker>): void => {
+async function rehearse({ module, settings }: RehearseCommand): Promise<void> {
+  let result: RehearsalResult;
+  try {
+    const runtime = await startStreaming(module, settings.finalThreads);
+    runtime.rehearse();
+    const keepsUp = keepsUpWithSpeech(runtime, settings.partialThreads, () => performance.now());
+    result = { kind: 'rehearsed', keepsUp };
+  } catch {
+    result = { kind: 'failed' };
+  }
+  self.postMessage(result);
+}
+
+self.onmessage = (event: MessageEvent<MainToVoiceWorker | RehearseCommand>): void => {
   const command = event.data;
   if (command.kind === 'init') {
     void init(command);
+    return;
+  }
+  if (command.kind === 'rehearse') {
+    void rehearse(command);
     return;
   }
   const { utterance, context } = command;

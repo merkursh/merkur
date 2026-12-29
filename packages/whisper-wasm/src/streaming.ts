@@ -1,8 +1,9 @@
 /**
  * The voice worker's handle on the streaming recogniser (`src/nemotron.cpp`),
- * compiled with Emscripten (relaxed SIMD, pthreads) into `pkg/streaming-wasm.js`
- * + `.wasm`. Each sample is encoded once, as it arrives; the module's realm and
- * its speech gate are `speech.ts`.
+ * compiled with Emscripten and pthreads into `pkg/streaming-wasm.js` + `.wasm`
+ * and, for relaxed SIMD, `pkg/streaming-relaxed-wasm.js` + `.wasm`: the same
+ * transcripts, sooner. Each sample is encoded once, as it arrives; the module's
+ * realm and its speech gate are `speech.ts`.
  */
 
 import {
@@ -16,6 +17,7 @@ import {
 
 export interface StreamingModule extends SpeechModule {
   _merkur_stream_load(threads: number): number;
+  _merkur_stream_rehearse(threads: number): number;
   _merkur_stream_step(): number;
   _merkur_stream_reset(words: number, command: number): void;
   _merkur_stream_feed(samples: number, threads: number): number;
@@ -29,6 +31,11 @@ export interface StreamingModule extends SpeechModule {
 export interface StreamingRuntime extends SpeechGate {
   /** Stream the model in. Throws when the module rejects it. */
   load(source: ModelSource): void;
+  /**
+   * Stand in for the model without its file: audio is heard at the model's own
+   * cost, and the text means nothing. Throws when the device has no room for it.
+   */
+  rehearse(): void;
   /** The samples of one chunk: feeding this many runs the encoder about once. */
   step(): number;
   /**
@@ -52,11 +59,11 @@ export interface StreamingRuntime extends SpeechGate {
 }
 
 /**
- * Whether this browser runs the module: WebAssembly's relaxed SIMD, whose dot
- * product is most of the recogniser's work. A module of one function,
- * `i32x4.relaxed_dot_i8x16_i7x16_add_s` over three constants.
+ * Whether this browser has WebAssembly's relaxed SIMD, whose dot product is most
+ * of the recogniser's work, and so which of the two builds it runs. A module of
+ * one function, `i32x4.relaxed_dot_i8x16_i7x16_add_s` over three constants.
  */
-export function runsStreaming(): boolean {
+export function hasRelaxedSimd(): boolean {
   // biome-ignore format: a line per section
   return WebAssembly.validate(new Uint8Array([
     0, 97, 115, 109, 1, 0, 0, 0,
@@ -85,6 +92,9 @@ export async function createStreamingRuntime(
     ...speech.gate,
     load(source) {
       speech.loading(source, () => module._merkur_stream_load(threads), 'model');
+    },
+    rehearse() {
+      check(module._merkur_stream_rehearse(threads), 'rehearse');
     },
     step: () => check(module._merkur_stream_step(), 'load'),
     open(words, command) {

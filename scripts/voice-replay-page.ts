@@ -16,6 +16,7 @@ import {
   type VoiceModel,
   type VoiceTier,
 } from '@merkur/whisper-wasm/model';
+import { hasRelaxedSimd } from '@merkur/whisper-wasm/streaming';
 import {
   createBrowserCaptureGraph,
   createVoiceController,
@@ -78,7 +79,9 @@ const compiled = new Map<VoiceEngine, Promise<WebAssembly.Module>>();
 function compileEngine(engine: VoiceEngine): Promise<WebAssembly.Module> {
   let module = compiled.get(engine);
   if (module === undefined) {
-    module = WebAssembly.compileStreaming(fetch(`/${engine}-wasm.wasm`));
+    // As `voice-browser.ts`: the build this browser runs, which the worker takes the script of.
+    const name = engine === 'streaming' && hasRelaxedSimd() ? 'streaming-relaxed' : engine;
+    module = WebAssembly.compileStreaming(fetch(`/${name}-wasm.wasm`));
     compiled.set(engine, module);
   }
   return module;

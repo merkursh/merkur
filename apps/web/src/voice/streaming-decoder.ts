@@ -49,7 +49,10 @@ export interface StreamingSettings {
   readonly finalThreads: number;
 }
 
-export type StreamingDecoderRuntime = Omit<StreamingRuntime, 'load' | 'loadVad' | 'free'>;
+export type StreamingDecoderRuntime = Omit<
+  StreamingRuntime,
+  'load' | 'loadVad' | 'rehearse' | 'free'
+>;
 
 interface Progress {
   readonly id: number;

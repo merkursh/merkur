@@ -143,23 +143,26 @@ async function loadCorpus(
   return clips;
 }
 
-/** `@merkur/whisper-wasm/pkg` and `/pkg-streaming` are served beside the bundles, where their pthreads find them. */
+/** The modules' scripts, served beside the bundles, where their pthreads find them. */
+const VOICE_MODULES = new Map([
+  ['@merkur/whisper-wasm/pkg', 'whisper-wasm'],
+  ['@merkur/whisper-wasm/pkg-streaming', 'streaming-wasm'],
+  ['@merkur/whisper-wasm/pkg-streaming-relaxed', 'streaming-relaxed-wasm'],
+]);
+
 const voicePkg: BunPlugin = {
   name: 'whisper-pkg',
   setup(build) {
-    build.onResolve({ filter: /^@merkur\/whisper-wasm\/pkg(-streaming)?$/ }, (args) => ({
-      path: args.path.endsWith('-streaming') ? './streaming-wasm.js' : './whisper-wasm.js',
-      external: true,
-    }));
+    build.onResolve({ filter: /^@merkur\/whisper-wasm\/pkg/ }, (args) => {
+      const name = VOICE_MODULES.get(args.path);
+      return name === undefined ? undefined : { path: `./${name}.js`, external: true };
+    });
   },
 };
 
-const VOICE_MODULE_FILES = new Set([
-  '/whisper-wasm.js',
-  '/whisper-wasm.wasm',
-  '/streaming-wasm.js',
-  '/streaming-wasm.wasm',
-]);
+const VOICE_MODULE_FILES = new Set(
+  [...VOICE_MODULES.values()].flatMap((name) => [`/${name}.js`, `/${name}.wasm`]),
+);
 
 async function bundle(): Promise<Map<string, string>> {
   const result = await Bun.build({

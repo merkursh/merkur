@@ -13,6 +13,8 @@
     "./speech": "./src/speech.ts",
     "./streaming": "./src/streaming.ts",
     "./pkg-streaming": "./pkg/streaming-wasm.js",
-    "./pkg-streaming/wasm": "./pkg/streaming-wasm.wasm"
+    "./pkg-streaming/wasm": "./pkg/streaming-wasm.wasm",
+    "./pkg-streaming-relaxed": "./pkg/streaming-relaxed-wasm.js",
+    "./pkg-streaming-relaxed/wasm": "./pkg/streaming-relaxed-wasm.wasm"
   }
 }

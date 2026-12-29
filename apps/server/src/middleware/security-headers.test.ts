@@ -178,15 +178,21 @@ describe('security headers', () => {
     mkdirSync(path.join(dist, 'assets'));
     writeFileSync(path.join(dist, 'assets', 'whisper-wasm-B-Y03Ake.js'), '');
     writeFileSync(path.join(dist, 'assets', 'streaming-wasm-Cq9xZ1aB.js'), '');
+    writeFileSync(path.join(dist, 'assets', 'streaming-relaxed-wasm-Dk2mR7pQ.js'), '');
     writeFileSync(path.join(dist, 'assets', 'transport-worker-DMToEl7V.js'), '');
     const policy = assetContentSecurityPolicies(dist, 'https://merkur.test');
     const worker = policy('/assets/voice-worker-DMToEl7V.js') ?? '';
     expect(directive(worker, 'connect-src')).toBe("connect-src 'none'");
     expect(directive(worker, 'worker-src').split(' ').slice(1).sort()).toEqual([
+      'https://merkur.test/assets/streaming-relaxed-wasm-Dk2mR7pQ.js',
       'https://merkur.test/assets/streaming-wasm-Cq9xZ1aB.js',
       'https://merkur.test/assets/whisper-wasm-B-Y03Ake.js',
     ]);
-    for (const module of ['whisper-wasm-B-Y03Ake.js', 'streaming-wasm-Cq9xZ1aB.js']) {
+    for (const module of [
+      'whisper-wasm-B-Y03Ake.js',
+      'streaming-wasm-Cq9xZ1aB.js',
+      'streaming-relaxed-wasm-Dk2mR7pQ.js',
+    ]) {
       const pthread = policy(`/assets/${module}`) ?? '';
       expect(directive(pthread, 'connect-src')).toBe("connect-src 'none'");
       expect(directive(pthread, 'worker-src')).toBe("worker-src 'none'");
@@ -201,6 +207,7 @@ describe('security headers', () => {
     expect(isVoiceRealmAssetPath('/assets/voice-worker-DMToEl7V.js')).toBe(true);
     expect(isVoiceRealmAssetPath('/assets/whisper-wasm-B-Y03Ake.js')).toBe(true);
     expect(isVoiceRealmAssetPath('/assets/streaming-wasm-Cq9xZ1aB.js')).toBe(true);
+    expect(isVoiceRealmAssetPath('/assets/streaming-relaxed-wasm-Dk2mR7pQ.js')).toBe(true);
     expect(isVoiceRealmAssetPath('/assets/voice-worker-DMToEl7V.js.map')).toBe(false);
     expect(isVoiceRealmAssetPath('/assets/terminal-worker-B-Y03Ake.js')).toBe(false);
     expect(isVoiceRealmAssetPath('/assets/transport-worker-DMToEl7V.js')).toBe(false);

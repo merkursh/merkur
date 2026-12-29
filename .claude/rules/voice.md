@@ -15,7 +15,8 @@ the device, and that is enforced, not intended.
 
 - Never use the Web Speech API, and never send audio, transcripts or prompt text anywhere:
   not to the server, the daemon, telemetry, logs or the WebTransport session.
-- The voice worker and both recogniser modules (`whisper-wasm`, `streaming-wasm`) are served with `connect-src 'none'` (`VOICE_REALM_ASSET_PATTERN` in
+- The voice worker and every recogniser module (`whisper-wasm`, `streaming-wasm`,
+  `streaming-relaxed-wasm`) are served with `connect-src 'none'` (`VOICE_REALM_ASSET_PATTERN` in
   `apps/server/src/http/web-ui.ts`). A renamed entry or a
   new realm that holds audio must match it; only `voice-model-worker.ts` touches the
   network, and it never sees audio.
@@ -50,12 +51,19 @@ the device, and that is enforced, not intended.
 - The shim's encoder window is the utterance's, sound only with a model fine-tuned for it (FUTO's
   whisper-acft); a stock Whisper model there repeats itself. Measure a new model with
   `scripts/run-voice-replay.ts --tier`.
-- Three tiers, Small and Medium (Whisper, every browser) and Large (the streaming recogniser,
-  relaxed SIMD required); one tier is installed at a time, and each names its engine
-  (`VOICE_RECOGNISERS`). Large has no build without relaxed SIMD: where the browser lacks it
-  (`runsStreaming`) it is unavailable, with the reason.
+- Three tiers, Small and Medium (Whisper) and Large (the streaming recogniser); one tier is
+  installed at a time, and each names its engine (`VOICE_RECOGNISERS`). Every browser runs all
+  three: the streaming module is built with relaxed SIMD and without, and `hasRelaxedSimd` picks
+  the module on the main thread and its script in the worker, which must agree.
+- The recommended size is measured on the device (`recommendedVoiceTier`): Large where the
+  recogniser, on blank weights, computes a chunk before the next is said, else Small. Never infer
+  it from the user agent, the core count or the memory. A change to `nemotron.cpp`'s graph or
+  weights changes `blank_weights` with it; time both on one machine.
 - `product.h` splits signs from magnitudes so the relaxed dot product, whose out-of-range
-  results differ between machines, gives the same answer on all of them. Keep it that way.
+  results differ between machines, gives the same answer on all of them. Its two forms sum the
+  same integers, and `-ffp-contract=off` keeps relaxed SIMD's fused multiply-add out, so both
+  builds write the same transcripts. Keep it that way, and compare them on identical audio: a
+  replay's audio is captured in real time and differs from run to run.
 - The models (each tier's recogniser and the VAD, `VOICE_MODELS`) are pinned by SHA-256 in
   `packages/whisper-wasm/src/model.ts` and `MODULE.bazel`; the build, the dev server and the
   browser all verify them, and a tier installs as one set behind one marker. They stay out

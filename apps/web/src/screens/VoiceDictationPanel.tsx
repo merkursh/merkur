@@ -1,12 +1,6 @@
 import { OUT_EASE } from '@merkur/quicksilver/motion';
 import { COLORS, UI_STACK } from '@merkur/quicksilver/tokens';
-import {
-  VOICE_RECOGNISERS,
-  VOICE_TIERS,
-  type VoiceTier,
-  voiceModelSetBytes,
-} from '@merkur/whisper-wasm/model';
-import { runsStreaming } from '@merkur/whisper-wasm/streaming';
+import { VOICE_TIERS, type VoiceTier, voiceModelSetBytes } from '@merkur/whisper-wasm/model';
 import { animate } from 'motion';
 import {
   type Accessor,
@@ -31,6 +25,7 @@ import { createOwnedAnimationFrame } from '../lib/owned-scheduled-callback';
 import { rovingFocus } from '../lib/roving-focus';
 import { ABANDONED, type Answer, createSubmission, DONE, refused } from '../lib/submission';
 import { layoutTranscript } from '../voice/transcript-layout';
+import { recommendedVoiceTier } from '../voice/voice-browser';
 import type { VoiceFailure } from '../voice/voice-controller';
 import type { Dictation, DictationView } from '../voice/voice-dictation';
 import {
@@ -521,14 +516,14 @@ function tierMegabytes(tier: VoiceTier): number {
   return megabytes(voiceModelSetBytes(tier));
 }
 
-/** The size chosen until the user picks: the most accurate one every browser runs. */
-const OFFERED_TIER: VoiceTier = 'medium';
+/** The size this device runs best, once it has been measured; null when it could not be. */
+type Recommendation = VoiceTier | 'checking' | null;
 
-const STREAMING_RUNS = runsStreaming();
-
-/** A size whose engine this browser cannot run. */
-function unavailable(tier: VoiceTier): boolean {
-  return VOICE_RECOGNISERS[tier].engine === 'streaming' && !STREAMING_RUNS;
+function createRecommendation(): Accessor<Recommendation> {
+  const [recommendation] = createSignal<Recommendation>(() => recommendedVoiceTier(), {
+    loadingValue: 'checking',
+  });
+  return recommendation;
 }
 
 /** What the sheet draws until the device has answered. */
@@ -546,7 +541,8 @@ function partOf(status: VoiceModelStatus, tier: VoiceTier): number {
  */
 function createModelDownload() {
   const [received, setReceived] = createSignal(0);
-  const [tier, setTier] = createSignal<VoiceTier>(OFFERED_TIER);
+  /** The size of the last download, which every `install` sets first. */
+  const [tier, setTier] = createSignal<VoiceTier>('small');
   const submission = createSubmission(async (next: VoiceTier): Promise<Answer<ModelFailure>> => {
     const result = await installVoiceModel(next, setReceived);
     if (result.ok) return DONE;
@@ -566,11 +562,13 @@ function createModelDownload() {
 type ModelDownload = ReturnType<typeof createModelDownload>;
 
 /**
- * The size to download, and its download. While the model downloads the button
- * is its progress bar and stops it: the track covers the button's own fill, and
- * the bar is a transform, so it glides from one reported step to the next
- * without layout. A download that ended early is continued, and says how much
- * of it is here.
+ * The size to download, and its download. The one this device runs best is
+ * chosen until the user picks. While that is being measured nothing is, so what
+ * a press downloads never changes under the finger; a pick does not wait for it.
+ * While the model downloads the button is its progress bar and stops it: the
+ * track covers the button's own fill, and the bar is a transform, so it glides
+ * from one reported step to the next without layout. A download that ended early
+ * is continued, and says how much of it is here.
  */
 const ModelOffer: Component<{
   readonly download: ModelDownload;
@@ -579,12 +577,25 @@ const ModelOffer: Component<{
   const [status] = createSignal<VoiceModelStatus>(() => voiceModelStatus(), {
     loadingValue: ASSUMED_STATUS,
   });
+  const recommendation = createRecommendation();
   const [picked, setPicked] = createSignal<VoiceTier | null>(null);
   const downloading = (): boolean => props.download.submission.pending();
-  const tier = (): VoiceTier =>
-    downloading() ? props.download.tier() : (picked() ?? status().part?.tier ?? OFFERED_TIER);
-  const received = (): number =>
-    downloading() ? props.download.received() : partOf(status(), tier());
+  const tier = (): VoiceTier | null => {
+    if (downloading()) return props.download.tier();
+    const best = recommendation();
+    return picked() ?? status().part?.tier ?? (best === 'checking' ? null : best);
+  };
+  const received = (): number => {
+    if (downloading()) return props.download.received();
+    const chosen = tier();
+    return chosen === null ? 0 : partOf(status(), chosen);
+  };
+  /** The share of the chosen set that is here. */
+  const share = (): number => {
+    const chosen = tier();
+    return chosen === null ? 0 : received() / voiceModelSetBytes(chosen);
+  };
+  const checking = (): boolean => tier() === null && recommendation() === 'checking';
 
   async function start(next: VoiceTier): Promise<void> {
     const answer = await props.download.install(next, partOf(status(), next));
@@ -600,7 +611,9 @@ const ModelOffer: Component<{
   });
 
   const label = (): string => {
-    const total = tierMegabytes(tier());
+    const chosen = tier();
+    if (chosen === null) return checking() ? 'Checking this device…' : 'Choose a size';
+    const total = tierMegabytes(chosen);
     if (downloading()) return `Stop · ${megabytes(received())} of ${total} MB`;
     return received() > 0
       ? `Continue · ${megabytes(received())} of ${total} MB`
@@ -629,7 +642,6 @@ const ModelOffer: Component<{
               name="voice-model-size"
               layout="padded"
               selected={tier() === choice}
-              unavailable={unavailable(choice)}
               describedBy={`voice-size-${choice}-note`}
               onSelect={() => {
                 if (!downloading()) setPicked(choice);
@@ -641,8 +653,14 @@ const ModelOffer: Component<{
               <span class="block text-[12px] tabular-nums text-body">
                 {tierMegabytes(choice)} MB
               </span>
-              <span id={`voice-size-${choice}-note`} class="block text-[11.5px] text-meta">
-                {unavailable(choice) ? 'Needs an update' : TIER_NOTE[choice]}
+              <span
+                id={`voice-size-${choice}-note`}
+                class={[
+                  'block text-[11.5px]',
+                  recommendation() === choice ? 'text-accentink' : 'text-meta',
+                ]}
+              >
+                {recommendation() === choice ? 'Recommended' : TIER_NOTE[choice]}
               </span>
             </ChoiceTile>
           )}
@@ -651,10 +669,12 @@ const ModelOffer: Component<{
       <button
         type="button"
         class="btn-primary h-11 overflow-hidden"
-        aria-busy={ariaBool(downloading())}
+        aria-disabled={ariaBool(tier() === null)}
+        aria-busy={ariaBool(downloading() || checking())}
         onClick={() => {
+          const chosen = tier();
           if (downloading()) stopVoiceModelInstall();
-          else void start(tier());
+          else if (chosen !== null) void start(chosen);
         }}
       >
         <span aria-hidden="true" hidden={!downloading()} class="absolute inset-0 bg-raised" />
@@ -662,7 +682,7 @@ const ModelOffer: Component<{
           aria-hidden="true"
           hidden={!downloading()}
           class="absolute inset-0 origin-left bg-accent transition-transform duration-200 ease-linear motion-reduce:transition-none"
-          style={{ transform: `scaleX(${received() / voiceModelSetBytes(tier())})` }}
+          style={{ transform: `scaleX(${share()})` }}
         />
         <span class="relative tabular-nums">{label()}</span>
       </button>
@@ -734,21 +754,30 @@ const ROW_INSTALL_FAILURE: Record<ModelFailure, string> = {
   storage: 'Not enough storage.',
 };
 const ROW_FAILURES = [ROW_REMOVE_FAILURE, ...Object.values(ROW_INSTALL_FAILURE)];
-const UNAVAILABLE_ID = 'voice-model-unavailable';
+
+const RECOMMENDATION_ID = 'voice-model-recommendation';
+
+function recommendationText(recommendation: Recommendation): string {
+  if (recommendation === 'checking') return 'Checking which size this device runs best…';
+  if (recommendation === null) return 'Could not check which size this device runs best.';
+  return recommendation === 'large'
+    ? 'Large is recommended: this device keeps up with it.'
+    : `${TIER_NAME[recommendation]} is recommended: this device is too slow for Large.`;
+}
 
 /**
  * Keyboard settings' voice model row: which size is on this device, the three
  * sizes to choose from, and the way to take it off. Device state, outside the
  * account's keyboard settings; the terminal's keyboard rechecks it each time it
  * is shown. Choosing a size downloads it beside the one installed, which keeps
- * working until the new one is verified and then makes way for it. Large needs
- * relaxed SIMD and is unavailable, with the reason, where this browser lacks
- * it. A download the keyboard's offer started is joined, not doubled. A stopped
- * or interrupted one keeps what arrived: its size continues it, and Remove
- * takes it off.
+ * working until the new one is verified and then makes way for it. The line under
+ * the sizes names the one this device runs best. A download the keyboard's offer
+ * started is joined, not doubled. A stopped or interrupted one keeps what
+ * arrived: its size continues it, and Remove takes it off.
  */
 export const VoiceModelRow: Component = () => {
   const [status, setStatus] = createOptimistic(() => voiceModelStatus());
+  const recommendation = createRecommendation();
   const installed = (): VoiceTier | null => status().installed;
   const { received, tier: downloadingTier, submission: download, install } = createModelDownload();
   const removal = createSubmission(
@@ -858,13 +887,10 @@ export const VoiceModelRow: Component = () => {
                 data-roving-item=""
                 data-voice-tier={tier}
                 aria-pressed={ariaBool(installed() === tier)}
-                aria-disabled={ariaBool(busy() || unavailable(tier))}
+                aria-disabled={ariaBool(busy())}
                 aria-busy={ariaBool(download.pending() && downloadingTier() === tier)}
-                aria-describedby={unavailable(tier) ? UNAVAILABLE_ID : undefined}
-                onClick={() => {
-                  if (unavailable(tier)) return;
-                  void choose(tier);
-                }}
+                aria-describedby={recommendation() === tier ? RECOMMENDATION_ID : undefined}
+                onClick={() => void choose(tier)}
                 class={[
                   'focusable flex cursor-pointer flex-col items-center rounded-sm border border-solid py-2 [@media(pointer:coarse)]:min-h-11 aria-disabled:cursor-default',
                   installed() === tier
@@ -878,11 +904,9 @@ export const VoiceModelRow: Component = () => {
             )}
           </For>
         </div>
-        <Show when={!STREAMING_RUNS}>
-          <p id={UNAVAILABLE_ID} class="mt-1 w-full text-[12px] text-meta">
-            Large needs iOS 27.3, Chrome 114 or Firefox 146.
-          </p>
-        </Show>
+        <p id={RECOMMENDATION_ID} class="mt-1 w-full text-[12px] text-meta">
+          {recommendationText(recommendation())}
+        </p>
       </Loading>
     </div>
   );

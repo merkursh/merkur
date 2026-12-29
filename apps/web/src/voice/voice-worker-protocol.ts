@@ -46,6 +46,21 @@ export type MainToVoiceWorker =
   /** Every utterance's context, sent as it opens; no decode runs before it arrives. */
   | { readonly kind: 'context'; readonly utterance: number; readonly context: UtteranceContext };
 
+/**
+ * The one message of a worker started to find out whether this device keeps up
+ * with speech on the streaming recogniser, whose module this is. No model, audio
+ * or text is involved.
+ */
+export interface RehearseCommand {
+  readonly kind: 'rehearse';
+  readonly module: WebAssembly.Module;
+  readonly settings: VoiceWorkerSettings;
+}
+
+/** Its one answer; `failed` says nothing about the device's speed. */
+export type RehearsalResult =
+  { readonly kind: 'rehearsed'; readonly keepsUp: boolean } | { readonly kind: 'failed' };
+
 export type VoiceWorkerToMain =
   /** The model is resident and warm. */
   | { readonly kind: 'ready' }

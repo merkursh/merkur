@@ -20,6 +20,9 @@ typedef size_t (*nemotron_read)(void *context, void *output, size_t size);
 // was trained for. `threads` is the most a call may ask for. NULL when the file is
 // not this model or does not fit.
 struct nemotron *nemotron_load(nemotron_read read, void *context, int chunk, int threads);
+// The same without the model's file, to time it on a device: it hears audio at the
+// model's own cost, and its text means nothing.
+struct nemotron *nemotron_rehearsal(int chunk, int threads);
 void nemotron_free(struct nemotron *model);
 
 // The samples of one chunk: feeding this many runs the encoder about once.

@@ -5183,7 +5183,6 @@ MODULES = {
             "//packages/quicksilver:src/motion.ts.module",
             "//packages/quicksilver:src/tokens.ts.module",
             "//packages/whisper-wasm:src/model.ts.module",
-            "//packages/whisper-wasm:src/streaming.ts.module",
             ":package.json.module",
             ":src/components/ChoiceTile.tsx.module",
             ":src/components/MessageSlot.tsx.module",
@@ -5194,6 +5193,7 @@ MODULES = {
             ":src/lib/roving-focus.ts.module",
             ":src/lib/submission.ts.module",
             ":src/voice/transcript-layout.ts.module",
+            ":src/voice/voice-browser.ts.module",
             ":src/voice/voice-model-client.ts.module",
             ":tsconfig.json.module",
         ],
@@ -6393,6 +6393,7 @@ MODULES = {
             ":src/voice/streaming-decoder.ts.module",
             ":src/voice/voice-decoder.ts.module",
             ":src/voice/voice-model-protocol.ts.module",
+            ":src/voice/voice-rehearsal.ts.module",
             ":tsconfig.json.module",
         ],
         "src/voice/pcm-channel.test.ts": [
@@ -6444,6 +6445,7 @@ MODULES = {
         ],
         "src/voice/voice-browser.ts": [
             "//packages/whisper-wasm:pkg_files",
+            "//packages/whisper-wasm:src/streaming.ts.module",
             ":package.json.module",
             ":src/voice-worker.ts.module",
             ":src/voice/voice-capture-worklet.ts.module",
@@ -6519,6 +6521,16 @@ MODULES = {
         ],
         "src/voice/voice-model-protocol.ts": [
             ":package.json.module",
+            ":tsconfig.json.module",
+        ],
+        "src/voice/voice-rehearsal.test.ts": [
+            ":package.json.module",
+            ":src/voice/voice-rehearsal.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "src/voice/voice-rehearsal.ts": [
+            ":package.json.module",
+            ":src/voice/resampler.ts.module",
             ":tsconfig.json.module",
         ],
         "src/voice/voice-text.test.ts": [
@@ -7032,6 +7044,8 @@ MODULES = {
             ":src/voice/voice-model-download.test.ts.module",
             ":src/voice/voice-model-download.ts.module",
             ":src/voice/voice-model-protocol.ts.module",
+            ":src/voice/voice-rehearsal.test.ts.module",
+            ":src/voice/voice-rehearsal.ts.module",
             ":src/voice/voice-text.test.ts.module",
             ":src/voice/voice-text.ts.module",
             ":src/voice/voice-worker-protocol.ts.module",
@@ -11897,6 +11911,8 @@ TYPE_INPUTS = {
             "src/voice/voice-model-download.test.ts",
             "src/voice/voice-model-download.ts",
             "src/voice/voice-model-protocol.ts",
+            "src/voice/voice-rehearsal.test.ts",
+            "src/voice/voice-rehearsal.ts",
             "src/voice/voice-text.test.ts",
             "src/voice/voice-text.ts",
             "src/voice/voice-worker-protocol.ts",
@@ -12968,6 +12984,8 @@ TYPE_INPUTS = {
             "package.json",
             "src/model-files.ts",
             "src/model.ts",
+            "src/speech.ts",
+            "src/streaming.ts",
         ],
     },
     "scripts": {

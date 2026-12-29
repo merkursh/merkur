@@ -3,13 +3,19 @@
  * thread budget a {@link VoiceController} runs on.
  */
 
-import type { VoiceEngine } from '@merkur/whisper-wasm/model';
+import type { VoiceEngine, VoiceTier } from '@merkur/whisper-wasm/model';
 import whisperWasmUrl from '@merkur/whisper-wasm/pkg/wasm?url';
 import streamingWasmUrl from '@merkur/whisper-wasm/pkg-streaming/wasm?url';
+import relaxedStreamingWasmUrl from '@merkur/whisper-wasm/pkg-streaming-relaxed/wasm?url';
+import { hasRelaxedSimd } from '@merkur/whisper-wasm/streaming';
 import captureWorkletUrl from './voice-capture-worklet.ts?worker&url';
 import { createBrowserCaptureGraph, type VoiceEnvironment } from './voice-controller';
 import { installedVoiceTier } from './voice-model-client';
-import type { VoiceWorkerSettings } from './voice-worker-protocol';
+import type {
+  RehearsalResult,
+  RehearseCommand,
+  VoiceWorkerSettings,
+} from './voice-worker-protocol';
 
 /**
  * Threads for the final decode: every core but one, which stays with the
@@ -31,7 +37,7 @@ function voiceWorkerSettings(): VoiceWorkerSettings {
 
 const MODULE_URL: Record<VoiceEngine, string> = {
   whisper: whisperWasmUrl,
-  streaming: streamingWasmUrl,
+  streaming: hasRelaxedSimd() ? relaxedStreamingWasmUrl : streamingWasmUrl,
 };
 
 /**
@@ -52,14 +58,59 @@ function compileEngine(engine: VoiceEngine): Promise<WebAssembly.Module> {
   return pending;
 }
 
+function createVoiceWorker(): Worker {
+  return new Worker(new URL('../voice-worker.ts', import.meta.url), {
+    type: 'module',
+    name: 'voice',
+  });
+}
+
+/** Runs the streaming recogniser on blank weights, in a worker of its own. */
+async function rehearseStreaming(): Promise<boolean> {
+  const module = await compileEngine('streaming');
+  const worker = createVoiceWorker();
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      worker.onmessage = ({ data }: MessageEvent<RehearsalResult>) => {
+        if (data.kind === 'rehearsed') resolve(data.keepsUp);
+        else reject(new Error('the streaming recogniser did not start'));
+      };
+      worker.onerror = () => reject(new Error('the voice worker did not start'));
+      worker.postMessage({
+        kind: 'rehearse',
+        module,
+        settings: voiceWorkerSettings(),
+      } satisfies RehearseCommand);
+    });
+  } finally {
+    worker.terminate();
+  }
+}
+
+let recommended: Promise<VoiceTier | null> | null = null;
+
+/**
+ * The size this device runs best, measured once per page; null when it could not
+ * be, offline for one. Large, where it keeps up with speech: a commit then waits
+ * for nothing but the last words. Elsewhere Small: Medium decodes the last phrase
+ * again after it ends, at more work than Large does on it, so a device too slow
+ * for Large waits on Medium for seconds.
+ */
+export function recommendedVoiceTier(): Promise<VoiceTier | null> {
+  recommended ??= rehearseStreaming().then(
+    (keepsUp) => (keepsUp ? 'large' : 'small'),
+    () => {
+      recommended = null;
+      return null;
+    },
+  );
+  return recommended;
+}
+
 export const BROWSER_VOICE_ENVIRONMENT: VoiceEnvironment = {
   getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
   createCaptureGraph: (onMessage) => createBrowserCaptureGraph(captureWorkletUrl, onMessage),
-  createWorker: () =>
-    new Worker(new URL('../voice-worker.ts', import.meta.url), {
-      type: 'module',
-      name: 'voice',
-    }),
+  createWorker: createVoiceWorker,
   compileEngine,
   installedTier: installedVoiceTier,
   settings: voiceWorkerSettings,

@@ -43,7 +43,10 @@
       "@merkur/whisper-wasm/pkg": ["./packages/whisper-wasm/src/pkg.d.ts"],
       "@merkur/whisper-wasm/speech": ["./packages/whisper-wasm/src/speech.ts"],
       "@merkur/whisper-wasm/streaming": ["./packages/whisper-wasm/src/streaming.ts"],
-      "@merkur/whisper-wasm/pkg-streaming": ["./packages/whisper-wasm/src/pkg-streaming.d.ts"]
+      "@merkur/whisper-wasm/pkg-streaming": ["./packages/whisper-wasm/src/pkg-streaming.d.ts"],
+      "@merkur/whisper-wasm/pkg-streaming-relaxed": [
+        "./packages/whisper-wasm/src/pkg-streaming.d.ts"
+      ]
     },
     "target": "ES2022",
     "module": "ESNext",
