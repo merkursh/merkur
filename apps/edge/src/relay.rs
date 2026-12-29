@@ -2110,14 +2110,12 @@ fn source_read_error(
     error: &wtransport::quinn::ReadError,
     fault: ReliableLaneError,
 ) -> ReliableLaneError {
-    match error {
-        wtransport::quinn::ReadError::Reset(code)
-            if code.into_inner() == SESSION_GONE_STREAM_CODE =>
-        {
-            ReliableLaneError::SourceGone
-        }
-        _ => fault,
+    if let wtransport::quinn::ReadError::Reset(code) = error
+        && code.into_inner() == SESSION_GONE_STREAM_CODE
+    {
+        return ReliableLaneError::SourceGone;
     }
+    fault
 }
 
 /// A source's connection or session end retires its destination stream even when the
