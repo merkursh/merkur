@@ -1,8 +1,9 @@
 # Voice Input
 
 The on-screen keyboard's microphone key turns speech into terminal input. Recognition is
-whisper.cpp compiled to WebAssembly, running in a browser worker on the device in front of
-the user, on its processor or, for the larger models, its GPU through WebGPU. Audio, partial hypotheses and the screen text used as a prompt never cross the
+compiled to WebAssembly and runs in a browser worker on the device in front of the user, on its
+processor: whisper.cpp for the two smaller sizes, and for the largest a streaming recogniser that
+hears each sound once, as it is said. Audio, partial hypotheses and the screen's words never cross the
 network; a committed transcript is terminal input, and goes to the daemon in the session as
 typed keys would.
 
@@ -33,7 +34,7 @@ never in the terminal: a program that owns its input line (Claude Code, an edito
 moves nor makes room for text that is not input yet, so text drawn at the cursor would cover
 what is there. In hands-free dictation the transcript fills the top of the panel and grows
 down; during a hold it takes the quick-access row's place, in the row's own box, and shows
-its newest line. Agreed words, and all of them once a pause has been decoded, are drawn in `ink`,
+its newest line. Words that will stay, and all of them once a pause has been decoded, are drawn in `ink`,
 the words still free to change in `meta`,
 and when the text outgrows its space the newest lines stay (`transcript-layout.ts`). Nothing reaches the PTY
 until the user commits; cancel discards it.
@@ -74,18 +75,21 @@ C1 controls stripped, newlines folded to spaces, trimmed) and sent one of two wa
 `TERMINAL_MODE_PREDICTION_SAFE`, which the daemon grants only inside an authenticated
 `OSC 133;B` prompt boundary (`apps/web/src/voice/voice-text.ts`):
 
-| Mode | When | Whisper prompt | Sent as |
+| Mode | When | What the recogniser is given | Sent as |
 | --- | --- | --- | --- |
-| Command | A shell's line editor is at the cursor | The visible screen's words as vocabulary, then shell-style examples | A bracketed `PASTE` record per piece |
+| Command | A shell's line editor is at the cursor | The visible screen's words as vocabulary, and the shell's style | A bracketed `PASTE` record per piece |
 | Prose | Anything else (Claude Code, an editor, a REPL) | The visible screen's words as vocabulary | A `TEXT` record per piece, latched modifiers ignored |
 
 The vocabulary is each word on the screen once, in the order of its last appearance (a word is
-a run of letters and digits with a letter in it; `screenVocabulary`). Every prompt token costs
+a run of letters and digits with a letter in it; `screenVocabulary`). The mode of an utterance is
+fixed when it opens. Whisper is given both as its prompt (`dictationPrompt`); the streaming
+recogniser takes no prompt, and is steered by the words themselves (Streaming, below).
+
+Every prompt token costs Whisper's
 every partial and the final a decoder step, and a screen repeats itself; once is all the
 spelling Whisper needs, and the raw screen also drowns the style examples ("get" for "git").
 The style examples are last in the prompt because whisper.cpp keeps a prompt's tail when it
-exceeds `n_text_ctx / 2` tokens: screen vocabulary is what gets cut, never the style. The
-mode of an utterance is fixed when it opens.
+exceeds `n_text_ctx / 2` tokens: screen vocabulary is what gets cut, never the style.
 
 Prose is prompted with the vocabulary alone. What a user dictates to Claude Code or an editor
 names what that screen shows (files, identifiers, products), and without the spelling Whisper
@@ -127,13 +131,13 @@ inputController.sendDictation ◀── fixed text at commit, rest ─┘
   (its window's start), and the worklet never writes a ring past it: a decoder a whole ring
   behind the microphone ends the utterance where the ring filled, as a commit there would,
   and the final decodes all of it.
-- **Decoding** (`voice-decoder.ts`, `voice-worker.ts`). Event-driven: a partial starts when
-  the last one finished and the channel holds undecoded audio, so the cadence is the device's
-  own speed. Partials are greedy, keep Whisper's segments and their timestamps, have no
+- **Decoding** (`utterance-loop.ts`, `voice-worker.ts`). Event-driven: a partial step starts
+  when the last one finished and the channel holds audio it has not heard, so the cadence is the
+  device's own speed. The two engines each supply the steps; what follows up to the speech gate is
+  Whisper's (`voice-decoder.ts`), and Streaming is the other's. Whisper's partials are greedy, keep Whisper's segments and their timestamps, have no
   temperature fallback, and use one thread fewer than the final. Commit or cancel aborts a
-  running decode through whisper.cpp's abort callback, which the CPU backend polls between
-  graph nodes and whisper.cpp between decoder steps; on the GPU module a step's graph runs
-  to its end, so an abort waits for at most one encoder pass or decoder step.
+  running decode through whisper.cpp's abort callback, which its backend polls between
+  graph nodes and whisper.cpp between decoder steps.
 - **Pauses** (`voice-decoder.ts`). Silero keeps listening through the utterance, and says when
   the speech stops (100 ms below its threshold, its default). A partial that started in speech is
   aborted there, and one that starts in the pause has everything said: it is the final's own
@@ -155,24 +159,36 @@ inputController.sendDictation ◀── fixed text at commit, rest ─┘
   every segment but the last is fixed and the window restarts at the end of the last one
   fixed; a window of one segment fixes it and restarts at its end, as whisper.cpp's own seek
   does.
-- **Speech gate** (`voice-decoder.ts`, `shim.c`). Nothing is decoded until Silero VAD finds
+- **Streaming** (`streaming-decoder.ts`, `packages/whisper-wasm/src/nemotron.cpp`). A
+  cache-aware encoder takes 560 ms of audio at a time and keeps what it needs of the past, so each
+  sound is encoded once and the cost of a second of speech does not depend on how long the
+  dictation is. A transducer reads each chunk with a beam of 4, a word about a third of a second
+  after it is said. The words all beams share are fixed once no name of the screen can still reach
+  back into them. A pause is heard for one second (`STREAM_TAIL_SAMPLES`); once the recogniser has
+  heard past the end of the speech in it, the text is the final's, and a commit decodes nothing. A
+  commit before that decodes the one or two chunks missing. It loses a first word that no silence
+  precedes, so it starts 0.6 s before the onset (`STREAM_LEAD_SAMPLES`), padded with silence where
+  the microphone opened later than that. The screen's words steer the beam: a word that spells one of them gains 0.6 in log
+  probability per letter, so "Elysia" wins over "Alizia" only where the two sound alike, and the
+  words are then written as the screen writes them. At a shell prompt the sentence's capital and
+  full stop are dropped.
+- **Speech gate** (`utterance-loop.ts`, `speech.c`). Nothing is decoded until Silero VAD finds
   a speech segment (probability 0.5 for at least 250 ms, its defaults). Whisper turns silence
   and breath into words ("you", "So"), and the shipped model's no-speech probability is near
   zero for silence and speech alike, so it cannot flag them. An utterance with no speech
   shows no partials and ends with no text. Silero streams over the utterance: each 32 ms chunk
   is read once, its LSTM state carried to the next, and its probability steps whisper.cpp's
   own segment rules, so speech is heard at the first prefix of the utterance in which
-  whisper.cpp would find a segment, however the audio arrived. The decode window starts one
+  whisper.cpp would find a segment, however the audio arrived. Whisper's decode window starts one
   second, `SPEECH_LEAD_SAMPLES`, before the onset, and until speech is heard it trails the
   earliest onset still possible by the same lead, so leading silence is never encoded.
-- **Encoder window** (`shim.c`). With Small and Medium, the encoder runs over the utterance
-  plus 32 positions (0.64 s), and never fewer than 160 (3.2 s), instead of Whisper's fixed
-  30 s: one position is 20 ms, and encoding dominates a decode's cost. This is sound only with
-  a model fine-tuned for it (see Models); Large is stock Whisper and encodes the full 30 s
-  (`VoiceRecogniser.window`).
+- **Encoder window** (`shim.c`). Whisper's encoder runs over the utterance plus 32 positions
+  (0.64 s), and never fewer than 160 (3.2 s), instead of its fixed 30 s: one position is 20 ms,
+  and encoding dominates a decode's cost. This is sound only with a model fine-tuned for it (see
+  Models).
 - **Lifetime.** The worker exists while the keyboard is visible and the models are
   installed. It is terminated when the keyboard hides or the page is hidden, which frees the
-  models' memory before a phone evicts the app. Each compiled module, CPU and GPU, is cached
+  models' memory before a phone evicts the app. Each engine's compiled module is cached
   per page. Each
   model loads from OPFS through a 4 MiB read-ahead buffer: whisper.cpp's loader issues about
   100,000 small reads, and each read of an OPFS handle is a call into the browser's file
@@ -184,11 +200,11 @@ Three sizes, each a recogniser and the shared speech gate, pinned by file name, 
 in `packages/whisper-wasm/src/model.ts` (`VOICE_RECOGNISERS`, `VOICE_VAD_MODEL`); one size is
 installed at a time, as one set:
 
-| Size | Recogniser | Download | Runs on | Encoder window |
+| Size | Recogniser | Download | Engine | Runs in |
 | --- | --- | --- | --- | --- |
-| Small | FUTO's base.en fine-tuned for a shortened window, `q8_0` | 83 MB | CPU, every browser | the utterance |
-| Medium | FUTO's small.en fine-tuned for a shortened window, `q8_0` | 265 MB | CPU, every browser | the utterance |
-| Large | OpenAI's large-v3-turbo, ggml-org's `q5_0` | 575 MB | GPU, WebGPU with `shader-f16` | 30 s |
+| Small | FUTO's base.en fine-tuned for a shortened window, `q8_0` | 83 MB | `whisper` | every browser |
+| Medium | FUTO's small.en fine-tuned for a shortened window, `q8_0` | 265 MB | `whisper` | every browser |
+| Large | NVIDIA's Nemotron speech streaming en 0.6b, `q8_0` | 701 MB | `streaming` | browsers with relaxed SIMD: Safari and iOS 27.3, Chrome 114, Firefox 146 |
 
 The speech gate, `VOICE_VAD_MODEL`, is Silero VAD v6.2.0 (MIT) in ggml-org's conversion for
 whisper.cpp, at a pinned revision, under 1 MB. On native whisper.cpp it scored at most 0.09 on
@@ -199,9 +215,8 @@ transcripts are unchanged.
 Small and Medium are English-only, FUTO's base.en and small.en fine-tuned for a shortened
 encoder window ([whisper-acft](https://github.com/futo-org/whisper-acft), Apache-2.0, from
 OpenAI's Whisper, MIT), in FUTO's whisper.cpp `q8_0` builds, and the encoder window rule is the
-one FUTO's own voice input runs them with. Large is multilingual, decoded as English: stock
-Whisper (MIT) in ggml-org's quantised conversion at a pinned revision, which repeats itself over
-the shortened window (below), so it encodes the full 30 s.
+one FUTO's own voice input runs them with. Large is English-only too, NVIDIA's own `q8_0` file at a
+pinned revision (NVIDIA Open Model License).
 
 Stock Whisper over a shortened window loses the end of the speech and repeats a sentence
 until its token limit; decoding with timestamps, whose end-of-audio stop would end the loop,
@@ -219,10 +234,7 @@ after one shared normalisation):
 | small.en fine-tuned, utterance + 32, at least 160 | 5.4% | none |
 
 The full-window and small.en rows ran on native whisper.cpp with the same settings, which
-agrees with the browser pipeline within 0.3 points on the fine-tuned base.en. Large's model
-fails the same way: over the shortened window large-v3-turbo's word error rate passed 290% on
-both sets below, with runaway repetitions in 7 of 70 utterances, and medium.en repeated a 5 s
-request to its token limit. Over the full window large-v3-turbo did not repeat once.
+agrees with the browser pipeline within 0.3 points on the fine-tuned base.en.
 
 Medium is the most accurate size FUTO publishes for the shortened window. On native whisper.cpp
 at the pinned commit, with Whisper's English normaliser, over LibriSpeech's clean sample set
@@ -237,23 +249,20 @@ and 120 utterances of its harder test-other set:
 small.en makes about 40% fewer errors than base.en on both. A beam buys it nothing, so the
 final is greedy like the partials. tiny.en is roughly twice as fast as base.en.
 
-The three sizes, on native whisper.cpp at the pinned commit with Whisper's English normaliser:
-40 technical requests to an agent (synthesised speech) prompted with their screen's vocabulary,
-as prose is, and 30 utterances of LibriSpeech's test-other set, unprompted. Compute is one
-final's CPU time on four cores, relative to Small:
+Medium and Large, each as its engine runs it, word error rate with Whisper's English normaliser.
+The technical sets are synthesised speech, 24 requests each, prompted with their screen's words:
 
-| Size | Technical requests (formatting) | Test-other | Compute |
-| --- | --- | --- | --- |
-| Small | 4.0% (12.7%) | 15.0% | 1× |
-| Medium | 2.5% (12.2%) | 10.5% | 2.2× |
-| Large | 3.2% (14.3%) | 5.1% | about 90× |
+| Speech | Medium | Large |
+| --- | --- | --- |
+| LibriSpeech's test-other, 66 utterances, no screen | 5.9% | 4.2% |
+| LibriSpeech's clean sample set, 73 utterances, no screen | 4.8% | 4.9% |
+| Technical requests | 2.5% | 3.9% |
+| Technical requests, a second set of names | 9.2% | 6.0% |
+| 18 spoken shell commands, synthesised, through the browser pipeline | 18% | 22% |
 
-On hard natural speech each size makes about a third to a half fewer errors than the one below
-it. On clear speech with the screen's spelling, Medium and Large are within a few words of each
-other on this set. On the CPU, Large's finals would take seconds per second of speech, which is
-why it runs only on the GPU, where the cost is the device's. ggml's WebGPU kernels at the
-pinned commit were checked natively on large-v3-turbo, through Dawn on Mesa's software Vulkan
-driver: it transcribed a technical request word for word as its CPU run did.
+A technical set is about 240 words and the commands are 50, so those rows differ by a few words. Large's reason is not
+accuracy but time: it has heard everything by the time the speech stops, where Medium starts its
+last decode there (Building, below).
 
 The web build holds no model, so the end-to-end suites and the NAT lab, which never dictate,
 need none. What serves the app installs each beside the build as `/models/<file>`
@@ -286,22 +295,20 @@ Keyboard settings' voice model row names the installed size or the part an unfin
 left, removes either, and offers Small, Medium and Large with each download's size, the row's
 line counting the megabytes as they arrive and Remove turned to Stop. Choosing a size downloads
 it beside the one installed, which keeps working until the new set is verified and its marker
-written; then the old set is removed. Large runs on the GPU module, so it needs a WebGPU adapter
-with `shader-f16`, which ggml's WebGPU backend requires; where the browser gives none, Large
-stays focusable and unavailable, with the reason, and the download worker refuses it too
-(`gpu`). An install asked for while one runs, from the sheet or the row, joins it when it is the
+written; then the old set is removed. Where the browser lacks relaxed SIMD, which it says by
+validating a module that uses it (`runsStreaming`), Large stays focusable and unavailable, with the
+reason. An install asked for while one runs, from the sheet or the row, joins it when it is the
 same size (`installVoiceModel`), so a set is fetched once.
 
 An installed model that will not load is replaced from the sheet that says so: it is removed and
-the sizes are offered. Where the browser no longer gives Large its GPU, the sheet offers the
-sizes and the installed set stays until another is verified.
+the sizes are offered.
 
 ## On Device, Enforced
 
 | Guarantee | Mechanism |
 | --- | --- |
 | No platform or remote recognizer | The Web Speech API is never used; neither the server nor the daemon recognises speech. With no model the key offers the download and nothing else. |
-| The realms holding audio cannot connect | The voice worker and both whisper modules, CPU and GPU, each of which its pthread workers load, are served with `connect-src 'none'` (`assetContentSecurityPolicies` in `apps/server/src/http/web-ui.ts`; the dev server sends the same `connect-src`). The voice worker's `worker-src` names only the build's two whisper modules, and a pthread's names nothing, so neither can start a realm with a wider policy. WebGPU reaches the device, not the network. The AudioWorklet scope has no network API. |
+| The realms holding audio cannot connect | The voice worker and both recogniser modules, each of which its pthread workers load, are served with `connect-src 'none'` (`assetContentSecurityPolicies` in `apps/server/src/http/web-ui.ts`; the dev server sends the same `connect-src`). The voice worker's `worker-src` names only the build's two recogniser modules, and a pthread's names nothing, so neither can start a realm with a wider policy. The AudioWorklet scope has no network API. |
 | The download never sees audio | The model is fetched by its own worker under the document's `connect-src 'self'`, past the HTTP cache (OPFS is its only copy); the voice worker only opens the verified file. Installing, removing and loading each hold the `merkur-voice-models` Web Lock exclusively, so no tab reads a set another is rewriting and no load meets a file another still has open. |
 | Nothing about content is reported | No audio, transcript or prompt text reaches telemetry or logs, and none of it reaches the server. A committed transcript reaches the daemon as terminal input, the same `TEXT` or `PASTE` record typing or a paste produces. |
 | Microphone scoped to the app | `Permissions-Policy: microphone=(self)`. |
@@ -310,9 +317,13 @@ sizes and the installed set stays until another is verified.
 
 Bazel compiles whisper.cpp, an `http_archive` of the pinned commit, with the Bazel Central
 Registry's Emscripten (`emsdk`) and the flags and sources of whisper.cpp's own CMake build for
-ggml's CPU backend: SIMD, pthreads with a pre-spawned pool, LTO, ES module output, linked with
-`packages/whisper-wasm/src/shim.c` (`//tools/bazel/wasm/whisper-wasm:pkg`). Two patches change
-it. `whisper-logits.patch` has the decoder project onto the vocabulary only the batch rows whose
+ggml's CPU backend: SIMD, pthreads with a pre-spawned pool, LTO, ES module output
+(`//tools/bazel/wasm/whisper-wasm:pkg`). Two modules come of it, each linked with
+`packages/whisper-wasm/src/speech.c` (the model reader, the audio buffer and Silero):
+`whisper-wasm.js` with `shim.c`, and `streaming-wasm.js` with `stream.c` and `nemotron.cpp`. They
+are two because the second is compiled for relaxed SIMD, and a browser without it refuses such a
+module whole. Two patches change
+whisper.cpp. `whisper-logits.patch` has the decoder project onto the vocabulary only the batch rows whose
 logits are read: upstream projects every token of a prompt, the decoder's largest matrix once
 per prompt token, though a decode reads only the last.
 
@@ -324,25 +335,20 @@ rounds, as ggml's reference does; upstream's WebAssembly one truncates, which mo
 activations by a step and doubles the quantisation error. An F16 load converts four lanes at
 once instead of one at a time through a table.
 
-Each module declares the memory its largest model needs as its maximum: 1 GB for the CPU module,
-where Medium peaks at 915 MB over 60 s of speech, and 1.5 GB for the GPU module, where Large was
-seen at 1,239 MB in WebKit. The maximum alone can stop a worker: on an iPhone 16 Pro (iOS 27.2) the
-voice worker is refused a shared memory with a 2 GB maximum, a `RangeError` when it is created and
-before any of the model is read, and is given one of 1.5 GB.
+The streaming recogniser is a ggml graph built once and run for every chunk, with one operation of
+its own: the product of a `q8_0` matrix and a batch of vectors (`product.h`), where most of its
+time goes. The matrix is repacked at load, eight rows interleaved, so one load of the
+vector serves eight rows, and `i32x4.relaxed_dot_i8x16_i7x16_add_s` multiplies and adds sixteen
+bytes at once: ARM's `SDOT` in WebKit. The relaxed instruction leaves its result to the machine
+where the second operand passes seven bits, so the vector's signs are moved to the matrix's side
+and it never does; every machine gives the same transcript. On a four-core x86 server with three threads, a 560 ms
+chunk takes 583 ms with ggml's own product and 341 ms with this one.
 
-The GPU module (`pkg/whisper-wasm-gpu.js`) is the same shim over whisper.cpp with ggml's
-WebGPU backend registered beside the CPU one, built as whisper.cpp's CMake build does for
-`-DGGML_WEBGPU=ON`: its WGSL shaders embedded as a header (`embed_wgsl.sh`, the same
-embedding as upstream's `embed_wgsl.py`), and Dawn's `webgpu.h` for Emscripten (`emdawnwebgpu`,
-an `http_archive` of the Dawn release the pinned Emscripten's port names) compiled into it
-instead of by the port at link time. ggml's scheduler places each op on the GPU, and the few
-the backend lacks on the CPU. WebGPU answers on promises, and a decode waits for them where it
-stands through ASYNCIFY, which every browser runs (JSPI is not yet in all of them). Loading and
-decoding therefore go through `ccall` with `async` in both modules; in the CPU module it returns
-at once, and the CPU module carries none of the rest. Asked for the GPU where ggml registered no WebGPU
-device (it registers one only for an adapter with `shader-f16`), the shim refuses the load
-(`WHISPER_NO_GPU`) rather than let whisper.cpp run the recogniser on the CPU, and the
-keyboard reports `gpu`.
+Both modules declare 1 GB as their maximum memory: Medium peaks at 915 MB over 60 s of speech, and
+Large at 809 MB over 41 s, which does not grow with the dictation. The maximum alone can stop a
+worker: on an iPhone 16 Pro (iOS 27.2) the voice worker is refused a shared memory with a 2 GB
+maximum, a `RangeError` when it is created and before any of the model is read, and is given one of
+1.5 GB.
 
 `bun run build:wasm` syncs both into the package's untracked `pkg` directory with the other
 WASM packages, and tests and the release read them from Bazel.
@@ -355,17 +361,26 @@ in the whisper package's untracked `models` directory, and the deployment build 
 Bazel directly (`MERKUR_VOICE_MODEL_DIR`, set by `bun_compile`'s `directories`), each beside the
 Brotli twin its own action makes (`//tools/bazel/release:voice_model_twins`), which runs again only
 when that model moves. The release SBOM describes the
-whisper modules by the same pins: whisper.cpp at its archive's commit and SHA-256, Dawn at
-its release tag and the package's SHA-256, and the Emscripten release `emsdk` names.
+modules by the same pins: whisper.cpp at its archive's commit and SHA-256, and the Emscripten
+release `emsdk` names.
 
 `bun run scripts/run-voice-replay.ts --corpus <dir> --vad-model <ggml-silero.bin> --model
-<ggml.bin> [--tier small|medium|large]` replays a directory
+<file> [--tier small|medium|large]` replays a directory
 of recordings (`<id>.<audio>` beside `<id>.txt`) through the production controller, capture
 worklet and voice worker in Chromium, with a MediaStream playing each recording in real time
 in place of the microphone, and reports word error rate, model load time, partial cadence and
 release-to-text latency. Every candidate recogniser runs behind the same speech gate, as the
-tier it would ship as (its module and encoder window), each in its own browser context. Its
+tier it would ship as (`--tier`, which picks the engine), each in its own browser context. Its
 latency is the machine it runs on.
+
+Large against Medium, on twelve technical requests with their screen's vocabulary, played through
+that harness on a four-core x86 server (Insert to the last text, in ms):
+
+| Size | Pause before Insert | p50 | p95 |
+| --- | --- | --- | --- |
+| Medium | none | 6614 | 8252 |
+| Large | none | 547 | 825 |
+| Large | 1 s | 3 | 286 |
 
 Local agreement against decoding the whole utterance at the commit, on the same 73 utterances
 and the same machine (Insert to the last piece of text, in ms):

@@ -263,6 +263,9 @@ function resolveWorkspaceAlias(specifier: string): string | null {
   if (specifier.startsWith('@merkur/shared/')) {
     return `packages/shared/src/${specifier.slice('@merkur/shared/'.length)}`;
   }
+  if (specifier.startsWith('@merkur/whisper-wasm/')) {
+    return `packages/whisper-wasm/src/${specifier.slice('@merkur/whisper-wasm/'.length)}`;
+  }
   return null;
 }
 

@@ -15,8 +15,7 @@ the device, and that is enforced, not intended.
 
 - Never use the Web Speech API, and never send audio, transcripts or prompt text anywhere:
   not to the server, the daemon, telemetry, logs or the WebTransport session.
-- The voice worker and both whisper modules (CPU `whisper-wasm`, WebGPU `whisper-wasm-gpu`)
-  are served with `connect-src 'none'` (`VOICE_REALM_ASSET_PATTERN` in
+- The voice worker and both recogniser modules (`whisper-wasm`, `streaming-wasm`) are served with `connect-src 'none'` (`VOICE_REALM_ASSET_PATTERN` in
   `apps/server/src/http/web-ui.ts`). A renamed entry or a
   new realm that holds audio must match it; only `voice-model-worker.ts` touches the
   network, and it never sees audio.
@@ -25,13 +24,17 @@ the device, and that is enforced, not intended.
   empty: Whisper invents words from silence, and its no-speech probability does not flag it.
   No logprob or energy threshold stands in for the VAD.
 - The output mode comes from `TERMINAL_MODE_PREDICTION_SAFE` alone; no guessing from text.
-- Text is fixed only by local agreement (LocalAgreement-2) on Whisper's own segment
+- With Whisper, text is fixed only by local agreement (LocalAgreement-2) on Whisper's own segment
   boundaries: a segment, not the last of its pass, whose words two consecutive partials agree
   on. Fixed text only grows; the commit inserts it at once and the final decodes only the
   audio after it. A pass that started in a pause is the final while Silero hears no speech
   after it; only Silero's segment rules say so, never a timer. Re-measure word error rate with `scripts/run-voice-replay.ts` before
   changing the agreement or the cut.
-- Every prompt token costs every partial and the final a decoder step: both modes'
+- With the streaming recogniser, text is fixed where every beam agrees and no name of the
+  screen can still reach back into it (`nemotron.cpp`, `publish`); fixed text never changes. It
+  hears each sample once: never decode audio a second time to correct it. It loses a first word
+  no silence precedes, so it always starts `STREAM_LEAD_SAMPLES` before the onset.
+- Every Whisper prompt token costs every partial and the final a decoder step: both modes'
   vocabulary is the screen's distinct words (`screenVocabulary`), never its raw text, and
   prose's is a bare list (a punctuated one strips Whisper's punctuation). Keep
   `whisper-logits.patch` across a whisper.cpp bump, or measure its replacement with
@@ -44,13 +47,15 @@ the device, and that is enforced, not intended.
   cadence is decode completion, and an abort goes through whisper.cpp's abort callback.
 - The worklet, the PCM channel, the decoder, the worker and the controller are on the
   latency-boundary list: no Effect.
-- The shim's shortened encoder window is sound only with a model fine-tuned for it (FUTO's
-  whisper-acft); a stock Whisper model there repeats itself. Each tier's recogniser names its
-  window and backend (`VOICE_RECOGNISERS`); change a model and its window together, and
-  measure both with `scripts/run-voice-replay.ts --tier`.
-- Three tiers, Small and Medium (CPU) and Large (WebGPU, `shader-f16` required); one tier is
-  installed at a time. The GPU tier never falls back to the CPU module: where the adapter is
-  missing it is unavailable, with the reason.
+- The shim's encoder window is the utterance's, sound only with a model fine-tuned for it (FUTO's
+  whisper-acft); a stock Whisper model there repeats itself. Measure a new model with
+  `scripts/run-voice-replay.ts --tier`.
+- Three tiers, Small and Medium (Whisper, every browser) and Large (the streaming recogniser,
+  relaxed SIMD required); one tier is installed at a time, and each names its engine
+  (`VOICE_RECOGNISERS`). Large has no build without relaxed SIMD: where the browser lacks it
+  (`runsStreaming`) it is unavailable, with the reason.
+- `product.h` splits signs from magnitudes so the relaxed dot product, whose out-of-range
+  results differ between machines, gives the same answer on all of them. Keep it that way.
 - The models (each tier's recogniser and the VAD, `VOICE_MODELS`) are pinned by SHA-256 in
   `packages/whisper-wasm/src/model.ts` and `MODULE.bazel`; the build, the dev server and the
   browser all verify them, and a tier installs as one set behind one marker. They stay out

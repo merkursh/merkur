@@ -54,7 +54,7 @@ const CSP_WORKER_SRC = "worker-src 'self';";
 const DOCUMENT_CONNECT_SRC = "connect-src 'self';";
 const TRANSPORT_WORKER_CONNECT_SRC = "connect-src 'self' https:;";
 /**
- * The voice realm (the voice worker and the whisper module its pthreads load)
+ * The voice realm (the voice worker and the recogniser module its pthreads load)
  * holds microphone audio, transcripts and the screen text used as a prompt, so
  * it may reach no host at all, its own origin included. It needs none: the
  * main thread downloads the model into OPFS and compiles the WebAssembly module,

@@ -1,6 +1,6 @@
-// The Emscripten build outputs, `pkg/whisper-wasm.js` and `pkg/whisper-wasm-gpu.js`
-// (`//tools/bazel/wasm/whisper-wasm:pkg`): one factory shape for both modules.
-import type { WhisperFactory } from './index';
+// The Emscripten build output `pkg/whisper-wasm.js` (`//tools/bazel/wasm/whisper-wasm:pkg`).
+import type { WhisperModule } from './index';
+import type { ModuleFactory } from './speech';
 
-declare const createWhisperModule: WhisperFactory;
-export default createWhisperModule;
+declare const createVoiceModule: ModuleFactory<WhisperModule>;
+export default createVoiceModule;

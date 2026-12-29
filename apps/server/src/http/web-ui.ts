@@ -42,11 +42,12 @@ const TRANSPORT_WORKER_CSP = transportWorkerContentSecurityPolicy(
   process.env.NODE_ENV === NODE_ENV_PRODUCTION,
 );
 
-// The voice worker and the whisper modules (`whisper-wasm`, CPU, and `whisper-wasm-gpu`,
-// WebGPU), each also its pthread workers' script, hold audio and transcripts; their
-// responses carry `connect-src 'none'`.
-const VOICE_REALM_ASSET_PATTERN = /^\/assets\/(?:voice-worker|whisper-wasm)-[A-Za-z0-9_-]+\.js$/;
-const WHISPER_MODULE_FILE_PATTERN = /^whisper-wasm-[A-Za-z0-9_-]+\.js$/;
+// The voice worker and its two modules (`whisper-wasm` and `streaming-wasm`), each also its
+// pthread workers' script, hold audio and transcripts; their responses carry
+// `connect-src 'none'`.
+const VOICE_REALM_ASSET_PATTERN =
+  /^\/assets\/(?:voice-worker|whisper-wasm|streaming-wasm)-[A-Za-z0-9_-]+\.js$/;
+const VOICE_MODULE_FILE_PATTERN = /^(?:whisper|streaming)-wasm-[A-Za-z0-9_-]+\.js$/;
 const ASSETS_DIRECTORY = 'assets';
 
 /** The Content-Security-Policy a static asset's response carries, or null for the global one. */
@@ -54,7 +55,7 @@ export type AssetPolicy = (requestPath: string) => string | null;
 
 /**
  * The per-response policies for one build. The voice worker may start only the
- * whisper modules' pthread workers, so its `worker-src` names the modules'
+ * voice modules' pthread workers, so its `worker-src` names the modules'
  * exact URLs under `publicOrigin`, read from the build once; a pthread worker
  * starts none (Emscripten creates every pthread from the voice worker).
  */
@@ -65,17 +66,17 @@ export function assetContentSecurityPolicies(
   const production = process.env.NODE_ENV === NODE_ENV_PRODUCTION;
   const assets = path.join(webDistDirectory, ASSETS_DIRECTORY);
   // No build is the dev case: Vite serves the app.
-  const whisperModules = existsSync(assets)
+  const voiceModules = existsSync(assets)
     ? readdirSync(assets)
-        .filter((name) => WHISPER_MODULE_FILE_PATTERN.test(name))
+        .filter((name) => VOICE_MODULE_FILE_PATTERN.test(name))
         .map((name) => `${publicOrigin}/${ASSETS_DIRECTORY}/${name}`)
     : [];
-  const voiceWorker = voiceRealmContentSecurityPolicy(production, whisperModules);
+  const voiceWorker = voiceRealmContentSecurityPolicy(production, voiceModules);
   const pthreadWorker = voiceRealmContentSecurityPolicy(production, []);
   return (requestPath) => {
     if (isTransportWorkerAssetPath(requestPath)) return TRANSPORT_WORKER_CSP;
     if (!isVoiceRealmAssetPath(requestPath)) return null;
-    return WHISPER_MODULE_FILE_PATTERN.test(path.posix.basename(requestPath))
+    return VOICE_MODULE_FILE_PATTERN.test(path.posix.basename(requestPath))
       ? pthreadWorker
       : voiceWorker;
   };

@@ -24,13 +24,11 @@ export interface VoiceModelPart {
   readonly received: number;
 }
 
-/** What this device has: the installed tier, and whether it can run the GPU tiers. */
+/** What this device has. */
 export interface VoiceModelStatus {
   readonly installed: VoiceTier | null;
   /** A download that has not finished, or one still running; an install continues it. */
   readonly part: VoiceModelPart | null;
-  /** A WebGPU adapter with `shader-f16`, which ggml's WebGPU backend requires, in a worker. */
-  readonly gpu: boolean;
 }
 
 export type ModelWorkerToMain =
@@ -43,5 +41,4 @@ export type ModelWorkerToMain =
   | { readonly kind: 'removed' }
   | { readonly kind: 'failed'; readonly reason: ModelFailure };
 
-/** `gpu`: the tier runs on WebGPU and this browser gives no adapter that can run it. */
-export type ModelFailure = 'network' | 'integrity' | 'storage' | 'gpu';
+export type ModelFailure = 'network' | 'integrity' | 'storage';

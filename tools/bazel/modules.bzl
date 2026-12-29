@@ -5183,6 +5183,7 @@ MODULES = {
             "//packages/quicksilver:src/motion.ts.module",
             "//packages/quicksilver:src/tokens.ts.module",
             "//packages/whisper-wasm:src/model.ts.module",
+            "//packages/whisper-wasm:src/streaming.ts.module",
             ":package.json.module",
             ":src/components/ChoiceTile.tsx.module",
             ":src/components/MessageSlot.tsx.module",
@@ -6385,9 +6386,11 @@ MODULES = {
             "//packages/whisper-wasm:pkg_files",
             "//packages/whisper-wasm:src/index.ts.module",
             "//packages/whisper-wasm:src/model.ts.module",
+            "//packages/whisper-wasm:src/streaming.ts.module",
             ":package.json.module",
             ":src/voice/pcm-channel.ts.module",
             ":src/voice/resampler.ts.module",
+            ":src/voice/streaming-decoder.ts.module",
             ":src/voice/voice-decoder.ts.module",
             ":src/voice/voice-model-protocol.ts.module",
             ":tsconfig.json.module",
@@ -6411,6 +6414,20 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
+        "src/voice/streaming-decoder.test.ts": [
+            ":package.json.module",
+            ":src/voice/pcm-channel.ts.module",
+            ":src/voice/resampler.ts.module",
+            ":src/voice/streaming-decoder.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "src/voice/streaming-decoder.ts": [
+            ":package.json.module",
+            ":src/voice/pcm-channel.ts.module",
+            ":src/voice/resampler.ts.module",
+            ":src/voice/utterance-loop.ts.module",
+            ":tsconfig.json.module",
+        ],
         "src/voice/transcript-layout.test.ts": [
             ":package.json.module",
             ":src/voice/transcript-layout.ts.module",
@@ -6418,6 +6435,11 @@ MODULES = {
         ],
         "src/voice/transcript-layout.ts": [
             ":package.json.module",
+            ":tsconfig.json.module",
+        ],
+        "src/voice/utterance-loop.ts": [
+            ":package.json.module",
+            ":src/voice/pcm-channel.ts.module",
             ":tsconfig.json.module",
         ],
         "src/voice/voice-browser.ts": [
@@ -6466,6 +6488,8 @@ MODULES = {
             ":package.json.module",
             ":src/voice/pcm-channel.ts.module",
             ":src/voice/resampler.ts.module",
+            ":src/voice/utterance-loop.ts.module",
+            ":src/voice/voice-text.ts.module",
             ":tsconfig.json.module",
         ],
         "src/voice/voice-dictation.test.ts": [
@@ -6990,8 +7014,11 @@ MODULES = {
             ":src/voice/pcm-channel.ts.module",
             ":src/voice/resampler.test.ts.module",
             ":src/voice/resampler.ts.module",
+            ":src/voice/streaming-decoder.test.ts.module",
+            ":src/voice/streaming-decoder.ts.module",
             ":src/voice/transcript-layout.test.ts.module",
             ":src/voice/transcript-layout.ts.module",
+            ":src/voice/utterance-loop.ts.module",
             ":src/voice/voice-browser.ts.module",
             ":src/voice/voice-capture-protocol.ts.module",
             ":src/voice/voice-capture-worklet.ts.module",
@@ -8287,6 +8314,7 @@ MODULES = {
         "src/index.ts": [
             "//:tsconfig.json.module",
             ":package.json.module",
+            ":src/speech.ts.module",
         ],
         "src/model-files.ts": [
             "//:tsconfig.json.module",
@@ -8296,6 +8324,15 @@ MODULES = {
         "src/model.ts": [
             "//:tsconfig.json.module",
             ":package.json.module",
+        ],
+        "src/speech.ts": [
+            "//:tsconfig.json.module",
+            ":package.json.module",
+        ],
+        "src/streaming.ts": [
+            "//:tsconfig.json.module",
+            ":package.json.module",
+            ":src/speech.ts.module",
         ],
     },
     "scripts": {
@@ -11842,8 +11879,11 @@ TYPE_INPUTS = {
             "src/voice/pcm-channel.ts",
             "src/voice/resampler.test.ts",
             "src/voice/resampler.ts",
+            "src/voice/streaming-decoder.test.ts",
+            "src/voice/streaming-decoder.ts",
             "src/voice/transcript-layout.test.ts",
             "src/voice/transcript-layout.ts",
+            "src/voice/utterance-loop.ts",
             "src/voice/voice-browser.ts",
             "src/voice/voice-capture-protocol.ts",
             "src/voice/voice-capture-worklet.ts",
@@ -12919,7 +12959,10 @@ TYPE_INPUTS = {
             "package.json",
             "src/index.ts",
             "src/model.ts",
+            "src/pkg-streaming.d.ts",
             "src/pkg.d.ts",
+            "src/speech.ts",
+            "src/streaming.ts",
         ],
         "scripts/tsconfig.json": [
             "package.json",

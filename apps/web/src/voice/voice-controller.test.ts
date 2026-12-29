@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { TERMINAL_MODE_PREDICTION_SAFE } from '@merkur/shared';
-import type { VoiceRecogniser, VoiceTier } from '@merkur/whisper-wasm/model';
+import type { VoiceEngine, VoiceTier } from '@merkur/whisper-wasm/model';
 import { pcmChannelFrom, snapshotUtterance, UTTERANCE_CANCELLED } from './pcm-channel';
 import type { CaptureToMain, MainToCapture } from './voice-capture-protocol';
 import {
@@ -72,7 +72,7 @@ interface HarnessOptions {
   mode?: number;
   media?: () => Promise<FakeStream>;
   graph?: () => Promise<CaptureGraph<FakeStream>>;
-  compile?: (backend: VoiceRecogniser['backend']) => Promise<WebAssembly.Module>;
+  compile?: (engine: VoiceEngine) => Promise<WebAssembly.Module>;
 }
 
 function harness(options: HarnessOptions = {}) {
@@ -88,7 +88,7 @@ function harness(options: HarnessOptions = {}) {
   let toMain: ((message: CaptureToMain) => void) | null = null;
   let lost: (() => void) | null = null;
   let installed = options.installed === undefined ? 'small' : options.installed;
-  const compiled: Array<VoiceRecogniser['backend']> = [];
+  const compiled: Array<VoiceEngine> = [];
 
   const graph: CaptureGraph<FakeStream> = {
     send: (message) => graphSent.push(message),
@@ -128,9 +128,9 @@ function harness(options: HarnessOptions = {}) {
         workers.push(worker);
         return worker;
       },
-      compileWhisper(backend) {
-        compiled.push(backend);
-        return options.compile?.(backend) ?? Promise.resolve(new WebAssembly.Module(EMPTY_MODULE));
+      compileEngine(engine) {
+        compiled.push(engine);
+        return options.compile?.(engine) ?? Promise.resolve(new WebAssembly.Module(EMPTY_MODULE));
       },
       installedTier: options.modelCheck ?? (() => Promise.resolve(installed)),
       settings: () => ({ partialThreads: 2, finalThreads: 3, finalBeamSize: 1 }),
@@ -174,9 +174,9 @@ async function attachedAndReady(h: ReturnType<typeof harness>): Promise<FakeWork
 }
 
 function lastUtterance(worker: FakeWorker): number {
-  const prompt = worker.sent.filter((message) => message.kind === 'prompt').at(-1);
-  if (prompt?.kind !== 'prompt') throw new Error('no prompt');
-  return prompt.utterance;
+  const context = worker.sent.filter((message) => message.kind === 'context').at(-1);
+  if (context?.kind !== 'context') throw new Error('no context');
+  return context.utterance;
 }
 
 function channelOf(worker: FakeWorker) {
@@ -213,29 +213,19 @@ describe('voice controller', () => {
     const worker = await attachedAndReady(h);
     const init = worker.sent[0];
     expect(init?.kind === 'init' && init.tier).toBe('small');
-    expect(h.compiled).toEqual(['cpu']);
+    expect(h.compiled).toEqual(['whisper']);
     expect(h.phases).toEqual(['loading', 'idle']);
   });
 
-  test('a GPU tier runs on the WebGPU module', async () => {
+  test('the large tier runs on the streaming module', async () => {
     const h = harness({ installed: 'large' });
     const worker = await attachedAndReady(h);
     const init = worker.sent[0];
     expect(init?.kind === 'init' && init.tier).toBe('large');
-    expect(h.compiled).toEqual(['gpu']);
+    expect(h.compiled).toEqual(['streaming']);
   });
 
-  test('a GPU tier whose worker finds no GPU fails as gpu, not as a broken model', async () => {
-    const h = harness({ installed: 'large' });
-    h.controller.attach();
-    await flush();
-    h.controller.begin();
-    h.workers.at(-1)?.emit({ kind: 'failed', reason: 'gpu' });
-    expect(h.failures).toEqual(['gpu']);
-    expect(h.controller.phase()).toBe('failed');
-  });
-
-  test('a press while the module still compiles records, and its prompt follows the init', async () => {
+  test('a press while the module still compiles records, and its context follows the init', async () => {
     const compiled = deferred<WebAssembly.Module>();
     const h = harness({ compile: () => compiled.promise });
     h.controller.attach();
@@ -247,7 +237,7 @@ describe('voice controller', () => {
     compiled.resolve(new WebAssembly.Module(EMPTY_MODULE));
     await flush();
     const worker = h.workers[0];
-    expect(worker?.sent.map((message) => message.kind)).toEqual(['init', 'prompt']);
+    expect(worker?.sent.map((message) => message.kind)).toEqual(['init', 'context']);
   });
 
   test('a press opens the microphone unprocessed and listens on the first sample', async () => {
@@ -278,25 +268,28 @@ describe('voice controller', () => {
     const h = harness({ mode: TERMINAL_MODE_PREDICTION_SAFE });
     const worker = await attachedAndReady(h);
     h.controller.begin();
-    // Capture opened without waiting for the screen; the prompt follows it.
+    // Capture opened without waiting for the screen; the context follows it.
     expect(h.constraints).toHaveLength(1);
-    expect(worker.sent.some((message) => message.kind === 'prompt')).toBe(false);
+    expect(worker.sent.some((message) => message.kind === 'context')).toBe(false);
     await flush();
-    const prompt = worker.sent.at(-1);
-    expect(prompt?.kind === 'prompt' && prompt.prompt.startsWith('README md\n')).toBe(true);
+    expect(worker.sent.at(-1)).toEqual({
+      kind: 'context',
+      utterance: lastUtterance(worker),
+      context: { mode: 'command', vocabulary: 'README md' },
+    });
   });
 
-  test('prose is prompted with the screen vocabulary alone', async () => {
+  test('anywhere else it is prose with the screen vocabulary', async () => {
     const h = harness();
     const worker = await attachedAndReady(h);
     h.controller.begin();
     expect(h.constraints).toHaveLength(1);
-    expect(worker.sent.some((message) => message.kind === 'prompt')).toBe(false);
+    expect(worker.sent.some((message) => message.kind === 'context')).toBe(false);
     await flush();
     expect(worker.sent.at(-1)).toEqual({
-      kind: 'prompt',
+      kind: 'context',
       utterance: lastUtterance(worker),
-      prompt: 'README md',
+      context: { mode: 'prose', vocabulary: 'README md' },
     });
   });
 

@@ -12,14 +12,14 @@ import {
 } from './pcm-channel';
 import { WHISPER_SAMPLE_RATE } from './resampler';
 import {
-  createVoiceDecoder,
+  createWhisperDecoder,
   type DecoderRuntime,
   SPEECH_LEAD_SAMPLES,
   SPEECH_TAIL_SAMPLES,
   WHISPER_MIN_SAMPLES,
   WHISPER_WINDOW_SAMPLES,
 } from './voice-decoder';
-import type { PartialTranscript } from './voice-worker-protocol';
+import type { PartialTranscript, UtteranceContext } from './voice-worker-protocol';
 
 interface Call {
   readonly options: TranscribeOptions;
@@ -84,16 +84,21 @@ function fakeRuntime(script?: Script, speechFrom = 0, pauses: readonly Pause[] =
       };
       calls.push(call);
       const text = ` ${options.partial ? 'partial' : 'final'}:${options.samples}`;
-      return Promise.resolve(
+      return (
         script?.(call, buffer, shouldAbort) ?? {
           kind: 'text',
           text,
           segments: options.segmented ? [{ text, endSample: options.samples }] : [],
-        },
+        }
       );
     },
   };
   return { runtime, calls, scans };
+}
+
+/** A prose utterance's context; its vocabulary is Whisper's prompt as it stands. */
+function prose(vocabulary: string): UtteranceContext {
+  return { mode: 'prose', vocabulary };
 }
 
 /** Sample values are their own absolute index, so a window is checkable by its ends. */
@@ -119,7 +124,7 @@ function harness(script?: Script, speechFrom = 0, pauses: readonly Pause[] = [])
   const partials: string[] = [];
   const finals: Array<{ utterance: number; text: string }> = [];
   const fixedFinals: string[] = [];
-  const decoder = createVoiceDecoder(
+  const decoder = createWhisperDecoder(
     channel,
     runtime,
     {
@@ -132,7 +137,7 @@ function harness(script?: Script, speechFrom = 0, pauses: readonly Pause[] = [])
         finals.push({ utterance, text: fixed + tail });
       },
     },
-    { partialThreads: 3, finalThreads: 4, finalBeamSize: 5, shortened: true },
+    { partialThreads: 3, finalThreads: 4, finalBeamSize: 5 },
   );
   const running = decoder.run();
   async function settle(): Promise<void> {
@@ -164,7 +169,7 @@ describe('voice decoder', () => {
     speak(h.channel, 0, 8_000);
     await h.settle();
     expect(h.calls).toHaveLength(0);
-    h.decoder.setPrompt(id, 'git status\n');
+    h.decoder.setContext(id, prose('git status\n'));
     await h.settle();
     expect(h.calls[0]?.options).toMatchObject({
       partial: true,
@@ -181,7 +186,7 @@ describe('voice decoder', () => {
   test('a commit decodes the exact utterance on every thread with the final profile', async () => {
     const h = harness();
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 16_000);
     await h.settle();
     speak(h.channel, 16_000, 4_000);
@@ -199,7 +204,7 @@ describe('voice decoder', () => {
   test('a window shorter than 100 ms is padded with silence, never dropped', async () => {
     const h = harness();
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 1, 400);
     endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
@@ -213,7 +218,7 @@ describe('voice decoder', () => {
   test('a cancel yields no final', async () => {
     const h = harness();
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 8_000);
     await h.settle();
     cancelUtterance(h.channel);
@@ -231,7 +236,7 @@ describe('voice decoder', () => {
     });
     channel = h.channel;
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 8_000);
     await h.settle();
     expect(h.partials).toHaveLength(0);
@@ -244,7 +249,7 @@ describe('voice decoder', () => {
   test('a pass in a pause is the final: a commit inserts its text and decodes nothing more', async () => {
     const h = harness(undefined, 0, QUIET_AFTER_20_000);
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 24_000);
     await h.settle();
     expect(h.calls).toHaveLength(1);
@@ -274,7 +279,7 @@ describe('voice decoder', () => {
     );
     channel = h.channel;
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 24_000);
     await h.settle();
     expect(h.calls).toHaveLength(1);
@@ -299,7 +304,7 @@ describe('voice decoder', () => {
     );
     channel = h.channel;
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 24_000);
     await h.settle();
     expect(h.finals).toEqual([{ utterance: id, text: ' final:32000' }]);
@@ -324,7 +329,7 @@ describe('voice decoder', () => {
     );
     channel = h.channel;
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 16_000);
     await h.settle();
     expect(aborts).toEqual([true, false]);
@@ -353,7 +358,7 @@ describe('voice decoder', () => {
     );
     channel = h.channel;
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 16_000);
     await h.settle();
     expect(answers).toEqual([true, true]);
@@ -366,7 +371,7 @@ describe('voice decoder', () => {
       { end: 40_000, resumes: Number.POSITIVE_INFINITY },
     ]);
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 24_000);
     await h.settle();
     speak(h.channel, 24_000, 20_000);
@@ -381,7 +386,7 @@ describe('voice decoder', () => {
     const id = openUtterance(h.channel);
     speak(h.channel, 0, 80_000);
     endUtterance(h.channel, utteranceId(h.channel));
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     await h.settle();
     expect(h.calls.map((call) => call.options.samples)).toEqual([20_000 + SPEECH_TAIL_SAMPLES]);
     await h.stop();
@@ -402,7 +407,7 @@ describe('voice decoder', () => {
         : undefined,
     );
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     const total = 45 * WHISPER_SAMPLE_RATE;
     speak(h.channel, 0, total);
     endUtterance(h.channel, utteranceId(h.channel));
@@ -420,12 +425,12 @@ describe('voice decoder', () => {
   test('a new utterance starts from a clean slate', async () => {
     const h = harness();
     const first = openUtterance(h.channel);
-    h.decoder.setPrompt(first, '');
+    h.decoder.setContext(first, prose(''));
     speak(h.channel, 0, 8_000);
     endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
     const second = openUtterance(h.channel);
-    h.decoder.setPrompt(second, '');
+    h.decoder.setContext(second, prose(''));
     speak(h.channel, 0, 3_200);
     endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
@@ -439,7 +444,7 @@ describe('voice decoder', () => {
   test('an utterance with no speech decodes nothing and ends with no text', async () => {
     const h = harness(undefined, Number.POSITIVE_INFINITY);
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 8_000);
     await h.settle();
     speak(h.channel, 8_000, 8_000);
@@ -455,7 +460,7 @@ describe('voice decoder', () => {
     const onset = 40_000;
     const h = harness(undefined, onset);
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 32_000);
     await h.settle();
     expect(h.calls).toHaveLength(0);
@@ -487,7 +492,7 @@ describe('voice decoder', () => {
         : undefined,
     );
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     const total = 35 * WHISPER_SAMPLE_RATE;
     speak(h.channel, 0, total);
     endUtterance(h.channel, utteranceId(h.channel));
@@ -514,7 +519,7 @@ describe('voice decoder', () => {
         : undefined,
     );
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 40 * WHISPER_SAMPLE_RATE);
     await h.settle();
     // The partial slid the window to 20 s, so 60 s past it fits; 35 s more
@@ -531,7 +536,7 @@ describe('voice decoder', () => {
     ];
     const h = harness((call) => (call.options.partial ? passes.shift() : undefined));
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, 'style\n');
+    h.decoder.setContext(id, prose('style\n'));
     speak(h.channel, 0, 48_000);
     await h.settle();
     expect(h.transcripts.at(-1)).toEqual({
@@ -566,7 +571,7 @@ describe('voice decoder', () => {
   test('agreement on the last segment alone fixes nothing', async () => {
     const h = harness((call) => (call.options.partial ? pass([' Hello', 8_000]) : undefined));
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 16_000);
     await h.settle();
     speak(h.channel, 16_000, 16_000);
@@ -583,7 +588,7 @@ describe('voice decoder', () => {
     const beyond = pass([' Hello there.', 50_000], [' How', 60_000]);
     const h = harness((call) => (call.options.partial ? beyond : undefined));
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 40_000);
     await h.settle();
     speak(h.channel, 40_000, 8_000);
@@ -600,7 +605,7 @@ describe('voice decoder', () => {
     ];
     const h = harness((call) => (call.options.partial ? passes.shift() : undefined));
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 32_000);
     await h.settle();
     speak(h.channel, 32_000, 16_000);
@@ -615,7 +620,7 @@ describe('voice decoder', () => {
   test('a long silence never slides the window into invented text', async () => {
     const h = harness(undefined, Number.POSITIVE_INFINITY);
     const id = openUtterance(h.channel);
-    h.decoder.setPrompt(id, '');
+    h.decoder.setContext(id, prose(''));
     speak(h.channel, 0, 45 * WHISPER_SAMPLE_RATE);
     endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();

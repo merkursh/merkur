@@ -10,7 +10,9 @@
     "./model-files": "./src/model-files.ts",
     "./pkg": "./pkg/whisper-wasm.js",
     "./pkg/wasm": "./pkg/whisper-wasm.wasm",
-    "./pkg-gpu": "./pkg/whisper-wasm-gpu.js",
-    "./pkg-gpu/wasm": "./pkg/whisper-wasm-gpu.wasm"
+    "./speech": "./src/speech.ts",
+    "./streaming": "./src/streaming.ts",
+    "./pkg-streaming": "./pkg/streaming-wasm.js",
+    "./pkg-streaming/wasm": "./pkg/streaming-wasm.wasm"
   }
 }

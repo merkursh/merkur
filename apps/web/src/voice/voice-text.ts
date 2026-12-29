@@ -31,16 +31,15 @@ export const COMMAND_STYLE_PROMPT =
   'git status\ncd ~/src/merkur\nls -la\ngit commit -m "fix the build"\nnpm run dev\nssh devbox\n';
 
 /**
- * The prompt for one utterance: the visible screen's words as vocabulary (file
- * names, identifiers, branches, hosts the user is about to say). Command mode
+ * Whisper's prompt for one utterance: `vocabulary` is the visible screen's words
+ * (file names, identifiers, branches, hosts the user is about to say). Command mode
  * follows them with the style examples. Prose mode is the vocabulary alone: a
  * bare word list spells Whisper's words without changing its sentence style,
  * where a punctuated list makes it drop its own punctuation
  * (docs/voice-input.md). Nothing here leaves the device; the voice realm cannot
  * open a connection.
  */
-export function dictationPrompt(mode: DictationMode, screenText: string): string {
-  const vocabulary = screenVocabulary(screenText);
+export function dictationPrompt(mode: DictationMode, vocabulary: string): string {
   if (mode === 'prose') return vocabulary;
   return vocabulary.length === 0 ? COMMAND_STYLE_PROMPT : `${vocabulary}\n${COMMAND_STYLE_PROMPT}`;
 }

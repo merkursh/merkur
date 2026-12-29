@@ -3,9 +3,9 @@
  * thread budget a {@link VoiceController} runs on.
  */
 
-import type { VoiceRecogniser } from '@merkur/whisper-wasm/model';
+import type { VoiceEngine } from '@merkur/whisper-wasm/model';
 import whisperWasmUrl from '@merkur/whisper-wasm/pkg/wasm?url';
-import whisperGpuWasmUrl from '@merkur/whisper-wasm/pkg-gpu/wasm?url';
+import streamingWasmUrl from '@merkur/whisper-wasm/pkg-streaming/wasm?url';
 import captureWorkletUrl from './voice-capture-worklet.ts?worker&url';
 import { createBrowserCaptureGraph, type VoiceEnvironment } from './voice-controller';
 import { installedVoiceTier } from './voice-model-client';
@@ -29,22 +29,25 @@ function voiceWorkerSettings(): VoiceWorkerSettings {
   };
 }
 
+const MODULE_URL: Record<VoiceEngine, string> = {
+  whisper: whisperWasmUrl,
+  streaming: streamingWasmUrl,
+};
+
 /**
- * Each backend's module, compiled once per page: the voice worker comes and
+ * Each engine's module, compiled once per page: the voice worker comes and
  * goes with the keyboard, and recompiling a module the size of whisper.cpp on
  * each return would put that cost in front of the next utterance's final.
  */
-const compiled = new Map<VoiceRecogniser['backend'], Promise<WebAssembly.Module>>();
+const compiled = new Map<VoiceEngine, Promise<WebAssembly.Module>>();
 
-function compileWhisper(backend: VoiceRecogniser['backend']): Promise<WebAssembly.Module> {
-  const cached = compiled.get(backend);
+function compileEngine(engine: VoiceEngine): Promise<WebAssembly.Module> {
+  const cached = compiled.get(engine);
   if (cached !== undefined) return cached;
-  const pending = WebAssembly.compileStreaming(
-    fetch(backend === 'gpu' ? whisperGpuWasmUrl : whisperWasmUrl),
-  );
-  compiled.set(backend, pending);
+  const pending = WebAssembly.compileStreaming(fetch(MODULE_URL[engine]));
+  compiled.set(engine, pending);
   pending.catch(() => {
-    if (compiled.get(backend) === pending) compiled.delete(backend);
+    if (compiled.get(engine) === pending) compiled.delete(engine);
   });
   return pending;
 }
@@ -57,7 +60,7 @@ export const BROWSER_VOICE_ENVIRONMENT: VoiceEnvironment = {
       type: 'module',
       name: 'voice',
     }),
-  compileWhisper,
+  compileEngine,
   installedTier: installedVoiceTier,
   settings: voiceWorkerSettings,
 };

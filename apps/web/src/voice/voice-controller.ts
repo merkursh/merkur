@@ -22,17 +22,13 @@
  *   the microphone is right for a press, so the dictation holds it.
  * - The voice worker exists while the keyboard is visible and the models are
  *   installed (`attach` / `detach`); capture never waits for it, because the
- *   samples are in a channel neither of them owns. An utterance's prompt is
+ *   samples are in a channel neither of them owns. An utterance's context is
  *   held until the worker that will decode it exists. Replacing or losing the
  *   worker cancels the utterance it was decoding, so no utterance ever waits
  *   on a worker that will not answer it.
  */
 
-import {
-  VOICE_RECOGNISERS,
-  type VoiceRecogniser,
-  type VoiceTier,
-} from '@merkur/whisper-wasm/model';
+import { VOICE_RECOGNISERS, type VoiceEngine, type VoiceTier } from '@merkur/whisper-wasm/model';
 import {
   cancelUtterance,
   createPcmChannel,
@@ -48,8 +44,8 @@ import {
 import {
   type DictationMode,
   dictationMode,
-  dictationPrompt,
   sanitizeDictation,
+  screenVocabulary,
 } from './voice-text';
 import type {
   MainToVoiceWorker,
@@ -74,7 +70,7 @@ export type VoicePhase =
   /** Committed; the final decode is running. */
   | 'transcribing';
 
-export type VoiceFailure = 'permission' | 'device' | 'lost' | 'model' | 'gpu' | 'decode';
+export type VoiceFailure = 'permission' | 'device' | 'lost' | 'model' | 'decode';
 
 /** A microphone stream as the controller holds it: it stops the tracks when it lets go. */
 export interface MicrophoneStream {
@@ -108,8 +104,8 @@ export interface VoiceEnvironment<Stream extends MicrophoneStream = MediaStream>
   /** Built running: it is asked for inside the press that needs it. */
   createCaptureGraph(onMessage: (message: CaptureToMain) => void): Promise<CaptureGraph<Stream>>;
   createWorker(): VoiceWorkerPort;
-  /** The module that runs a backend's recognisers. */
-  compileWhisper(backend: VoiceRecogniser['backend']): Promise<WebAssembly.Module>;
+  /** The module of the engine that runs a tier. */
+  compileEngine(engine: VoiceEngine): Promise<WebAssembly.Module>;
   /** Always answers; a device that cannot hold the models has none (null). */
   installedTier(): Promise<VoiceTier | null>;
   settings(): VoiceWorkerSettings;
@@ -199,8 +195,8 @@ export function createVoiceController<Stream extends MicrophoneStream>(
   let fixedInserted = 0;
   /** Something of this utterance has been inserted: the next piece is joined by a space. */
   let inserted = false;
-  /** The open utterance's prompt, while the worker that will decode it is still being created. */
-  let heldPrompt: MainToVoiceWorker | null = null;
+  /** The open utterance's context, while the worker that will decode it is still being created. */
+  let heldContext: MainToVoiceWorker | null = null;
 
   function setPhase(next: VoicePhase): void {
     if (phase === next) return;
@@ -229,7 +225,7 @@ export function createVoiceController<Stream extends MicrophoneStream>(
     fixedSeen = '';
     fixedInserted = 0;
     inserted = false;
-    heldPrompt = null;
+    heldContext = null;
     options.onTranscript(null);
     releaseMicrophone();
     setPhase(restingPhase());
@@ -363,8 +359,8 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       settings: environment.settings(),
     };
     created.postMessage(init);
-    if (heldPrompt !== null) created.postMessage(heldPrompt);
-    heldPrompt = null;
+    if (heldContext !== null) created.postMessage(heldContext);
+    heldContext = null;
   }
 
   async function checkModel(): Promise<void> {
@@ -383,7 +379,7 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       model = 'present';
       // A press records from here: capture does not wait for the worker.
       setPhase('loading');
-      const module = await environment.compileWhisper(VOICE_RECOGNISERS[installed].backend);
+      const module = await environment.compileEngine(VOICE_RECOGNISERS[installed].engine);
       if (!current()) return;
       startWorker(installed, module);
     } catch {
@@ -471,21 +467,21 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       const id = openUtterance(channel);
       utterance = id;
       commitRequested = false;
-      heldPrompt = null;
+      heldContext = null;
       const mode = dictationMode(options.terminalMode());
       utteranceMode = mode;
-      const sendPrompt = (screen: string): void => {
+      const sendContext = (screen: string): void => {
         // An utterance that has ended since is owed nothing.
         if (utterance !== id) return;
-        const prompt: MainToVoiceWorker = {
-          kind: 'prompt',
+        const context: MainToVoiceWorker = {
+          kind: 'context',
           utterance: id,
-          prompt: dictationPrompt(mode, screen),
+          context: { mode, vocabulary: screenVocabulary(screen) },
         };
-        if (worker === null) heldPrompt = prompt;
-        else worker.postMessage(prompt);
+        if (worker === null) heldContext = context;
+        else worker.postMessage(context);
       };
-      void options.screenText().then(sendPrompt, () => sendPrompt(''));
+      void options.screenText().then(sendContext, () => sendContext(''));
       setPhase('opening');
 
       // The microphone request and the graph's resume both start inside the

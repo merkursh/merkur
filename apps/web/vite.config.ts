@@ -89,14 +89,10 @@ function legalPageRoutes(): Plugin {
 /**
  * The voice realm's `connect-src 'none'` in development, as the server sends it
  * in production (`assetContentSecurityPolicies`): the voice worker's and the
- * whisper module's script responses, so a connection from them fails in dev
+ * whisper and streaming modules' script responses, so a connection from them fails in dev
  * exactly as it would in production. Vite serves no other policy in dev.
  */
-const VOICE_REALM_DEV_SCRIPTS = [
-  '/src/voice-worker.ts',
-  '/whisper-wasm.js',
-  '/whisper-wasm-gpu.js',
-];
+const VOICE_REALM_DEV_SCRIPTS = ['/src/voice-worker.ts', '/whisper-wasm.js', '/streaming-wasm.js'];
 
 function voiceRealmPolicy(): Plugin {
   return {

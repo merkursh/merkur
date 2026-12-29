@@ -6,6 +6,7 @@ import {
   type VoiceTier,
   voiceModelSetBytes,
 } from '@merkur/whisper-wasm/model';
+import { runsStreaming } from '@merkur/whisper-wasm/streaming';
 import { animate } from 'motion';
 import {
   type Accessor,
@@ -493,7 +494,6 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   device: 'No microphone could be opened. Check that one is connected and not in use.',
   lost: 'The microphone stopped, so nothing was inserted. Check it and try again.',
   model: 'The voice model could not be loaded. Try again, or replace it with a fresh download.',
-  gpu: 'Large needs a GPU, which this browser no longer offers. Use Small or Medium.',
   decode: 'Speech recognition stopped. Press the microphone key to start again.',
 };
 
@@ -501,7 +501,6 @@ const INSTALL_FAILURE_TEXT: Record<ModelFailure, string> = {
   network: 'Download interrupted. Continue when you are online.',
   integrity: 'The download was damaged and discarded. Try again.',
   storage: 'Not enough storage on this device.',
-  gpu: 'Large needs a GPU, which this browser lacks.',
 };
 const INSTALL_FAILURES = Object.values(INSTALL_FAILURE_TEXT);
 
@@ -509,9 +508,9 @@ const TIER_NAME: Record<VoiceTier, string> = { small: 'Small', medium: 'Medium',
 
 /** What a size is chosen for, the three in one breath. */
 const TIER_NOTE: Record<VoiceTier, string> = {
-  small: 'Quickest',
+  small: 'Smallest',
   medium: 'Balanced',
-  large: 'Most accurate',
+  large: 'Most responsive',
 };
 
 function megabytes(bytes: number): number {
@@ -522,14 +521,18 @@ function tierMegabytes(tier: VoiceTier): number {
   return megabytes(voiceModelSetBytes(tier));
 }
 
-/** The size chosen until the user picks: the most accurate one every browser runs, on its processor. */
+/** The size chosen until the user picks: the most accurate one every browser runs. */
 const OFFERED_TIER: VoiceTier = 'medium';
 
-/**
- * What the sheet draws until the device has answered. A size it turns out not
- * to run is refused by the download worker as well.
- */
-const ASSUMED_STATUS: VoiceModelStatus = { installed: null, part: null, gpu: true };
+const STREAMING_RUNS = runsStreaming();
+
+/** A size whose engine this browser cannot run. */
+function unavailable(tier: VoiceTier): boolean {
+  return VOICE_RECOGNISERS[tier].engine === 'streaming' && !STREAMING_RUNS;
+}
+
+/** What the sheet draws until the device has answered. */
+const ASSUMED_STATUS: VoiceModelStatus = { installed: null, part: null };
 
 /** How much of `tier` an unfinished download left here, in bytes. */
 function partOf(status: VoiceModelStatus, tier: VoiceTier): number {
@@ -578,8 +581,6 @@ const ModelOffer: Component<{
   });
   const [picked, setPicked] = createSignal<VoiceTier | null>(null);
   const downloading = (): boolean => props.download.submission.pending();
-  const unavailable = (tier: VoiceTier): boolean =>
-    VOICE_RECOGNISERS[tier].backend === 'gpu' && !status().gpu;
   const tier = (): VoiceTier =>
     downloading() ? props.download.tier() : (picked() ?? status().part?.tier ?? OFFERED_TIER);
   const received = (): number =>
@@ -641,7 +642,7 @@ const ModelOffer: Component<{
                 {tierMegabytes(choice)} MB
               </span>
               <span id={`voice-size-${choice}-note`} class="block text-[11.5px] text-meta">
-                {unavailable(choice) ? 'Needs a GPU' : TIER_NOTE[choice]}
+                {unavailable(choice) ? 'Needs an update' : TIER_NOTE[choice]}
               </span>
             </ChoiceTile>
           )}
@@ -691,8 +692,8 @@ export const VoiceModelSheet: Component<{
   }
 
   /** A model that will not load goes first: installed, its size would not download again. */
-  async function replace(reason: VoiceFailure): Promise<void> {
-    if (reason === 'model') await removeVoiceModel();
+  async function replace(): Promise<void> {
+    await removeVoiceModel();
     props.dictation.offerReplacement();
   }
 
@@ -713,9 +714,9 @@ export const VoiceModelSheet: Component<{
         {(reason) => (
           <div class="flex flex-col gap-3 text-[13px] leading-relaxed">
             <p>{FAILURE_TEXT[reason()]}</p>
-            <Show when={reason() === 'model' || reason() === 'gpu'}>
-              <button type="button" class="btn-ghost h-11" onClick={() => void replace(reason())}>
-                {reason() === 'model' ? 'Replace the model' : 'Choose another size'}
+            <Show when={reason() === 'model'}>
+              <button type="button" class="btn-ghost h-11" onClick={() => void replace()}>
+                Replace the model
               </button>
             </Show>
           </div>
@@ -731,18 +732,17 @@ const ROW_INSTALL_FAILURE: Record<ModelFailure, string> = {
   network: 'Download interrupted. Try again.',
   integrity: 'Checksum mismatch; discarded.',
   storage: 'Not enough storage.',
-  gpu: 'This browser cannot run it on the GPU.',
 };
 const ROW_FAILURES = [ROW_REMOVE_FAILURE, ...Object.values(ROW_INSTALL_FAILURE)];
-const GPU_UNAVAILABLE_ID = 'voice-model-gpu-unavailable';
+const UNAVAILABLE_ID = 'voice-model-unavailable';
 
 /**
  * Keyboard settings' voice model row: which size is on this device, the three
  * sizes to choose from, and the way to take it off. Device state, outside the
  * account's keyboard settings; the terminal's keyboard rechecks it each time it
  * is shown. Choosing a size downloads it beside the one installed, which keeps
- * working until the new one is verified and then makes way for it. Large runs
- * on the GPU and is unavailable, with the reason, where this browser cannot run
+ * working until the new one is verified and then makes way for it. Large needs
+ * relaxed SIMD and is unavailable, with the reason, where this browser lacks
  * it. A download the keyboard's offer started is joined, not doubled. A stopped
  * or interrupted one keeps what arrived: its size continues it, and Remove
  * takes it off.
@@ -780,9 +780,6 @@ export const VoiceModelRow: Component = () => {
 
   /** Something of a model is here: a set, or what an unfinished download left. */
   const removable = (): boolean => installed() !== null || status().part !== null;
-
-  const unavailable = (tier: VoiceTier): boolean =>
-    VOICE_RECOGNISERS[tier].backend === 'gpu' && !status().gpu;
 
   const failure = (): string => {
     const installFailure = download.failure();
@@ -863,7 +860,7 @@ export const VoiceModelRow: Component = () => {
                 aria-pressed={ariaBool(installed() === tier)}
                 aria-disabled={ariaBool(busy() || unavailable(tier))}
                 aria-busy={ariaBool(download.pending() && downloadingTier() === tier)}
-                aria-describedby={unavailable(tier) ? GPU_UNAVAILABLE_ID : undefined}
+                aria-describedby={unavailable(tier) ? UNAVAILABLE_ID : undefined}
                 onClick={() => {
                   if (unavailable(tier)) return;
                   void choose(tier);
@@ -881,9 +878,9 @@ export const VoiceModelRow: Component = () => {
             )}
           </For>
         </div>
-        <Show when={!status().gpu}>
-          <p id={GPU_UNAVAILABLE_ID} class="mt-1 w-full text-[12px] text-meta">
-            Large needs a GPU, which this browser lacks.
+        <Show when={!STREAMING_RUNS}>
+          <p id={UNAVAILABLE_ID} class="mt-1 w-full text-[12px] text-meta">
+            Large needs iOS 27.3, Chrome 114 or Firefox 146.
           </p>
         </Show>
       </Loading>

@@ -1604,8 +1604,8 @@ a behavioural measurement of one person on one device, never leave that browser
 Voice input recognises speech on the device (`docs/voice-input.md`). The Permissions-Policy
 allows the microphone to the app's own origin only, and the microphone is open only while an
 utterance records. The worker that holds audio, transcripts and the screen-text prompt, and the
-whisper modules (CPU and WebGPU) its pthread workers load, are served with `connect-src 'none'`
-and a `worker-src` that names only the build's two whisper modules, so neither can start a realm
+recogniser modules (Whisper's and the streaming one) its pthread workers load, are served with `connect-src 'none'`
+and a `worker-src` that names only the build's two recogniser modules, so neither can start a realm
 with a wider policy; the models are downloaded by a separate worker that never sees audio, and
 verified against their pinned SHA-256 before they are used. No speech, partial hypothesis or prompt text reaches the server, the daemon
 or telemetry. A committed transcript is terminal input: it reaches the daemon end to end

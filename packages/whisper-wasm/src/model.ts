@@ -16,34 +16,32 @@ export interface VoiceModel {
 export type VoiceTier = 'small' | 'medium' | 'large';
 export const VOICE_TIERS: readonly VoiceTier[] = ['small', 'medium', 'large'];
 
-/** A recogniser, and how the voice worker runs it. */
+/** A recogniser, and what the voice worker runs it with. */
 export interface VoiceRecogniser extends VoiceModel {
   /**
-   * Which module runs it: `cpu`, whisper.cpp's CPU backend in every browser,
-   * or `gpu`, its WebGPU backend, offered only where the browser gives a
-   * WebGPU adapter with `shader-f16`.
+   * `whisper`, whisper.cpp in every browser, over a window of the utterance,
+   * which its model must be fine-tuned for (FUTO's whisper-acft: a stock decoder
+   * over a shortened window repeats itself); or `streaming`, the recogniser of
+   * `src/nemotron.cpp`, only where the browser has relaxed SIMD
+   * (`runsStreaming`).
    */
-  readonly backend: 'cpu' | 'gpu';
-  /**
-   * The encoder window: `utterance` encodes only the speech plus a margin,
-   * sound only for a model fine-tuned for it (FUTO's whisper-acft); `full` is
-   * Whisper's fixed 30 s, which a stock model needs (a stock decoder over a
-   * shortened window repeats itself).
-   */
-  readonly window: 'utterance' | 'full';
+  readonly engine: VoiceEngine;
 }
+
+export type VoiceEngine = 'whisper' | 'streaming';
 
 /**
  * The recognisers, one per tier (docs/voice-input.md has the measurements).
  *
  * - `small` and `medium`: FUTO's base.en and small.en fine-tuned for a
  *   shortened encoder window (whisper-acft, Apache-2.0, from OpenAI's Whisper,
- *   MIT), in FUTO's whisper.cpp q8_0 builds, on the CPU. The fine-tuning is
+ *   MIT), in FUTO's whisper.cpp q8_0 builds. The fine-tuning is
  *   what lets the shim encode only the utterance instead of 30 s. English-only
  *   (`.en`): at a given size it is more accurate and faster for English than
  *   the multilingual model.
- * - `large`: OpenAI's large-v3-turbo (MIT) in ggml-org's q5_0 whisper.cpp
- *   build, on WebGPU, over the full window.
+ * - `large`: NVIDIA's Nemotron speech streaming 0.6b (NVIDIA Open Model
+ *   License) in NVIDIA's own q8_0 build. It encodes each sound once, as it is
+ *   said, so the text is all but complete when the speech stops. English-only.
  */
 export const VOICE_RECOGNISERS: Readonly<Record<VoiceTier, VoiceRecogniser>> = {
   small: {
@@ -51,25 +49,22 @@ export const VOICE_RECOGNISERS: Readonly<Record<VoiceTier, VoiceRecogniser>> = {
     sha256: 'e9b4b7b81b8a28769e8aa9962aa39bb9f21b622cf6a63982e93f065ed5caf1c8',
     bytes: 81_781_811,
     upstream: 'https://voiceinput.futo.org/VoiceInput/base_en_acft_q8_0.bin',
-    backend: 'cpu',
-    window: 'utterance',
+    engine: 'whisper',
   },
   medium: {
     file: 'whisper-small.en-acft-q8_0-58fbe949.bin',
     sha256: '58fbe949992dafed917590d58bc12ca577b08b9957f0b3e0d7ee71b64bed3aa8',
     bytes: 264_477_561,
     upstream: 'https://voiceinput.futo.org/VoiceInput/small_en_acft_q8_0.bin',
-    backend: 'cpu',
-    window: 'utterance',
+    engine: 'whisper',
   },
   large: {
-    file: 'whisper-large-v3-turbo-q5_0-39422170.bin',
-    sha256: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2',
-    bytes: 574_041_195,
+    file: 'nemotron-speech-streaming-en-0.6b-q8_0-d9a01898.gguf',
+    sha256: 'd9a01898d2a611c8764e23a1c2f45e70bbd5a425dc4de93692ac951dd603812d',
+    bytes: 699_872_960,
     upstream:
-      'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin',
-    backend: 'gpu',
-    window: 'full',
+      'https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b/resolve/ebe59e5a817142986528bbbee5dba8db7b38ed50/nemotron-speech-streaming-en-0.6b.q8_0.gguf',
+    engine: 'streaming',
   },
 };
 

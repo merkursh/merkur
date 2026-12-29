@@ -22,8 +22,16 @@ js_library(
     deps = [":node_modules"],
 )
 
-# Merkur's C side of the module, which `//tools/bazel/wasm/whisper-wasm` links with whisper.cpp.
-exports_files(["src/shim.c"])
+# Merkur's C side of the modules, which `//tools/bazel/wasm/whisper-wasm` links with whisper.cpp.
+exports_files([
+    "src/nemotron.cpp",
+    "src/nemotron.h",
+    "src/product.h",
+    "src/shim.c",
+    "src/speech.c",
+    "src/speech.h",
+    "src/stream.c",
+])
 
 # The browser module where the TypeScript that loads it imports it from, `pkg/`.
 wasm_package_files(

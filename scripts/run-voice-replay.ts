@@ -3,7 +3,7 @@
  * word error rate and release-to-text latency per model.
  *
  *   bun run scripts/run-voice-replay.ts --corpus <dir> --vad-model <ggml-silero.bin>
- *     --model <ggml.bin> [--model <ggml.bin>…] [--tier small|medium|large]
+ *     --model <file> [--model <file>…] [--tier small|medium|large]
  *     [--final-threads N] [--partial-threads N] [--beam N] [--mode prose|command]
  *     [--vocabulary <file>] [--release-tail-ms N] [--limit N] [--out <results.json>]
  *     [--chromium <executable>]
@@ -16,8 +16,7 @@
  * Needs the whisper-wasm build (`bun run build:wasm`).
  * The speech detector is the shipped one (`VOICE_VAD_MODEL`) for every
  * candidate: only the recogniser is compared. Each candidate runs as the
- * `--tier` it would ship as (default `small`): on that tier's module, CPU or
- * WebGPU, and with its encoder window.
+ * `--tier` it would ship as (default `small`), on that tier's engine.
  *
  * The latency is this machine's; the model choice needs the same run on the
  * target device. Word error rate is scored after one normalisation applied to
@@ -144,22 +143,22 @@ async function loadCorpus(
   return clips;
 }
 
-/** `@merkur/whisper-wasm/pkg` and `/pkg-gpu` are served beside the bundles, where their pthreads find them. */
-const whisperPkg: BunPlugin = {
+/** `@merkur/whisper-wasm/pkg` and `/pkg-streaming` are served beside the bundles, where their pthreads find them. */
+const voicePkg: BunPlugin = {
   name: 'whisper-pkg',
   setup(build) {
-    build.onResolve({ filter: /^@merkur\/whisper-wasm\/pkg(-gpu)?$/ }, (args) => ({
-      path: args.path.endsWith('-gpu') ? './whisper-wasm-gpu.js' : './whisper-wasm.js',
+    build.onResolve({ filter: /^@merkur\/whisper-wasm\/pkg(-streaming)?$/ }, (args) => ({
+      path: args.path.endsWith('-streaming') ? './streaming-wasm.js' : './whisper-wasm.js',
       external: true,
     }));
   },
 };
 
-const WHISPER_FILES = new Set([
+const VOICE_MODULE_FILES = new Set([
   '/whisper-wasm.js',
   '/whisper-wasm.wasm',
-  '/whisper-wasm-gpu.js',
-  '/whisper-wasm-gpu.wasm',
+  '/streaming-wasm.js',
+  '/streaming-wasm.wasm',
 ]);
 
 async function bundle(): Promise<Map<string, string>> {
@@ -172,7 +171,7 @@ async function bundle(): Promise<Map<string, string>> {
     target: 'browser',
     format: 'esm',
     naming: '[name].[ext]',
-    plugins: [whisperPkg],
+    plugins: [voicePkg],
   });
   if (!result.success) throw new Error(result.logs.map(String).join('\n'));
   const files = new Map<string, string>();
@@ -303,7 +302,7 @@ async function main(): Promise<void> {
       const script = bundles.get(path);
       if (script !== undefined)
         return new Response(script, { headers: headers('text/javascript') });
-      if (WHISPER_FILES.has(path)) {
+      if (VOICE_MODULE_FILES.has(path)) {
         const type = path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript';
         return new Response(Bun.file(join(PKG, path.slice(1))), { headers: headers(type) });
       }

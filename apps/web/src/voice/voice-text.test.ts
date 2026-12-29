@@ -49,16 +49,15 @@ describe('sanitizeDictation', () => {
 
 describe('dictationPrompt', () => {
   test('prose is the screen vocabulary alone', () => {
-    expect(dictationPrompt('prose', '● Read(apps/web/src/voice-worker.ts)\n> ')).toBe(
-      'Read apps web src voice worker ts',
-    );
-    expect(dictationPrompt('prose', ' \n ')).toBe('');
+    expect(dictationPrompt('prose', 'Read apps web src')).toBe('Read apps web src');
+    expect(dictationPrompt('prose', '')).toBe('');
   });
 
   test('a command ends with the style examples, screen vocabulary ahead of them', () => {
     expect(dictationPrompt('command', '')).toBe(COMMAND_STYLE_PROMPT);
-    const prompt = dictationPrompt('command', '~/src $ ls\nREADME.md\tCargo.toml\u001b[0m');
-    expect(prompt).toBe(`src ls README md Cargo toml 0m\n${COMMAND_STYLE_PROMPT}`);
+    expect(dictationPrompt('command', 'src ls README md')).toBe(
+      `src ls README md\n${COMMAND_STYLE_PROMPT}`,
+    );
   });
 });
 

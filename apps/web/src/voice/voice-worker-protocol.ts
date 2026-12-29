@@ -1,4 +1,5 @@
 import type { VoiceTier } from '@merkur/whisper-wasm/model';
+import type { DictationMode } from './voice-text';
 
 /**
  * Messages between the main thread and the voice worker. Audio never crosses
@@ -9,9 +10,12 @@ import type { VoiceTier } from '@merkur/whisper-wasm/model';
 export interface PartialTranscript {
   /** Final text: never decoded again, and inserted as soon as the user commits. */
   readonly fixed: string;
-  /** Words after the fixed text that the last two passes agreed on, or that a pass in a pause heard. */
+  /**
+   * Words after the fixed text that two passes agreed on, or that are the
+   * utterance's end unless the user goes on: what a commit in this pause inserts.
+   */
   readonly agreed: string;
-  /** The rest of the latest pass, still free to change. */
+  /** The rest, still free to change. */
   readonly tentative: string;
 }
 
@@ -20,6 +24,13 @@ export interface VoiceWorkerSettings {
   readonly partialThreads: number;
   readonly finalThreads: number;
   readonly finalBeamSize: number;
+}
+
+/** What an utterance is decoded with, read when it opens. */
+export interface UtteranceContext {
+  readonly mode: DictationMode;
+  /** The visible screen's distinct words (`screenVocabulary`). */
+  readonly vocabulary: string;
 }
 
 export type MainToVoiceWorker =
@@ -32,8 +43,8 @@ export type MainToVoiceWorker =
       readonly module: WebAssembly.Module;
       readonly settings: VoiceWorkerSettings;
     }
-  /** Every utterance's prompt, sent as it opens; no decode runs before it arrives. */
-  | { readonly kind: 'prompt'; readonly utterance: number; readonly prompt: string };
+  /** Every utterance's context, sent as it opens; no decode runs before it arrives. */
+  | { readonly kind: 'context'; readonly utterance: number; readonly context: UtteranceContext };
 
 export type VoiceWorkerToMain =
   /** The model is resident and warm. */
@@ -50,4 +61,4 @@ export type VoiceWorkerToMain =
       readonly fixed: string;
       readonly tail: string;
     }
-  | { readonly kind: 'failed'; readonly reason: 'model' | 'gpu' | 'decode' };
+  | { readonly kind: 'failed'; readonly reason: 'model' | 'decode' };

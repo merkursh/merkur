@@ -329,17 +329,6 @@ http_archive(
     urls = ["https://github.com/ggml-org/whisper.cpp/archive/96ec4d9823e9d0211944172da35f9f29134af990.tar.gz"],
 )
 
-# Dawn's `webgpu.h` for Emscripten, at the release the pinned Emscripten's `emdawnwebgpu` port
-# names: the WebGPU module of voice input (`//tools/bazel/wasm/whisper-wasm:pkg`) runs ggml's
-# WebGPU backend on it.
-http_archive(
-    name = "emdawnwebgpu",
-    build_file = "//tools/bazel/wasm/whisper-wasm:emdawnwebgpu.BUILD.bazel",
-    sha256 = "a6295de2d97473924952f8d09888c08165d753d2ec118622c5303e4fc6d7de7b",
-    strip_prefix = "emdawnwebgpu_pkg",
-    urls = ["https://github.com/google/dawn/releases/download/v20261105.214757/emdawnwebgpu_pkg-v20261105.214757.zip"],
-)
-
 # Voice input's models, which the deployment's web build serves at `/models/`: the pins of
 # `packages/whisper-wasm/src/model.ts` (`scripts/toolchain-pins.test.ts` holds the two equal).
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
@@ -360,9 +349,9 @@ http_file(
 
 http_file(
     name = "voice_model_large",
-    downloaded_file_path = "whisper-large-v3-turbo-q5_0-39422170.bin",
-    sha256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-    urls = ["https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin"],
+    downloaded_file_path = "nemotron-speech-streaming-en-0.6b-q8_0-d9a01898.gguf",
+    sha256 = "d9a01898d2a611c8764e23a1c2f45e70bbd5a425dc4de93692ac951dd603812d",
+    urls = ["https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b/resolve/ebe59e5a817142986528bbbee5dba8db7b38ed50/nemotron-speech-streaming-en-0.6b.q8_0.gguf"],
 )
 
 http_file(

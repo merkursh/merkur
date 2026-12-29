@@ -1,24 +1,28 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//tools/bazel:files.bzl", "package_files")
-load(":flags.bzl", "COPTS", "OPTIMIZATION")
+load(":flags.bzl", "COPTS", "CXXOPTS", "OPTIMIZATION")
 
 package(default_visibility = ["//visibility:public"])
 
 package_files()
 
-# Exactly what `packages/whisper-wasm/src/index.ts` calls.
-_EXPORTED_FUNCTIONS = [
+# Exactly what `packages/whisper-wasm/src/speech.ts` calls in both modules, and what `index.ts` and
+# `streaming.ts` each call in theirs.
+_SPEECH_FUNCTIONS = [
     "_malloc",
     "_free",
+    "_merkur_vad_load",
+    "_merkur_vad_chunk",
+    "_merkur_vad_reset",
+    "_merkur_vad_feed",
+    "_merkur_vad_run_start",
+    "_merkur_vad_speech_end",
+    "_merkur_pcm",
+]
+
+_WHISPER_FUNCTIONS = _SPEECH_FUNCTIONS + [
     "_merkur_whisper_load",
-    "_merkur_whisper_load_vad",
-    "_merkur_whisper_vad_chunk",
-    "_merkur_whisper_vad_reset",
-    "_merkur_whisper_vad_feed",
-    "_merkur_whisper_vad_run_start",
-    "_merkur_whisper_vad_speech_end",
-    "_merkur_whisper_pcm",
     "_merkur_whisper_transcribe",
     "_merkur_whisper_text",
     "_merkur_whisper_segments",
@@ -27,10 +31,19 @@ _EXPORTED_FUNCTIONS = [
     "_merkur_whisper_free",
 ]
 
+_STREAMING_FUNCTIONS = _SPEECH_FUNCTIONS + [
+    "_merkur_stream_load",
+    "_merkur_stream_step",
+    "_merkur_stream_reset",
+    "_merkur_stream_feed",
+    "_merkur_stream_heard",
+    "_merkur_stream_finish",
+    "_merkur_stream_text",
+    "_merkur_stream_fixed_text",
+    "_merkur_stream_free",
+]
+
 _EXPORTED_RUNTIME_METHODS = [
-    # Loading and decoding go through `ccall` with `async`: in the GPU module they can wait on
-    # WebGPU, and in the CPU module the same call returns at once.
-    "ccall",
     "HEAPU8",
     "HEAPF32",
     "stringToUTF8",
@@ -38,7 +51,7 @@ _EXPORTED_RUNTIME_METHODS = [
     "UTF8ToString",
 ]
 
-# The Emscripten options `src/index.ts` passes. Its own hooks (`merkurReadModel` and the rest) are
+# The Emscripten options `src/speech.ts` passes. Its own hooks (`merkurReadModel` and the rest) are
 # not Emscripten options: the shim's EM_JS reads them off the factory's argument, which is `Module`
 # on the thread that loads and decodes.
 _INCOMING_MODULE_JS_API = [
@@ -47,12 +60,10 @@ _INCOMING_MODULE_JS_API = [
     "printErr",
 ]
 
-exports_files(["embed_wgsl.sh"])
-
 _LINKOPTS = OPTIMIZATION + [
     "-sMODULARIZE=1",
     "-sEXPORT_ES6=1",
-    "-sEXPORT_NAME=createWhisperModule",
+    "-sEXPORT_NAME=createVoiceModule",
     "-sENVIRONMENT=worker",
     # The voice realm's CSP has no 'unsafe-eval' and no connect-src.
     "-sDYNAMIC_EXECUTION=0",
@@ -64,70 +75,74 @@ _LINKOPTS = OPTIMIZATION + [
     # Pre-spawned at instantiation, so no decode ever waits for a thread. Bazel and emcc's
     # response file each strip a level of quotes, so the property is no quoted subscript.
     "-sPTHREAD_POOL_SIZE=Module.merkurThreads",
-    "-sEXPORTED_FUNCTIONS=" + ",".join(_EXPORTED_FUNCTIONS),
     "-sEXPORTED_RUNTIME_METHODS=" + ",".join(_EXPORTED_RUNTIME_METHODS),
     "-sINCOMING_MODULE_JS_API=" + ",".join(_INCOMING_MODULE_JS_API),
 ]
 
-# The voice worker's CPU module: whisper.cpp with ggml's CPU backend and Merkur's shim
+# The voice worker's Whisper module: whisper.cpp with Merkur's shim over it
 # (`packages/whisper-wasm/src/shim.c`), an ES module factory and its WebAssembly, for a worker.
 # The factory starts each pthread from its own file, by the name it is linked as.
 cc_binary(
     name = "whisper-wasm.js",
-    srcs = ["//packages/whisper-wasm:src/shim.c"],
-    copts = COPTS + ["-std=gnu11"],
+    srcs = [
+        "//packages/whisper-wasm:src/shim.c",
+        "//packages/whisper-wasm:src/speech.c",
+        "//packages/whisper-wasm:src/speech.h",
+    ],
+    conlyopts = ["-std=gnu11"],
+    copts = COPTS,
     # The toolchain links `printf`'s `long double` support by default; nothing here prints one.
     features = ["-precise_long_double_printf"],
-    linkopts = _LINKOPTS + ["-sMAXIMUM_MEMORY=1GB"],
+    linkopts = _LINKOPTS + [
+        "-sMAXIMUM_MEMORY=1GB",
+        "-sEXPORTED_FUNCTIONS=" + ",".join(_WHISPER_FUNCTIONS),
+    ],
     deps = ["@whisper_cpp//:whisper"],
 )
 
-# The GPU module: the same shim over whisper.cpp with ggml's WebGPU backend beside the CPU one.
-# WebGPU answers on promises; ASYNCIFY lets the decode wait for them where it stands, as JSPI would
-# where a browser has it, and makes the exports the decoder calls asynchronous
-# (`packages/whisper-wasm/src/index.ts`). Its own module, so the CPU module pays nothing for it.
+# The streaming recogniser's module: `nemotron.cpp` on the same ggml, with whisper.cpp for Silero.
+# Its own module because it is compiled for relaxed SIMD, which a browser without it refuses whole.
 cc_binary(
-    name = "whisper-wasm-gpu.js",
-    srcs = ["//packages/whisper-wasm:src/shim.c"],
-    copts = COPTS + ["-std=gnu11"],
+    name = "streaming-wasm.js",
+    srcs = [
+        "//packages/whisper-wasm:src/nemotron.cpp",
+        "//packages/whisper-wasm:src/nemotron.h",
+        "//packages/whisper-wasm:src/product.h",
+        "//packages/whisper-wasm:src/speech.c",
+        "//packages/whisper-wasm:src/speech.h",
+        "//packages/whisper-wasm:src/stream.c",
+    ],
+    conlyopts = ["-std=gnu11"],
+    copts = COPTS + ["-mrelaxed-simd"],
+    cxxopts = CXXOPTS,
     features = ["-precise_long_double_printf"],
     linkopts = _LINKOPTS + [
-        "-sMAXIMUM_MEMORY=1536MB",
-        "-sASYNCIFY=1",
-        # Every frame between an export and WebGPU's wait is saved while it waits: a decode reaches
-        # it through whisper_full, ggml's scheduler and the backend.
-        "-sASYNCIFY_STACK_SIZE=1MB",
+        "-mrelaxed-simd",
+        "-sMAXIMUM_MEMORY=1GB",
+        "-sEXPORTED_FUNCTIONS=" + ",".join(_STREAMING_FUNCTIONS),
     ],
-    deps = ["@whisper_cpp//:whisper_gpu"],
+    deps = ["@whisper_cpp//:whisper"],
 )
 
-wasm_cc_binary(
-    name = "pkg_cpu",
-    cc_target = ":whisper-wasm.js",
+[wasm_cc_binary(
+    name = "pkg_" + name,
+    cc_target = ":%s-wasm.js" % name,
     outputs = [
-        "pkg/whisper-wasm.js",
-        "pkg/whisper-wasm.wasm",
+        "pkg/%s-wasm.js" % name,
+        "pkg/%s-wasm.wasm" % name,
     ],
     simd = "simd128",
     threads = "emscripten",
-)
-
-wasm_cc_binary(
-    name = "pkg_gpu",
-    cc_target = ":whisper-wasm-gpu.js",
-    outputs = [
-        "pkg/whisper-wasm-gpu.js",
-        "pkg/whisper-wasm-gpu.wasm",
-    ],
-    simd = "simd128",
-    threads = "emscripten",
-)
+) for name in [
+    "whisper",
+    "streaming",
+]]
 
 # The package as `packages/whisper-wasm/package.json` exports it, `pkg/`: both modules.
 filegroup(
     name = "pkg",
     srcs = [
-        ":pkg_cpu",
-        ":pkg_gpu",
+        ":pkg_streaming",
+        ":pkg_whisper",
     ],
 )

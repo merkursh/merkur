@@ -37,7 +37,7 @@ declare const self: DedicatedWorkerGlobalScope;
 
 /** A tier's marker: its name carries every digest of the set. */
 function marker(tier: VoiceTier): string {
-  return `whisper-${voiceModelSet(tier)
+  return `voice-${voiceModelSet(tier)
     .map((model) => model.sha256.slice(0, 8))
     .join('-')}.verified`;
 }
@@ -81,20 +81,6 @@ async function installedTier(root: FileSystemDirectoryHandle): Promise<VoiceTier
 }
 
 /**
- * Whether this realm can run the GPU tiers: a WebGPU adapter with
- * `shader-f16`, which ggml's WebGPU backend requires of its device. Asked in a
- * worker, as the voice worker will ask it.
- */
-async function gpuAvailable(): Promise<boolean> {
-  const gpu = navigator.gpu;
-  if (gpu === undefined) return false;
-  return gpu.requestAdapter().then(
-    (adapter) => adapter?.features.has('shader-f16') ?? false,
-    () => false,
-  );
-}
-
-/**
  * The tier an unfinished download left part of, and how much of its recogniser
  * is here; an install leaves at most one.
  */
@@ -117,15 +103,16 @@ async function partialTier(
 }
 
 async function status(): Promise<VoiceModelStatus> {
-  const [root, gpu] = await Promise.all([modelStorage(), gpuAvailable()]);
-  if (root === null) return { installed: null, part: null, gpu };
+  const root = await modelStorage();
+  if (root === null) return { installed: null, part: null };
   const installed = await installedTier(root);
-  return { installed, part: await partialTier(root, installed), gpu };
+  return { installed, part: await partialTier(root, installed) };
 }
 
 /**
- * Every voice model file but the sets and markers of `keep`. Markers go first,
- * so no set reads as installed while its files go.
+ * Every file but the sets and markers of `keep`: the origin's storage holds
+ * nothing but voice models, this build's and any an older one left. Markers go
+ * first, so no set reads as installed while its files go.
  */
 async function removeExcept(
   root: FileSystemDirectoryHandle,
@@ -137,7 +124,7 @@ async function removeExcept(
   const markers: string[] = [];
   const files: string[] = [];
   for await (const name of root.keys()) {
-    if (!name.startsWith('whisper-') || kept.has(name)) continue;
+    if (kept.has(name)) continue;
     (name.endsWith('.verified') ? markers : files).push(name);
   }
   for (const name of [...markers, ...files]) await root.removeEntry(name);
@@ -190,9 +177,6 @@ async function installModel(
  * removes what it wrote.
  */
 async function install(tier: VoiceTier): Promise<void> {
-  if (VOICE_RECOGNISERS[tier].backend === 'gpu' && !(await gpuAvailable())) {
-    throw new InstallError('gpu');
-  }
   const root = await navigator.storage.getDirectory();
   const current = await installedTier(root);
   if (current === tier) return;

@@ -30,16 +30,17 @@ The daemon carries the attribution and license text for every dependency
 compiled into it; `merkur licenses` prints it.
 
 The web app's voice input compiles whisper.cpp (https://github.com/ggml-org/whisper.cpp,
-MIT, by the ggml authors) into packages/whisper-wasm, its WebGPU module with
-Dawn's webgpu.h for Emscripten (https://dawn.googlesource.com/dawn,
-BSD-3-Clause, by the Dawn & Tint Authors), and serves the speech models it
-downloads to the device: FUTO's whisper-acft base.en and small.en
+MIT, by the ggml authors) into packages/whisper-wasm, and serves the speech
+models it downloads to the device: FUTO's whisper-acft base.en and small.en
 (https://github.com/futo-org/whisper-acft, Apache-2.0), fine-tuned from
-OpenAI's Whisper (https://github.com/openai/whisper, MIT); OpenAI's Whisper
-large-v3-turbo in ggml-org's quantised conversion for whisper.cpp; and Silero VAD (https://github.com/snakers4/silero-vad, MIT, by
-the Silero Team) in ggml-org's conversion for whisper.cpp. Their licenses are
-packages/whisper-wasm/LICENSE-whisper.cpp, LICENSE-dawn, LICENSE-whisper-acft,
-LICENSE-whisper and LICENSE-silero-vad.
+OpenAI's Whisper (https://github.com/openai/whisper, MIT); NVIDIA's Nemotron
+speech streaming en 0.6b
+(https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b), Licensed by
+NVIDIA Corporation under the NVIDIA Open Model License; and Silero VAD
+(https://github.com/snakers4/silero-vad, MIT, by the Silero Team) in ggml-org's
+conversion for whisper.cpp. Their licenses are
+packages/whisper-wasm/LICENSE-whisper.cpp, LICENSE-whisper-acft,
+LICENSE-whisper, LICENSE-nemotron and LICENSE-silero-vad.
 
 The on-screen keyboard's character model,
 apps/web/src/terminal/keyboard-language-model-data.ts, holds character

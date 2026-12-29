@@ -12,8 +12,8 @@ import { TERMINAL_MODE_PREDICTION_SAFE } from '@merkur/shared';
 import {
   VOICE_RECOGNISERS,
   VOICE_VAD_MODEL,
+  type VoiceEngine,
   type VoiceModel,
-  type VoiceRecogniser,
   type VoiceTier,
 } from '@merkur/whisper-wasm/model';
 import {
@@ -30,7 +30,7 @@ export const REPLAY_PLAYBACK_RATE = 48_000;
 export interface ReplayConfig {
   /** URL of the candidate model, written into the context's OPFS under the tier's shipped name. */
   readonly modelUrl: string;
-  /** The tier the candidate stands in for: its backend and its encoder window. */
+  /** The tier the candidate stands in for, whose engine runs it. */
   readonly tier: VoiceTier;
   /** URL of the speech detector, written under the shipped detector's name. */
   readonly vadModelUrl: string;
@@ -73,14 +73,13 @@ interface Waiter {
   readonly resolve: () => void;
 }
 
-const compiled = new Map<VoiceRecogniser['backend'], Promise<WebAssembly.Module>>();
+const compiled = new Map<VoiceEngine, Promise<WebAssembly.Module>>();
 
-function compileWhisper(backend: VoiceRecogniser['backend']): Promise<WebAssembly.Module> {
-  let module = compiled.get(backend);
+function compileEngine(engine: VoiceEngine): Promise<WebAssembly.Module> {
+  let module = compiled.get(engine);
   if (module === undefined) {
-    const url = backend === 'gpu' ? '/whisper-wasm-gpu.wasm' : '/whisper-wasm.wasm';
-    module = WebAssembly.compileStreaming(fetch(url));
-    compiled.set(backend, module);
+    module = WebAssembly.compileStreaming(fetch(`/${engine}-wasm.wasm`));
+    compiled.set(engine, module);
   }
   return module;
 }
@@ -138,7 +137,7 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
       createCaptureGraph: (onMessage) =>
         createBrowserCaptureGraph('/voice-capture-worklet.js', onMessage),
       createWorker: () => new Worker('/voice-worker.js', { type: 'module', name: 'voice' }),
-      compileWhisper,
+      compileEngine,
       installedTier: async () => config.tier,
       settings: () => config.settings,
     },

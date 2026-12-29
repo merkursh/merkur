@@ -45,9 +45,9 @@ function run(
   });
 }
 
-const NOTHING_INSTALLED: VoiceModelStatus = { installed: null, part: null, gpu: false };
+const NOTHING_INSTALLED: VoiceModelStatus = { installed: null, part: null };
 
-/** The tier on this device, and whether its browser runs the GPU tiers. */
+/** The tier on this device, and what an unfinished download left. */
 export async function voiceModelStatus(): Promise<VoiceModelStatus> {
   const answer = await run({ kind: 'status' });
   return answer.kind === 'status' ? answer.status : NOTHING_INSTALLED;

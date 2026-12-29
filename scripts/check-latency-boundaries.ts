@@ -43,6 +43,8 @@ export const DEFAULT_HOT_PATH_FILES = [
   'apps/web/src/voice-worker.ts',
   'apps/web/src/voice/voice-capture-worklet.ts',
   'apps/web/src/voice/voice-decoder.ts',
+  'apps/web/src/voice/streaming-decoder.ts',
+  'apps/web/src/voice/utterance-loop.ts',
   'apps/web/src/voice/pcm-channel.ts',
   'apps/web/src/voice/resampler.ts',
   'apps/web/src/voice/voice-controller.ts',
