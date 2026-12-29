@@ -33,7 +33,8 @@ never in the terminal: a program that owns its input line (Claude Code, an edito
 moves nor makes room for text that is not input yet, so text drawn at the cursor would cover
 what is there. In hands-free dictation the transcript fills the top of the panel and grows
 down; during a hold it takes the quick-access row's place, in the row's own box, and shows
-its newest line. Agreed words are drawn in `ink`, the words still free to change in `meta`,
+its newest line. Agreed words, and all of them once a pause has been decoded, are drawn in `ink`,
+the words still free to change in `meta`,
 and when the text outgrows its space the newest lines stay (`transcript-layout.ts`). Nothing reaches the PTY
 until the user commits; cancel discards it.
 
@@ -133,6 +134,15 @@ inputController.sendDictation ◀── fixed text at commit, rest ─┘
   running decode through whisper.cpp's abort callback, which the CPU backend polls between
   graph nodes and whisper.cpp between decoder steps; on the GPU module a step's graph runs
   to its end, so an abort waits for at most one encoder pass or decoder step.
+- **Pauses** (`voice-decoder.ts`). Silero keeps listening through the utterance, and says when
+  the speech stops (100 ms below its threshold, its default). A partial that started in speech is
+  aborted there, and one that starts in the pause has everything said: it is the final's own
+  decode, threads and settings, and until speech resumes nothing is decoded again. (Decoding with
+  timestamps, as the partials must, costs 0.2 to 0.6 points of word error rate on each set tried.) A commit with no speech since inserts
+  that pass's text, at once if it has finished and otherwise when it does; speech since, however
+  short, makes the final decode run. A pass started in a pause is not aborted when speech resumes,
+  so on a slow device a speaker who pauses often still sees text. No decode reads more than one
+  second of a pause (`SPEECH_TAIL_SAMPLES`), so trailing silence is not encoded either.
 - **Local agreement** (`voice-decoder.ts`). The words two consecutive partials agree on, from
   the start of the window, are agreed (LocalAgreement-2). The leading segments of a partial
   whose words are all agreed, never its last, become fixed text, and the window restarts
@@ -371,6 +381,21 @@ by Whisper's word timestamps repeats or drops the word at the cut ("sliding alon
 along"), because those timestamps miss the audio by up to a word; cutting at Whisper's own
 segment boundaries does not, and short utterances, which rarely hold two segments, are
 decoded whole as before.
+
+What a pause before Insert hides, on twelve technical requests with Medium and a full screen's
+vocabulary, on a four-core x86 server (Insert to the last text, in ms), against decoding the
+audio again at the commit:
+
+| Pause before Insert | Decoded again, p50 | p95 | The pause's pass, p50 | p95 |
+| --- | --- | --- | --- | --- |
+| 0.3 s | 4197 | 4864 | 3629 | 4769 |
+| 3 s | 4691 | 7914 | 1889 | 2928 |
+
+The vocabulary's share of a decode is large: with Medium on that server, a 4 to 5 s request
+decodes in about 2 s unprompted and 3 to 4 s with the 224 tokens a full screen fills. Leaving out
+the words Whisper's tokenizer holds whole, on the ground that it can already spell them, halves
+the tokens of a prose screen and raises the word error rate on all four pairs of model and screen
+tried (Medium, 3.2% to 4.2% and 2.1% to 5.0%), so every word stays.
 
 Command mode's prompt, on 24 spoken commands (synthesised speech; the screen a `git status`,
 `ls packages`, `git log` and `kubectl get pods` leave), Insert to the last text in ms:

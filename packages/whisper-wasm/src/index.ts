@@ -24,6 +24,7 @@ export interface WhisperModule {
   _merkur_whisper_vad_reset(): void;
   _merkur_whisper_vad_feed(samples: number, last: number): number;
   _merkur_whisper_vad_run_start(): number;
+  _merkur_whisper_vad_speech_end(): number;
   _merkur_whisper_pcm(samples: number): number;
   _merkur_whisper_text(): number;
   _merkur_whisper_segments(): number;
@@ -122,13 +123,20 @@ export interface WhisperRuntime {
    * audio after what it was fed before; `last` for its end, which may be a
    * partial chunk. Returns where the first speech segment starts, in samples
    * since `resetSpeech`, or -1 while none has: whisper.cpp's segment rules at
-   * its defaults, applied to the utterance so far.
+   * its defaults, applied to the utterance so far. Safe inside a `shouldAbort`:
+   * a decode reads the PCM buffer only before its first check.
    */
   feedSpeech(samples: number, last: boolean): number;
   /** Where the run of speech being heard started, -1 outside one. */
   speechRunStart(): number;
+  /**
+   * Where the speech stopped, in samples since `resetSpeech`; -1 while a run is
+   * being heard and before the first. Speech after a pause always changes it.
+   */
+  speechEnd(): number;
   /** The PCM buffer the next decode reads, holding at least `samples`. */
   pcm(samples: number): Float32Array;
+  /** `shouldAbort`, once true, stays true: it is asked again after the decode has stopped. */
   transcribe(options: TranscribeOptions, shouldAbort: () => boolean): Promise<TranscribeResult>;
   free(): void;
 }
@@ -236,6 +244,9 @@ export async function createWhisperRuntime(
     },
     speechRunStart() {
       return module._merkur_whisper_vad_run_start();
+    },
+    speechEnd() {
+      return module._merkur_whisper_vad_speech_end();
     },
     pcm(samples) {
       const pointer = module._merkur_whisper_pcm(samples);

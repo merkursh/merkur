@@ -242,6 +242,11 @@ export function utteranceId(channel: PcmChannel): number {
   return Atomics.load(channel.control, UTTERANCE);
 }
 
+/** Samples of the utterance written so far; allocation-free, as `utteranceId`. */
+export function writtenSamples(channel: PcmChannel): number {
+  return Atomics.load(channel.control, WRITTEN);
+}
+
 /** The loudest peak since the last call, in [0, 1], for the meter; resets it. */
 export function takeCaptureLevel(channel: PcmChannel): number {
   return Atomics.exchange(channel.control, LEVEL, 0) / 65_536;

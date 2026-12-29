@@ -17,6 +17,7 @@ _EXPORTED_FUNCTIONS = [
     "_merkur_whisper_vad_reset",
     "_merkur_whisper_vad_feed",
     "_merkur_whisper_vad_run_start",
+    "_merkur_whisper_vad_speech_end",
     "_merkur_whisper_pcm",
     "_merkur_whisper_transcribe",
     "_merkur_whisper_text",

@@ -9,6 +9,13 @@
  * partial stops as soon as the utterance is no longer open, and the final
  * starts at once on every thread.
  *
+ * A partial that starts in a pause, after Silero has heard the speech end, is
+ * the final ahead of time, the same decode on the same threads, and while no
+ * speech follows it, nothing is decoded again. A commit then inserts its text, waiting
+ * only for what is left of the pass if it is still running. A partial running
+ * when the speech ends is stopped for it. A decode reads up to
+ * `SPEECH_TAIL_SAMPLES` of a pause, never the rest.
+ *
  * Partials settle text by local agreement (LocalAgreement-2): the words two
  * consecutive passes agree on, from the start of the window, are `agreed`.
  * Partials keep Whisper's segments, and a segment that is not the pass's last
@@ -51,6 +58,7 @@ import {
   utteranceId,
   utteranceState,
   waitForChange,
+  writtenSamples,
 } from './pcm-channel';
 import { WHISPER_SAMPLE_RATE } from './resampler';
 import type { PartialTranscript } from './voice-worker-protocol';
@@ -68,6 +76,12 @@ export const WHISPER_MIN_SAMPLES = WHISPER_SAMPLE_RATE / 10;
  * syllable can start before it; four times Silero's 250 ms minimum segment.
  */
 export const SPEECH_LEAD_SAMPLES = WHISPER_SAMPLE_RATE;
+/**
+ * Audio after the speech's end that Whisper decodes with it: a soft last
+ * syllable can outlast the chunk Silero's probability fell in, as a soft first
+ * one can precede its rise.
+ */
+export const SPEECH_TAIL_SAMPLES = SPEECH_LEAD_SAMPLES;
 
 /** The whisper-wasm runtime surface the decoder uses (`WhisperRuntime`). */
 export interface DecoderRuntime {
@@ -76,6 +90,7 @@ export interface DecoderRuntime {
   resetSpeech(): void;
   feedSpeech(samples: number, last: boolean): number;
   speechRunStart(): number;
+  speechEnd(): number;
   transcribe(options: TranscribeOptions, shouldAbort: () => boolean): Promise<TranscribeResult>;
 }
 
@@ -120,6 +135,10 @@ interface UtteranceProgress {
   decodedWritten: number;
   /** Silero VAD has found a speech segment in this utterance. */
   speechSeen: boolean;
+  /** The speech end the last completed pass in a pause started after; -1 before one. */
+  settledEnd: number;
+  /** That pass's text: the utterance's after the fixed text, while no speech follows it. */
+  settledText: string;
   finished: boolean;
 }
 
@@ -133,8 +152,14 @@ function freshProgress(id: number): UtteranceProgress {
     scanned: 0,
     decodedWritten: 0,
     speechSeen: false,
+    settledEnd: -1,
+    settledText: '',
     finished: id === 0,
   };
+}
+
+function wordsOf(text: string): string[] {
+  return text.split(' ').filter((word) => word.length > 0);
 }
 
 /** How many leading words two passes share. */
@@ -204,26 +229,33 @@ export function createVoiceDecoder(
   function startWindowAt(current: UtteranceProgress, sample: number): void {
     if (sample <= current.windowStart) return;
     current.windowStart = sample;
-    current.retained = retainFrom(channel, current.retained, sample);
+    // Silero can be part of a chunk behind the window.
+    current.retained = retainFrom(channel, current.retained, Math.min(sample, current.scanned));
   }
 
   /**
-   * Whether the utterance up to `to` holds speech. Silero is fed the audio it
-   * has not seen, in whole chunks until the utterance's `last` call; until it
-   * hears speech the window moves up to one lead before the earliest onset
-   * still possible, and when it does, to one lead before the onset.
+   * Feed Silero the audio up to `to` it has not seen, in whole chunks until the
+   * utterance's `last` call. Returns the onset of the first speech, or -1.
    */
-  function heardSpeech(current: UtteranceProgress, to: number, last: boolean): boolean {
-    if (current.speechSeen) return true;
+  function listen(current: UtteranceProgress, to: number, last: boolean): number {
     const chunk = runtime.speechChunk;
     const end = last ? to : current.scanned + Math.floor((to - current.scanned) / chunk) * chunk;
-    let onset = -1;
-    if (end > current.scanned) {
-      const length = end - current.scanned;
-      readSamples(channel, current.scanned, end, runtime.pcm(length));
-      onset = runtime.feedSpeech(length, last);
-      current.scanned = end;
-    }
+    if (end <= current.scanned) return -1;
+    const length = end - current.scanned;
+    readSamples(channel, current.scanned, end, runtime.pcm(length));
+    const onset = runtime.feedSpeech(length, last);
+    current.scanned = end;
+    return onset;
+  }
+
+  /**
+   * Whether the utterance up to `to` holds speech. Until it does the window
+   * moves up to one lead before the earliest onset still possible, and when it
+   * does, to one lead before the onset.
+   */
+  function heardSpeech(current: UtteranceProgress, to: number, last: boolean): boolean {
+    const onset = listen(current, to, last);
+    if (current.speechSeen) return true;
     if (onset >= 0) {
       current.speechSeen = true;
       startWindowAt(current, onset - SPEECH_LEAD_SAMPLES);
@@ -232,6 +264,17 @@ export function createVoiceDecoder(
     const run = runtime.speechRunStart();
     startWindowAt(current, (run >= 0 ? run : current.scanned) - SPEECH_LEAD_SAMPLES);
     return false;
+  }
+
+  /** Where a decode of the audio up to `to` stops: at most one tail into a pause. */
+  function decodeEnd(to: number): number {
+    const speechEnd = runtime.speechEnd();
+    return speechEnd < 0 ? to : Math.min(to, speechEnd + SPEECH_TAIL_SAMPLES);
+  }
+
+  /** Whether a pass in a pause heard everything said: no speech since the pause it started in. */
+  function settled(current: UtteranceProgress): boolean {
+    return current.settledEnd >= 0 && runtime.speechEnd() === current.settledEnd;
   }
 
   /**
@@ -279,20 +322,61 @@ export function createVoiceDecoder(
     snapshot: UtteranceSnapshot,
   ): Promise<void> {
     const id = current.id;
-    const abort = (): boolean =>
-      utteranceId(channel) !== id || utteranceState(channel) !== UTTERANCE_OPEN;
-    if (!heardSpeech(current, snapshot.written, false)) {
+    if (!heardSpeech(current, snapshot.written, false) || settled(current)) {
       current.decodedWritten = snapshot.written;
       return;
     }
-    while (snapshot.written - current.windowStart > WHISPER_WINDOW_SAMPLES) {
-      if (!(await slide(current, settings.partialThreads, abort))) return;
+    const pause = runtime.speechEnd();
+    const threads = pause < 0 ? settings.partialThreads : settings.finalThreads;
+    /** Whether a commit takes this pass's text, answered once, when it lands. */
+    let taken: boolean | null = null;
+    // A pass started in speech gives way to one that has all of it as soon as the
+    // speech ends. One started in a pause does not give way, so every other pass
+    // at least completes, however slow the device and however often the speaker
+    // pauses.
+    const givesWay = (): boolean => {
+      if (utteranceId(channel) !== id) return true;
+      const state = utteranceState(channel);
+      if (state === UTTERANCE_OPEN) {
+        if (pause >= 0) return false;
+        listen(current, writtenSamples(channel), false);
+        return runtime.speechEnd() >= 0;
+      }
+      if (state !== UTTERANCE_ENDED || pause < 0) return true;
+      if (taken === null) {
+        listen(current, snapshotUtterance(channel).endedAt, true);
+        taken = runtime.speechEnd() === pause;
+      }
+      return !taken;
+    };
+    // Whisper stops on the first yes and is asked again on its way out, by when
+    // the speech may have resumed.
+    let gaveWay = false;
+    const abort = (): boolean => {
+      gaveWay ||= givesWay();
+      return gaveWay;
+    };
+    const end = decodeEnd(snapshot.written);
+    while (end - current.windowStart > WHISPER_WINDOW_SAMPLES) {
+      if (!(await slide(current, threads, abort))) return;
+    }
+    if (pause >= 0) {
+      const result = await decode(current.windowStart, end, finalProfile(current), abort);
+      if (result.kind === 'aborted') return;
+      current.decodedWritten = snapshot.written;
+      current.settledEnd = pause;
+      current.settledText = result.text;
+      current.previousWords = wordsOf(result.text);
+      // What a commit inserts: as settled as words two passes agree on.
+      const agreed = current.previousWords.join(' ');
+      sink.partial(id, { fixed: current.fixedText, agreed, tentative: '' });
+      return;
     }
     const result = await decode(
       current.windowStart,
-      snapshot.written,
+      end,
       {
-        threads: settings.partialThreads,
+        threads,
         partial: true,
         segmented: true,
         beamSize: 1,
@@ -302,7 +386,20 @@ export function createVoiceDecoder(
     );
     if (result.kind === 'aborted') return;
     current.decodedWritten = snapshot.written;
-    sink.partial(id, agree(current, result.segments, snapshot.written - current.windowStart));
+    sink.partial(id, agree(current, result.segments, end - current.windowStart));
+  }
+
+  /** The decode a commit inserts, whether it runs at the commit or in the pause before it. */
+  function finalProfile(
+    current: UtteranceProgress,
+  ): Omit<TranscribeOptions, 'samples' | 'shortened'> {
+    return {
+      threads: settings.finalThreads,
+      partial: false,
+      segmented: false,
+      beamSize: settings.finalBeamSize,
+      prompt: promptFor(current),
+    };
   }
 
   /**
@@ -319,7 +416,7 @@ export function createVoiceDecoder(
     const texts: string[] = [];
     const ends: number[] = [];
     for (const segment of segments) {
-      for (const word of segment.text.split(' ')) if (word.length > 0) texts.push(word);
+      texts.push(...wordsOf(segment.text));
       ends.push(texts.length);
     }
     const agreed = agreedLength(texts, current.previousWords);
@@ -346,16 +443,23 @@ export function createVoiceDecoder(
     };
   }
 
-  async function decodeFinal(current: UtteranceProgress, end: number): Promise<void> {
+  async function decodeFinal(current: UtteranceProgress, endedAt: number): Promise<void> {
     const id = current.id;
     const abort = (): boolean =>
       utteranceId(channel) !== id || utteranceState(channel) === UTTERANCE_CANCELLED;
-    if (!heardSpeech(current, end, true)) {
+    if (!heardSpeech(current, endedAt, true)) {
       current.finished = true;
       prompts.delete(id);
       sink.final(id, current.fixedText, '');
       return;
     }
+    if (settled(current)) {
+      current.finished = true;
+      prompts.delete(id);
+      sink.final(id, current.fixedText, current.settledText);
+      return;
+    }
+    const end = decodeEnd(endedAt);
     while (end - current.windowStart > WHISPER_WINDOW_SAMPLES) {
       if (!(await slide(current, settings.finalThreads, abort))) return;
     }
@@ -365,18 +469,7 @@ export function createVoiceDecoder(
       sink.final(id, current.fixedText, '');
       return;
     }
-    const result = await decode(
-      current.windowStart,
-      end,
-      {
-        threads: settings.finalThreads,
-        partial: false,
-        segmented: false,
-        beamSize: settings.finalBeamSize,
-        prompt: promptFor(current),
-      },
-      abort,
-    );
+    const result = await decode(current.windowStart, end, finalProfile(current), abort);
     if (result.kind === 'aborted') return;
     prompts.delete(id);
     sink.final(id, current.fixedText, result.text);

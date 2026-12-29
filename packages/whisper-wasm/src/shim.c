@@ -127,7 +127,8 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_load_vad(void) {
 // whisper_vad_segments_from_probs at whisper_vad_default_params(). Every sample
 // is scanned once. Speech is heard at the first prefix of the utterance, in
 // whole chunks, in which whisper.cpp would find a speech segment, so the answer
-// does not depend on how the audio was split into calls.
+// does not depend on how the audio was split into calls. The rules keep running
+// after it, for where the speech stops.
 
 // Silero's chunk at 16 kHz. merkur_whisper_vad_feed checks it against the
 // model's own window through the probability count whisper returns.
@@ -138,6 +139,7 @@ static bool g_vad_in_speech = false;
 static int g_vad_run_start = 0; // first sample of the current run
 static int g_vad_silence = -1;  // first sample of the silence ending it, -1 while none
 static int g_vad_onset = -1;    // first sample of the first segment, -1 until one
+static int g_vad_end = -1;      // where the last run ended, -1 inside one and before any
 
 EMSCRIPTEN_KEEPALIVE int merkur_whisper_vad_chunk(void) { return MERKUR_VAD_CHUNK; }
 
@@ -148,6 +150,7 @@ EMSCRIPTEN_KEEPALIVE void merkur_whisper_vad_reset(void) {
   g_vad_run_start = 0;
   g_vad_silence = -1;
   g_vad_onset = -1;
+  g_vad_end = -1;
 }
 
 // One chunk's probability, the chunk starting at sample `at`. The segment rules
@@ -165,18 +168,23 @@ static void vad_step(float probability, int at, const struct whisper_vad_params 
     if (!g_vad_in_speech) {
       g_vad_in_speech = true;
       g_vad_run_start = at;
+      g_vad_end = -1;
       return;
     }
   } else if (g_vad_in_speech && probability < low) {
     if (g_vad_silence < 0) g_vad_silence = at;
     if (at - g_vad_silence >= min_silence) {
-      if (g_vad_silence - g_vad_run_start > min_speech) g_vad_onset = g_vad_run_start;
+      if (g_vad_onset < 0 && g_vad_silence - g_vad_run_start > min_speech) {
+        g_vad_onset = g_vad_run_start;
+      }
       g_vad_in_speech = false;
+      g_vad_end = g_vad_silence;
       g_vad_silence = -1;
       return;
     }
   }
-  if (g_vad_in_speech && at + MERKUR_VAD_CHUNK - g_vad_run_start > min_speech) {
+  if (g_vad_onset < 0 && g_vad_in_speech &&
+      at + MERKUR_VAD_CHUNK - g_vad_run_start > min_speech) {
     g_vad_onset = g_vad_run_start;
   }
 }
@@ -190,13 +198,13 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_vad_feed(int samples, int last) {
   if (g_vad == NULL || samples < 0) return -2;
   if (samples > 0 && (g_pcm == NULL || samples > g_pcm_capacity)) return -2;
   if (!last && samples % MERKUR_VAD_CHUNK != 0) return -2;
-  if (g_vad_onset >= 0 || samples == 0) return g_vad_onset;
+  if (samples == 0) return g_vad_onset;
   if (!whisper_vad_detect_speech_no_reset(g_vad, g_pcm, samples)) return -3;
   const int chunks = (samples + MERKUR_VAD_CHUNK - 1) / MERKUR_VAD_CHUNK;
   if (whisper_vad_n_probs(g_vad) != chunks) return -4;
   const float *probabilities = whisper_vad_probs(g_vad);
   const struct whisper_vad_params params = whisper_vad_default_params();
-  for (int index = 0; index < chunks && g_vad_onset < 0; index += 1) {
+  for (int index = 0; index < chunks; index += 1) {
     vad_step(probabilities[index], g_vad_fed + index * MERKUR_VAD_CHUNK, &params);
   }
   g_vad_fed += chunks * MERKUR_VAD_CHUNK;
@@ -208,6 +216,10 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_vad_feed(int samples, int last) {
 EMSCRIPTEN_KEEPALIVE int merkur_whisper_vad_run_start(void) {
   return g_vad_in_speech ? g_vad_run_start : -1;
 }
+
+// Where the last run ended, once its silence has lasted the minimum; -1 inside a
+// run and before the first. Any speech since a pause changes it.
+EMSCRIPTEN_KEEPALIVE int merkur_whisper_vad_speech_end(void) { return g_vad_end; }
 
 // The PCM buffer the next decode reads, grown to at least `samples`. NULL when
 // `samples` is not positive or the buffer cannot hold it.

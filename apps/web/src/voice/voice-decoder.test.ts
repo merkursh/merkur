@@ -15,6 +15,7 @@ import {
   createVoiceDecoder,
   type DecoderRuntime,
   SPEECH_LEAD_SAMPLES,
+  SPEECH_TAIL_SAMPLES,
   WHISPER_MIN_SAMPLES,
   WHISPER_WINDOW_SAMPLES,
 } from './voice-decoder';
@@ -38,11 +39,18 @@ const CHUNK = 512;
 /**
  * The fake VAD hears speech from the first sample at or past `speechFrom`,
  * and names that sample as the onset; sample values are their own index
- * (`speak`).
+ * (`speak`). It hears speech stop at each of `pauses`, once fed past it, until
+ * the audio reaches the pause's `resumes`.
  */
-function fakeRuntime(script?: Script, speechFrom = 0) {
+interface Pause {
+  readonly end: number;
+  readonly resumes: number;
+}
+
+function fakeRuntime(script?: Script, speechFrom = 0, pauses: readonly Pause[] = []) {
   let buffer = new Float32Array(0);
   let onset = -1;
+  let fed = 0;
   const calls: Call[] = [];
   const scans: Array<{ readonly first: number; readonly samples: number; readonly last: boolean }> =
     [];
@@ -54,6 +62,7 @@ function fakeRuntime(script?: Script, speechFrom = 0) {
     speechChunk: CHUNK,
     resetSpeech() {
       onset = -1;
+      fed = 0;
     },
     feedSpeech(samples, last) {
       if (!last && samples % CHUNK !== 0) throw new Error('a partial chunk before the end');
@@ -62,9 +71,11 @@ function fakeRuntime(script?: Script, speechFrom = 0) {
         const heard = buffer.subarray(0, samples).find((sample) => sample >= speechFrom);
         if (heard !== undefined) onset = heard;
       }
+      fed += samples;
       return onset;
     },
     speechRunStart: () => -1,
+    speechEnd: () => pauses.find(({ end, resumes }) => fed > end && fed <= resumes)?.end ?? -1,
     transcribe(options, shouldAbort) {
       const call = {
         options,
@@ -101,9 +112,9 @@ function pass(...segments: Array<readonly [string, number]>): TranscribeResult {
   };
 }
 
-function harness(script?: Script, speechFrom = 0) {
+function harness(script?: Script, speechFrom = 0, pauses: readonly Pause[] = []) {
   const channel = createPcmChannel();
-  const { runtime, calls, scans } = fakeRuntime(script, speechFrom);
+  const { runtime, calls, scans } = fakeRuntime(script, speechFrom, pauses);
   const transcripts: PartialTranscript[] = [];
   const partials: string[] = [];
   const finals: Array<{ utterance: number; text: string }> = [];
@@ -225,6 +236,154 @@ describe('voice decoder', () => {
     await h.settle();
     expect(h.partials).toHaveLength(0);
     expect(h.finals).toEqual([{ utterance: id, text: ' final:8000' }]);
+    await h.stop();
+  });
+
+  const QUIET_AFTER_20_000: readonly Pause[] = [{ end: 20_000, resumes: Number.POSITIVE_INFINITY }];
+
+  test('a pass in a pause is the final: a commit inserts its text and decodes nothing more', async () => {
+    const h = harness(undefined, 0, QUIET_AFTER_20_000);
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 24_000);
+    await h.settle();
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.options).toMatchObject({ threads: 4, samples: 24_000 });
+    expect(h.transcripts.at(-1)).toEqual({ fixed: '', agreed: 'final:24000', tentative: '' });
+    // The pause goes on: Silero hears it, Whisper does not.
+    speak(h.channel, 24_000, 40_000);
+    await h.settle();
+    endUtterance(h.channel, utteranceId(h.channel));
+    await h.settle();
+    expect(h.calls).toHaveLength(1);
+    expect(h.finals).toEqual([{ utterance: id, text: ' final:24000' }]);
+    await h.stop();
+  });
+
+  test('a commit during a pass in a pause waits for that pass instead of starting another', async () => {
+    let channel: PcmChannel | undefined;
+    const h = harness(
+      (_call, _pcm, shouldAbort) => {
+        if (channel === undefined) return undefined;
+        speak(channel, 24_000, 3_000);
+        endUtterance(channel, utteranceId(channel));
+        return shouldAbort() ? { kind: 'aborted' } : undefined;
+      },
+      0,
+      QUIET_AFTER_20_000,
+    );
+    channel = h.channel;
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 24_000);
+    await h.settle();
+    expect(h.calls).toHaveLength(1);
+    expect(h.finals).toEqual([{ utterance: id, text: ' final:24000' }]);
+    // Silero heard the audio after the pass started, up to the commit.
+    expect(h.scans.at(-1)?.last).toBe(true);
+    await h.stop();
+  });
+
+  test('speech after the pause a pass started in is decoded, never dropped', async () => {
+    let channel: PcmChannel | undefined;
+    const h = harness(
+      (call, _pcm, shouldAbort) => {
+        // The pass in the pause: speech resumes and the user commits while it runs.
+        if (channel === undefined || call.options.samples !== 24_000) return undefined;
+        speak(channel, 24_000, 8_000);
+        endUtterance(channel, utteranceId(channel));
+        return shouldAbort() ? { kind: 'aborted' } : undefined;
+      },
+      0,
+      [{ end: 20_000, resumes: 26_000 }],
+    );
+    channel = h.channel;
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 24_000);
+    await h.settle();
+    expect(h.finals).toEqual([{ utterance: id, text: ' final:32000' }]);
+    await h.stop();
+  });
+
+  test('a pass started in speech gives way when the speech ends, and one started in a pause does not', async () => {
+    let channel: PcmChannel | undefined;
+    const aborts: boolean[] = [];
+    const h = harness(
+      (_call, _pcm, shouldAbort) => {
+        if (channel === undefined) return undefined;
+        // The first pass sees the speech end, the second sees it resume.
+        speak(channel, aborts.length === 0 ? 16_000 : 24_000, 8_000);
+        const aborted = shouldAbort();
+        aborts.push(aborted);
+        channel = aborts.length < 2 ? channel : undefined;
+        return aborted ? { kind: 'aborted' } : undefined;
+      },
+      0,
+      [{ end: 20_000, resumes: 26_000 }],
+    );
+    channel = h.channel;
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 16_000);
+    await h.settle();
+    expect(aborts).toEqual([true, false]);
+    expect(h.calls.map((call) => [call.options.samples, call.options.threads])).toEqual([
+      [16_000, 3],
+      [24_000, 4],
+      [32_000, 3],
+    ]);
+    await h.stop();
+  });
+
+  test('a pass told to stop stays stopped when speech resumes before it has', async () => {
+    let channel: PcmChannel | undefined;
+    const answers: boolean[] = [];
+    const h = harness(
+      (_call, _pcm, shouldAbort) => {
+        if (channel === undefined || answers.length > 0) return undefined;
+        speak(channel, 16_000, 8_000);
+        answers.push(shouldAbort());
+        speak(channel, 24_000, 8_000);
+        answers.push(shouldAbort());
+        return { kind: 'aborted' };
+      },
+      0,
+      [{ end: 20_000, resumes: 26_000 }],
+    );
+    channel = h.channel;
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 16_000);
+    await h.settle();
+    expect(answers).toEqual([true, true]);
+    await h.stop();
+  });
+
+  test('a second pause is not the one an earlier pass started in', async () => {
+    const h = harness(undefined, 0, [
+      { end: 20_000, resumes: 26_000 },
+      { end: 40_000, resumes: Number.POSITIVE_INFINITY },
+    ]);
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 24_000);
+    await h.settle();
+    speak(h.channel, 24_000, 20_000);
+    endUtterance(h.channel, utteranceId(h.channel));
+    await h.settle();
+    expect(h.finals).toEqual([{ utterance: id, text: ' final:44000' }]);
+    await h.stop();
+  });
+
+  test('a final reads one tail of a pause, not all of it', async () => {
+    const h = harness(undefined, 0, QUIET_AFTER_20_000);
+    const id = openUtterance(h.channel);
+    speak(h.channel, 0, 80_000);
+    endUtterance(h.channel, utteranceId(h.channel));
+    h.decoder.setPrompt(id, '');
+    await h.settle();
+    expect(h.calls.map((call) => call.options.samples)).toEqual([20_000 + SPEECH_TAIL_SAMPLES]);
     await h.stop();
   });
 

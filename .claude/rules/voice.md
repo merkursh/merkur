@@ -28,7 +28,8 @@ the device, and that is enforced, not intended.
 - Text is fixed only by local agreement (LocalAgreement-2) on Whisper's own segment
   boundaries: a segment, not the last of its pass, whose words two consecutive partials agree
   on. Fixed text only grows; the commit inserts it at once and the final decodes only the
-  audio after it. Re-measure word error rate with `scripts/run-voice-replay.ts` before
+  audio after it. A pass that started in a pause is the final while Silero hears no speech
+  after it; only Silero's segment rules say so, never a timer. Re-measure word error rate with `scripts/run-voice-replay.ts` before
   changing the agreement or the cut.
 - Every prompt token costs every partial and the final a decoder step: both modes'
   vocabulary is the screen's distinct words (`screenVocabulary`), never its raw text, and

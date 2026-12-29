@@ -9,7 +9,7 @@ import type { VoiceTier } from '@merkur/whisper-wasm/model';
 export interface PartialTranscript {
   /** Final text: never decoded again, and inserted as soon as the user commits. */
   readonly fixed: string;
-  /** Words the last two passes agreed on after the fixed text. */
+  /** Words after the fixed text that the last two passes agreed on, or that a pass in a pause heard. */
   readonly agreed: string;
   /** The rest of the latest pass, still free to change. */
   readonly tentative: string;
