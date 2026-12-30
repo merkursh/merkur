@@ -256,9 +256,13 @@ function storage(stride: number): GeometryStorage {
 export class WebGpuRenderer implements GpuRenderer {
   private graphics: GraphicsCompositor | null = null;
   private graphicsStorage: GraphicsCompositor | null = null;
-  private graphicsUploaded: ((key: string) => void) | null = null;
+  private graphicsUploaded: ((keys: readonly string[]) => void) | null = null;
 
-  setGraphicsScene(scene: ImageScene, wake: () => void, uploaded: (key: string) => void): boolean {
+  setGraphicsScene(
+    scene: ImageScene,
+    wake: () => void,
+    uploaded: (keys: readonly string[]) => void,
+  ): boolean {
     if (this.device === null || this.uniform === null) return scene.tiles.length === 0;
     if (this.graphicsStorage === null && scene.tiles.length > 0)
       this.graphicsStorage = new GraphicsCompositor(
@@ -274,16 +278,16 @@ export class WebGpuRenderer implements GpuRenderer {
     return admitted;
   }
 
-  offerGraphicsTile(key: string, bitmap: ImageBitmap): boolean {
-    if (this.graphics === null) {
-      bitmap.close();
-      return false;
-    }
-    return this.graphics.offer(key, bitmap);
+  wantsGraphicsTile(key: string): boolean {
+    return this.graphics?.wantsTile(key) ?? false;
   }
 
-  graphicsTileCapacity(): boolean {
-    return this.graphicsStorage?.hasOfferCapacity() ?? true;
+  graphicsTileSpace(): number {
+    return this.graphics?.offerSpace() ?? 0;
+  }
+
+  offerGraphicsTile(key: string, pixels: Uint8Array<ArrayBuffer>): boolean {
+    return this.graphics?.offer(key, pixels) ?? false;
   }
 
   hasGraphicsTile(key: string): boolean {
@@ -590,7 +594,7 @@ export class WebGpuRenderer implements GpuRenderer {
           this.frameCount -= 1;
           this.recovering = false;
           graphicsComplete?.();
-          if (graphicsWork?.uploaded !== null && graphicsWork?.uploaded !== undefined)
+          if (graphicsWork !== undefined && graphicsWork.uploaded.length > 0)
             graphicsUploaded?.(graphicsWork.uploaded);
           this.frameCompleteCallback?.(id);
         },

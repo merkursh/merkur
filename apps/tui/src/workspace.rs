@@ -1228,7 +1228,7 @@ pub(crate) async fn run(
             tokio::select! {
                 count = host.write_chunk(&paint[written..]), if written < paint.len() => { written += count?; },
                 _ = crate::graphics::completed() => {
-                    for tab in &mut workspace.tabs { tab.view.graphics_completed()?; }
+                    for tab in &mut workspace.tabs { tab.view.graphics_completed(now(epoch))?; }
                 },
                 message = incoming.recv() => {
                     if let Some(message) = message {
@@ -1283,7 +1283,7 @@ pub(crate) async fn run(
                             reply(&event, frames, &mut size);
                             if let HostEvent::Reply(reply) = &event {
                                 for tab in &mut workspace.tabs {
-                                    tab.view.graphics_reply(now(epoch), reply)?;
+                                    tab.view.graphics_reply(reply)?;
                                 }
                             }
                             if old != size {

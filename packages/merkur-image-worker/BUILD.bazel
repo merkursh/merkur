@@ -23,7 +23,10 @@ extract_cargo_lints(
     workspace = "//:Cargo.toml",
 )
 
-_DEPS = ["//packages/merkur-graphics:merkur_graphics"]
+_DEPS = [
+    "//packages/merkur-graphics:merkur_graphics",
+    "//packages/merkur-image-codec:merkur_image_codec",
+]
 
 rust_library(
     name = "merkur_image_worker",
@@ -49,7 +52,7 @@ rust_test(
     crate = ":merkur_image_worker",
     lint_config = ":lints",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
-    deps = ["//packages/graphics-codec-probe:graphics_codec_probe"] + all_crate_deps(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True),
 )
 
 rust_test(
@@ -57,7 +60,7 @@ rust_test(
     crate = ":merkur-image-worker",
     lint_config = ":lints",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
-    deps = ["//packages/graphics-codec-probe:graphics_codec_probe"] + all_crate_deps(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True),
 )
 
 # Each suite drives the built helper as Cargo hands it over: by `CARGO_BIN_EXE_merkur-image-worker`.
@@ -72,10 +75,7 @@ rust_test(
     lint_config = ":lints",
     rustc_env = {"CARGO_BIN_EXE_merkur-image-worker": "$(rootpath :merkur-image-worker)"},
     tags = ["no-sandbox"],
-    deps = [
-        ":merkur_image_worker",
-        "//packages/graphics-codec-probe:graphics_codec_probe",
-    ] + _DEPS + all_crate_deps(
+    deps = [":merkur_image_worker"] + _DEPS + all_crate_deps(
         normal = True,
         normal_dev = True,
     ),
@@ -96,10 +96,7 @@ rust_binary(
     name = "tile-codec-bench",
     srcs = ["examples/tile-codec-bench.rs"],
     lint_config = ":lints",
-    deps = [
-        ":merkur_image_worker",
-        "//packages/graphics-codec-probe:graphics_codec_probe",
-    ] + _DEPS + all_crate_deps(
+    deps = [":merkur_image_worker"] + _DEPS + all_crate_deps(
         normal = True,
         normal_dev = True,
     ),

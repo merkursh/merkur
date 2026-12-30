@@ -20,8 +20,8 @@
     "cognitive": 62
   },
   "apps/web/src/graphics/compositor.ts::prepare": {
-    "cyclomatic": 34,
-    "cognitive": 62
+    "cyclomatic": 33,
+    "cognitive": 59
   },
   "apps/web/src/graphics/compositor.ts::setScene": {
     "cyclomatic": 26,
@@ -106,10 +106,6 @@
   "scripts/analyze-terminal-gpu-trace.ts::correlateWorkerGpuFlushes": {
     "cyclomatic": 42,
     "cognitive": 28
-  },
-  "scripts/bench-graphics-codec-worker.ts::<arrow>": {
-    "cyclomatic": 21,
-    "cognitive": 73
   },
   "scripts/bench-immutable-image.ts::run": {
     "cyclomatic": 37,

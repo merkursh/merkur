@@ -31,6 +31,8 @@ function extract(signature: string): string {
 
 const program = new Bun.Transpiler({ loader: 'ts' }).transformSync(
   [
+    extract('function settleJob('),
+    extract('function cancelJobs('),
     extract('async function fenceLineage('),
     extract('function deliverDatagram('),
     extract('function signalSpace('),
@@ -50,6 +52,7 @@ function host(ringBytes: number) {
     lineage: 0,
     frameToken: 0,
     newViewerSession: true,
+    deliveredJobs: new Map<string, number>(),
     resumeSpace: null,
     spacePromise: null,
     rxBytes: 0,

@@ -1,0 +1,13 @@
+# Generated from packages/merkur-image-codec/Cargo.toml by scripts/sim-workspace.ts: edit that manifest
+# and rerun the script.
+[package]
+name = "merkur-image-codec"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../../../packages/merkur-image-codec/src/lib.rs"
+
+[lints]
+workspace = true

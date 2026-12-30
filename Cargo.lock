@@ -513,8 +513,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
 dependencies = [
  "find-msvc-tools",
- "jobserver",
- "libc",
  "shlex",
 ]
 
@@ -1664,21 +1662,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
-name = "graphics-codec-probe"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "ruzstd",
- "wasm-bindgen",
- "zeroize",
- "zstd",
-]
-
-[[package]]
 name = "graphics-wasm"
 version = "0.1.0"
 dependencies = [
- "merkur-graphics",
+ "merkur-image-codec",
  "wasm-bindgen",
  "zeroize",
 ]
@@ -2290,16 +2277,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jobserver"
-version = "0.1.35"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
-dependencies = [
- "getrandom 0.4.4",
- "libc",
-]
-
-[[package]]
 name = "js-sys"
 version = "0.3.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2736,6 +2713,7 @@ name = "merkur-graphics"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "merkur-image-codec",
  "proptest",
  "vte",
  "xxhash-rust",
@@ -2756,27 +2734,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "merkur-image-codec"
+version = "0.1.0"
+
+[[package]]
 name = "merkur-image-worker"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "blake3",
- "crc32fast",
  "crossbeam-channel",
  "dlmalloc",
  "flate2",
- "graphics-codec-probe",
  "libc",
  "libdeflate-sys",
  "libdeflater",
  "merkur-graphics",
+ "merkur-image-codec",
  "png",
- "ruzstd",
  "simdutf",
  "tempfile",
  "tokio",
  "zeroize",
- "zstd",
 ]
 
 [[package]]
@@ -2861,9 +2840,9 @@ dependencies = [
  "merkur-codec",
  "merkur-graphics",
  "merkur-identity-seal",
+ "merkur-image-codec",
  "merkur-tunnel",
  "merkur-wire",
- "png",
  "ring",
  "rustix",
  "serde",
@@ -4484,15 +4463,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ruzstd"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
-dependencies = [
- "twox-hash",
-]
-
-[[package]]
 name = "salsa20"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5388,12 +5358,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "twox-hash"
-version = "2.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6240,31 +6204,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zstd"
-version = "0.14.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
-dependencies = [
- "zstd-safe",
-]
-
-[[package]]
-name = "zstd-safe"
-version = "8.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
-dependencies = [
- "zstd-sys",
-]
-
-[[package]]
-name = "zstd-sys"
-version = "2.2.0+zstd.1.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
-dependencies = [
- "cc",
- "pkg-config",
-]

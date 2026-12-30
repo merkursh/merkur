@@ -1981,8 +1981,13 @@ name = "merkur-graphics"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "merkur-image-codec",
  "xxhash-rust",
 ]
+
+[[package]]
+name = "merkur-image-codec"
+version = "0.1.0"
 
 [[package]]
 name = "merkur-stun-protocol"

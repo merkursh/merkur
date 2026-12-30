@@ -728,11 +728,6 @@ version = "0.4.1"
 criteria = "safe-to-deploy"
 notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
 
-[[exemptions.jobserver]]
-version = "0.1.35"
-criteria = "safe-to-deploy"
-notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
-
 [[exemptions.js-sys]]
 version = "0.3.104"
 criteria = "safe-to-deploy"
@@ -1263,11 +1258,6 @@ version = "0.3.1"
 criteria = "safe-to-run"
 notes = "Unaudited preexisting test dependency; exemption applies only to this exact version."
 
-[[exemptions.ruzstd]]
-version = "0.9.1"
-criteria = "safe-to-deploy"
-notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
-
 [[exemptions.same-file]]
 version = "1.0.6"
 criteria = "safe-to-deploy"
@@ -1545,11 +1535,6 @@ notes = "Unaudited preexisting dependency; exemption applies only to this exact 
 
 [[exemptions.ttf-parser]]
 version = "0.25.1"
-criteria = "safe-to-deploy"
-notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
-
-[[exemptions.twox-hash]]
-version = "2.1.5"
 criteria = "safe-to-deploy"
 notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
 
@@ -1906,9 +1891,4 @@ notes = "Unaudited preexisting dependency; exemption applies only to this exact 
 [[exemptions.zmij]]
 version = "1.0.23"
 criteria = "safe-to-deploy"
-notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
-
-[[exemptions.zstd-sys]]
-version = "2.1.2+zstd.1.5.7"
-criteria = "safe-to-run"
 notes = "Unaudited preexisting dependency; exemption applies only to this exact version."

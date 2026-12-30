@@ -1781,7 +1781,7 @@ Stacked Borrows, and Assurance runs it on x86_64 and arm64, so each SIMD lane is
 the architecture that compiles it. A selection that names no test fails. It covers the paths
 those tests execute, not every input, and it models no call into the operating system: the
 dataplane's PTY, sockets and process handoff, the page locking of keyd and the identity seal,
-and the image worker's sandbox and libdeflate are outside it. Two pieces of
+and the image worker's sandbox is outside it. Two pieces of
 memory-arithmetic code are outside it as well. The image worker's fixed heap is the `dlmalloc`
 crate, whose own bookkeeping Stacked Borrows rejects before any of Merkur's tests run. The
 span recorder's rings pass Miri in their single-threaded tests on Linux, but the test of four

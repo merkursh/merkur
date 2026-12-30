@@ -1,17 +1,20 @@
-//! Committed RGBA8 PNG tiles. Verification is independent of scene authority.
-//!
-//! The decoder receives a single bounded IHDR/IDAT/IEND image, without metadata,
-//! animation, palettes or interlacing. The native decoder validates CRC/deflate.
+//! Committed image tiles. Verification is independent of scene authority and of decoding:
+//! it proves that an object is the one that was promised, in the shape that was promised.
+//! `merkur-image-codec` defines the object and refuses one that is not sound.
+
+use merkur_image_codec::{HEADER_BYTES, MAX_OBJECT_BYTES, MAX_SIDE, MIN_SIDE, header};
+
 pub const TILE_SIDE: usize = 256;
 pub const TILE_GUTTER: usize = 1;
 pub const TILE_STORED_SIDE: usize = TILE_SIDE + TILE_GUTTER * 2;
 pub const TILE_RGBA_BYTES: usize = TILE_STORED_SIDE * TILE_STORED_SIDE * 4;
-pub const TILE_ENCODED_BYTES: usize = 264 * 1024;
+/// The codec stores a tile as its pixels when coding does not pay, which bounds it.
+pub const TILE_ENCODED_BYTES: usize = MAX_OBJECT_BYTES;
 pub const VERIFY_CHUNK_BYTES: usize = 16 * 1024;
-const PNG_OVERHEAD: usize = 57;
-const DOMAIN: &[u8] = b"merkur.graphics.tile.png.rgba8.srgb.straight-alpha\0";
-const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-const END: &[u8] = b"\0\0\0\0IEND\xae\x42\x60\x82";
+const DOMAIN: &[u8] = b"merkur.graphics.tile.image-codec.srgb.straight-alpha\0";
+
+// Every shape a tile can have is one the codec takes, and the other way around.
+const _: () = assert!(MIN_SIDE == 1 + 2 * TILE_GUTTER && MAX_SIDE == TILE_STORED_SIDE);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TileShape {
@@ -54,12 +57,11 @@ struct Pending {
     shape: TileShape,
     root: [u8; 32],
     hash: blake3::Hasher,
-    prefix: [u8; 41],
-    tail: [u8; 12],
+    head: [u8; HEADER_BYTES],
 }
 
-/// Allocation-free streaming commitment and envelope verification. Success permits
-/// bounded native decoding; it neither validates deflate nor authorizes a scene.
+/// Allocation-free streaming commitment and shape verification. Success permits bounded
+/// decoding; it neither validates the coded body nor authorizes a scene.
 #[derive(Default)]
 pub struct TileVerifier {
     pending: Option<Pending>,
@@ -71,7 +73,7 @@ impl TileVerifier {
     }
     pub fn begin(&mut self, total: usize, shape: TileShape, root: [u8; 32]) -> bool {
         self.clear();
-        if !(PNG_OVERHEAD + 1..=TILE_ENCODED_BYTES).contains(&total) {
+        if !(HEADER_BYTES + 1..=HEADER_BYTES + shape.bytes()).contains(&total) {
             return false;
         }
         let mut hash = blake3::Hasher::new();
@@ -82,8 +84,7 @@ impl TileVerifier {
             shape,
             root,
             hash,
-            prefix: [0; 41],
-            tail: [0; 12],
+            head: [0; HEADER_BYTES],
         });
         true
     }
@@ -95,37 +96,25 @@ impl TileVerifier {
             self.clear();
             return false;
         }
-        let end = p.received + bytes.len();
-        let prefix_end = end.min(p.prefix.len());
-        if p.received < prefix_end {
-            p.prefix[p.received..prefix_end].copy_from_slice(&bytes[..prefix_end - p.received]);
-        }
-        let tail_start = p.total - p.tail.len();
-        let start = p.received.max(tail_start);
-        if start < end {
-            p.tail[start - tail_start..end - tail_start]
-                .copy_from_slice(&bytes[start - p.received..]);
+        if let Some(head) = p.head.get_mut(p.received..) {
+            for (head, byte) in head.iter_mut().zip(bytes) {
+                *head = *byte;
+            }
         }
         p.hash.update(bytes);
-        p.received = end;
+        p.received += bytes.len();
         true
     }
     pub fn finish(&mut self) -> bool {
         let Some(p) = self.pending.take() else {
             return false;
         };
-        let b = p.prefix;
         p.received == p.total
             && p.hash.finalize().as_bytes() == &p.root
-            && &b[..8] == SIGNATURE
-            && &b[8..16] == b"\0\0\0\rIHDR"
-            && b[16..20] == u32::from(p.shape.width).to_be_bytes()
-            && b[20..24] == u32::from(p.shape.height).to_be_bytes()
-            && b[24..29] == [8, 6, 0, 0, 0]
-            && &b[37..41] == b"IDAT"
-            && (u32::from_be_bytes([b[33], b[34], b[35], b[36]]) as usize).checked_add(PNG_OVERHEAD)
-                == Some(p.total)
-            && p.tail == END
+            && header(&p.head).is_some_and(|header| {
+                header.width() == usize::from(p.shape.width)
+                    && header.height() == usize::from(p.shape.height)
+            })
     }
 }
 
@@ -133,25 +122,17 @@ impl TileVerifier {
 mod tests {
     use super::*;
 
-    // Deliberately not a valid deflate stream: envelope verification is not decoding.
-    fn envelope() -> Vec<u8> {
-        let mut b = vec![0; PNG_OVERHEAD + 4];
-        b[..8].copy_from_slice(SIGNATURE);
-        b[8..16].copy_from_slice(b"\0\0\0\rIHDR");
-        b[16..20].copy_from_slice(&3u32.to_be_bytes());
-        b[20..24].copy_from_slice(&3u32.to_be_bytes());
-        b[24..29].copy_from_slice(&[8, 6, 0, 0, 0]);
-        b[33..37].copy_from_slice(&4u32.to_be_bytes());
-        b[37..41].copy_from_slice(b"IDAT");
-        let end = b.len() - END.len();
-        b[end..].copy_from_slice(END);
-        b
+    /// A 4x3 object's header before a body that codes nothing: verification is not decoding.
+    fn object() -> Vec<u8> {
+        let mut object = vec![1, 0, 1];
+        object.extend(0..12);
+        object
     }
 
     #[test]
     fn every_split_and_single_bytes_verify_and_consume_owner() {
-        let b = envelope();
-        let shape = TileShape::new(3, 3).unwrap();
+        let b = object();
+        let shape = TileShape::new(4, 3).unwrap();
         let mut v = TileVerifier::default();
         for split in 1..b.len() {
             assert!(v.begin(b.len(), shape, object_root(&b)));
@@ -170,8 +151,8 @@ mod tests {
 
     #[test]
     fn mutation_truncation_overflow_and_replacement_revoke() {
-        let b = envelope();
-        let shape = TileShape::new(3, 3).unwrap();
+        let b = object();
+        let shape = TileShape::new(4, 3).unwrap();
         let mut v = TileVerifier::default();
         for i in 0..b.len() {
             let mut corrupt = b.clone();
@@ -180,11 +161,12 @@ mod tests {
             assert!(v.update(&corrupt));
             assert!(!v.finish());
         }
-        for i in (0..29).chain(33..41).chain(49..61) {
-            let mut corrupt = b.clone();
-            corrupt[i] ^= 1;
-            assert!(v.begin(b.len(), shape, object_root(&corrupt)));
-            assert!(v.update(&corrupt));
+        // An honest root over another shape, or over no known form, is still refused.
+        for (i, byte) in [(0, 0), (0, 2), (1, 1), (2, 3), (2, 255)] {
+            let mut other = b.clone();
+            other[i] = byte;
+            assert!(v.begin(b.len(), shape, object_root(&other)));
+            assert!(v.update(&other));
             assert!(!v.finish());
         }
         for end in 1..b.len() {
@@ -202,5 +184,17 @@ mod tests {
         for (w, h) in [(0, 3), (3, 2), (259, 3), (65539, 3), (3, u32::MAX)] {
             assert!(TileShape::new(w, h).is_none());
         }
+    }
+
+    #[test]
+    fn an_object_is_longer_than_its_header_and_no_longer_than_its_pixels() {
+        let shape = TileShape::new(4, 3).unwrap();
+        let mut v = TileVerifier::default();
+        assert!(!v.begin(HEADER_BYTES, shape, [0; 32]));
+        assert!(v.begin(HEADER_BYTES + 1, shape, [0; 32]));
+        assert!(v.begin(HEADER_BYTES + shape.bytes(), shape, [0; 32]));
+        assert!(!v.begin(HEADER_BYTES + shape.bytes() + 1, shape, [0; 32]));
+        let full = TileShape::new(258, 258).unwrap();
+        assert!(v.begin(TILE_ENCODED_BYTES, full, [0; 32]));
     }
 }

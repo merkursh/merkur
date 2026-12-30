@@ -21,6 +21,7 @@ crate.from_cargo(
         "//tools/bazel/sim:crates/packages-merkur-fec/Cargo.toml",
         "//tools/bazel/sim:crates/packages-merkur-graphics/Cargo.toml",
         "//tools/bazel/sim:crates/packages-merkur-identity-seal/Cargo.toml",
+        "//tools/bazel/sim:crates/packages-merkur-image-codec/Cargo.toml",
         "//tools/bazel/sim:crates/packages-merkur-image-worker/Cargo.toml",
         "//tools/bazel/sim:crates/packages-merkur-port-watch/Cargo.toml",
         "//tools/bazel/sim:crates/packages-merkur-stun-protocol/Cargo.toml",

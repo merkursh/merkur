@@ -48,10 +48,10 @@ export interface ClientGraphicsAsset extends PeerPublication {
   readonly epoch: number;
   readonly asset: number;
   readonly key: string;
-  readonly bytes: Uint8Array;
+  readonly bytes: Uint8Array<ArrayBuffer>;
 }
 
-/** The delivered asset's credit returns; `taken` is false for one dropped as stale. */
+/** A delivered asset is settled; `taken` is false for one dropped as stale. */
 export interface ClientGraphicsConsumed extends PeerPublication {
   readonly kind: 'client_graphics_consumed';
   readonly key: string;

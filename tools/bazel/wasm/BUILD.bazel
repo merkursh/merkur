@@ -74,7 +74,6 @@ _MODELS = {
 # Every package, where the checkout imports it.
 _PACKAGES = {
     "//tools/bazel/wasm/e2e-wasm:pkg": "packages/e2e-wasm/pkg",
-    "//tools/bazel/wasm/graphics-codec-probe:pkg": "packages/graphics-codec-probe/pkg",
     "//tools/bazel/wasm/graphics-wasm:pkg": "packages/graphics-wasm/pkg",
     "//tools/bazel/wasm/term-wasm:pkg": "packages/term-wasm/pkg apps/web/src/term-wasm/pkg",
     "//tools/bazel/wasm/whisper-wasm:pkg": "packages/whisper-wasm/pkg",

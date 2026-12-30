@@ -31,7 +31,7 @@ use crate::{
 /// Resource ceiling on simultaneous finite graphics transfers in this process (one terminal):
 /// two peers' complete request windows. A credit covers one transfer's exact-length plaintext
 /// tile (at most TILE_ENCODED_BYTES plus its owner), the sealed copy queued for its stream until
-/// acknowledged FIN, and its task's 16 KiB seal scratch: 588 KiB, 36.75 MiB in total. Requests
+/// acknowledged FIN, and its task's 16 KiB seal scratch: 540 KiB, 33.75 MiB in total. Requests
 /// wait in arrival order and are never refused for capacity; terminal storage is never charged.
 /// A waiting request's task is a fixed per-slot allocation, bounded like the reply tasks.
 const TRANSFERS: usize = 2 * CONTENT_MAX_TRANSFERS as usize;
@@ -44,7 +44,7 @@ async fn encoders() -> Option<Pool> {
         .get_or_init(|| {
             let (tx, rx) = watch::channel(None);
             // Initialization has one independent owner. Cancelling its first caller
-            // cannot enqueue another C context initialization or refund its arena.
+            // cannot start a second pool or refund the first.
             tokio::spawn(async move {
                 let budget = Budget::new(Pool::charge());
                 tx.send_replace(Some(Pool::new(&budget).await));

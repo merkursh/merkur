@@ -96,14 +96,14 @@ down the async runtime.
 
 ## Tiles, pyramids and the encoder pool
 
-`tile::Encoder` reads validated source rows into reusable Up-filter scanlines and writes
-PNG at libdeflate level 1 into supplied output storage. Its C context lives in one
-pre-admitted 512 KiB arena through per-instance allocation callbacks; the small FFI module
-is the library's only unsafe-code exception. `encoding::Pool` owns two contexts, each with
-its encoder and a reusable output span, admits before queuing blocking work and retains
-every lease through worker retirement. Each tile is one exact-length copy out of that
-span, and the span's encoded prefix is wiped before its context returns to the pool. No
-tile is cached, and derived bytes confer no access after their source leaves the scene.
+`tile::Encoder` copies validated source rows into a reusable tile and encodes it with
+[`merkur-image-codec`](../merkur-image-codec/README.md) into supplied output storage. Its
+memory is allocated and charged once, when the pool starts. `encoding::Pool` owns one context
+for every two CPUs, up to eight, each with its encoder and a reusable output span. It admits
+before queuing blocking work and retains every lease through worker retirement. Each tile is
+one exact-length copy out of that span, and the span's encoded prefix and the encoder's
+scratch are wiped before their context returns to the pool. No tile is cached, and derived
+bytes confer no access after their source leaves the scene.
 
 Reduced tiles use a depth-first row pipeline over the requested source footprint,
 including gutters. Two rows per level fit in 131,184 bytes of reusable scratch, so there

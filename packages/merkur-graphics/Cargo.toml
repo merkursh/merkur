@@ -6,6 +6,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
+merkur-image-codec = { path = "../merkur-image-codec" }
 blake3 = { version = "1.8", features = ["wasm32_simd"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 

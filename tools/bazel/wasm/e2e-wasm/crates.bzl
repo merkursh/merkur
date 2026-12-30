@@ -112,7 +112,21 @@ def module_crates():
         rustc_env = {"CARGO_MANIFEST_DIR": "$${pwd}/packages/merkur-graphics"},
         target_compatible_with = ["@platforms//cpu:wasm32"],
         version = "0.1.0",
-        deps = [] + all_crate_deps(normal = True, package_name = "tools/bazel/wasm/e2e-wasm/crates/merkur-graphics"),
+        deps = [":merkur_image_codec"] + all_crate_deps(normal = True, package_name = "tools/bazel/wasm/e2e-wasm/crates/merkur-graphics"),
+    )
+    rust_library(
+        name = "merkur_image_codec",
+        srcs = ["//packages/merkur-image-codec:srcs"],
+        aliases = aliases(package_name = "tools/bazel/wasm/e2e-wasm/crates/merkur-image-codec"),
+        compile_data = ["//packages/merkur-image-codec:embedded"],
+        crate_features = [],
+        crate_root = "//packages/merkur-image-codec:src/lib.rs",
+        edition = "2024",
+        proc_macro_deps = all_crate_deps(proc_macro = True, package_name = "tools/bazel/wasm/e2e-wasm/crates/merkur-image-codec"),
+        rustc_env = {"CARGO_MANIFEST_DIR": "$${pwd}/packages/merkur-image-codec"},
+        target_compatible_with = ["@platforms//cpu:wasm32"],
+        version = "0.1.0",
+        deps = [] + all_crate_deps(normal = True, package_name = "tools/bazel/wasm/e2e-wasm/crates/merkur-image-codec"),
     )
     rust_library(
         name = "merkur_wire",

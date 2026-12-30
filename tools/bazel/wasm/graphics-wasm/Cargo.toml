@@ -10,7 +10,7 @@ publish = false
 path = "../../../../packages/graphics-wasm/src/lib.rs"
 
 [dependencies]
-merkur-graphics = { path = "crates/merkur-graphics", default-features = false }
+merkur-image-codec = { path = "crates/merkur-image-codec", default-features = false }
 wasm-bindgen = { version = "=0.2.127" }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
@@ -19,7 +19,7 @@ workspace = true
 
 [workspace]
 resolver = "3"
-members = ["crates/merkur-graphics"]
+members = ["crates/merkur-image-codec"]
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(merkur_fuzz)", "cfg(merkur_libfuzzer)", "cfg(fuzzing_libfuzzer)", "cfg(kani)", "cfg(merkur_sim)"] }

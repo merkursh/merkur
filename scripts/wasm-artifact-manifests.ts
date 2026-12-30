@@ -67,7 +67,6 @@ export interface WasmWorkspace {
 
 export const WASM_WORKSPACES: readonly WasmWorkspace[] = [
   { name: 'e2e-wasm', crate: 'e2e-wasm', features: 'all', dev: false },
-  { name: 'graphics-codec-probe', crate: 'graphics-codec-probe', features: 'all', dev: false },
   { name: 'graphics-wasm', crate: 'graphics-wasm', features: 'all', dev: false },
   // The browser cipher's tests, which compile only for wasm32 with SIMD.
   { name: 'merkur-e2e-cipher', crate: 'merkur-e2e', features: ['wasm'], dev: true },
@@ -738,11 +737,16 @@ function cratesBzl(spec: WasmWorkspace, resolution: Resolution): string {
     if (resolved === undefined) throw new Error(`cargo resolved no features for ${member.name}`);
     const packageName = `${wasmArtifactDirectory(spec.name)}/${MEMBERS}/${member.directory}`;
     const deps = quotedLabels(metadata, memberIds, id, false);
+    // The tables a crate embeds lie beside its sources; its package gathers them as `embedded`.
+    const embeds = readdirSync(path.join(ROOT, 'packages', member.directory, 'src')).some((file) =>
+      file.endsWith('.bin'),
+    );
     output.push(
       '    rust_library(',
       `        name = "${member.library}",`,
       `        srcs = ["//packages/${member.directory}:srcs"],`,
       `        aliases = aliases(package_name = "${packageName}"),`,
+      ...(embeds ? [`        compile_data = ["//packages/${member.directory}:embedded"],`] : []),
       `        crate_features = ${JSON.stringify(resolved.features).replaceAll(',', ', ')},`,
       `        crate_root = "//packages/${member.directory}:${member.libraryPath}",`,
       `        edition = "${member.edition}",`,

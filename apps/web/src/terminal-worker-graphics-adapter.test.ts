@@ -3,197 +3,142 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('./terminal-worker.ts', import.meta.url), 'utf8');
-const program = new Bun.Transpiler({ loader: 'ts' }).transformSync(
-  [
-    'acceptClientGraphicsAsset',
-    'consumeClientGraphicsAsset',
-    'retryWaitingGraphicsAsset',
-    'retireWaitingGraphicsAsset',
-    'observeViewerPresentation',
-  ]
-    .map((name) => {
-      const start = source.indexOf(`function ${name}(`);
-      const asyncStart = source.lastIndexOf('async ', start);
-      const actualStart = asyncStart === start - 6 ? asyncStart : start;
-      const end = source.indexOf('\n}', start);
-      if (start < 0 || end < start) throw new Error(`missing production callback ${name}`);
-      return source.slice(actualStart, end + 2);
-    })
-    .join('\n'),
-);
+
+/** The production declaration that starts with `head`, up to its closing line. */
+function declaration(head: string, close: string): string {
+  const start = source.indexOf(head);
+  const end = source.indexOf(close, start);
+  if (start < 0 || end < start) throw new Error(`missing production declaration ${head}`);
+  return source.slice(start, end + close.length);
+}
+
+const program = new Bun.Transpiler({ loader: 'ts' })
+  .transformSync(
+    [
+      declaration('function currentGraphicsAsset(', '\n}'),
+      declaration('const graphicsTiles = new TileDecoders', '\n});'),
+      declaration('function acceptClientGraphicsAsset(', '\n}'),
+      declaration('function consumeClientGraphicsAsset(', '\n}'),
+    ].join('\n'),
+  )
+  // A script has no `import.meta`; the stand-in pool never starts a worker.
+  .replaceAll('import.meta.url', '""')
+  .concat('\nglobalThis.accept = acceptClientGraphicsAsset;');
+
+interface Asset {
+  readonly lineage: number;
+  readonly frameFenceToken: number;
+  readonly epoch: number;
+  readonly asset: number;
+  readonly key: string;
+  readonly bytes: Uint8Array;
+}
+interface Host {
+  wanted(asset: Asset): boolean;
+  space(): number;
+  settled(asset: Asset, pixels: Uint8Array | null): void;
+}
 
 function harness() {
-  let capacity = false,
-    offers = 0,
-    closes = 0,
-    manifests = 0;
-  const messages: {
-    kind: string;
-    lineage: number;
-    frameFenceToken: number;
-    key: string;
-    taken: boolean;
-  }[] = [];
+  const messages: { key: string; taken: boolean }[] = [];
+  const pushed: Asset[] = [];
+  const offered: string[] = [];
+  const counts = { manifests: 0, wakes: 0 };
+  const hosts: Host[] = [];
   const context = {
-    wasmTerminal: {
-      viewer: {
-        graphics_manifest: () => {
-          manifests++;
-        },
-      },
+    TileDecoders: class {
+      constructor(given: Host) {
+        hosts.push(given);
+      }
+      push(asset: Asset): void {
+        pushed.push(asset);
+      }
     },
+    decoderCount: () => 1,
+    navigator: { hardwareConcurrency: 2 },
+    reportFatal() {},
+    wasmTerminal: { viewer: { graphics_manifest: () => counts.manifests++ } },
     renderer: {
-      graphicsTileCapacity: () => capacity,
-      offerGraphicsTile: () => {
-        offers++;
-        return true;
+      wantsGraphicsTile: (key: string) => key === 'tile',
+      graphicsTileSpace: () => 7,
+      offerGraphicsTile: (key: string) => {
+        offered.push(key);
+        return key === 'tile';
       },
     },
     activeSessionEpoch: 1,
     activeFrameFenceToken: 1,
-    graphicsOfferSpaceReleased: false,
-    graphicsPresentationDirty: false,
-    graphicsResidents: new Set<string>(),
-    displayEpoch: { generation: 1 },
-    localPresentationPending: false,
-    lastMouseMode: 0,
-    observedViewerFrames: 0,
-    observedPresentationRevision: 0,
-    observedViewerPresentations: 0,
-    perfEnabled: false,
-    noteViewerLinkDefinitions() {},
     graphicsEpoch: 1,
-    waitingGraphicsAsset: null,
-    ringWakePort: { postMessage: (message: (typeof messages)[number]) => messages.push(message) },
-    Blob,
-    nowMs: () => 0,
+    ringWakePort: {
+      postMessage: ({ key, taken }: { key: string; taken: boolean }) =>
+        messages.push({ key, taken }),
+    },
     viewerNowMs: () => 0,
-    createImageBitmap: async () => ({
-      close: () => {
-        closes++;
-      },
-    }),
+    observeViewerPresentation() {},
     drainViewerOutputs() {},
-    wakeGraphics() {},
+    wakeGraphics: () => counts.wakes++,
     armViewerDeadline() {},
+    accept: (_asset: Asset): void => {},
   };
-  Object.assign(context.wasmTerminal, { mouseMode: () => 0, presentationRevision: () => 0 });
-  Object.assign(context.wasmTerminal.viewer, {
-    generation: () => 1,
-    applied_frames: () => 0,
-    applied_presentations: () => 0,
-  });
   runInNewContext(program, context);
-  return {
-    context,
-    messages,
-    async accept(asset = 0, lineage = 1, frameFenceToken = 1) {
-      const bytes = new Uint8Array([1, 2, 3]);
-      Object.assign(context, {
-        asset: {
-          kind: 'client_graphics_asset',
-          lineage,
-          frameFenceToken,
-          epoch: lineage,
-          key: 'key',
-          asset,
-          bytes,
-        },
-      });
-      await runInNewContext('acceptClientGraphicsAsset(asset)', context);
-      expect(bytes).toEqual(new Uint8Array(3));
-    },
-    retry() {
-      runInNewContext('retryWaitingGraphicsAsset()', context);
-    },
-    observe() {
-      runInNewContext('observeViewerPresentation()', context);
-    },
-    retire() {
-      runInNewContext('retireWaitingGraphicsAsset()', context);
-    },
-    setCapacity(value: boolean) {
-      capacity = value;
-    },
-    get offers() {
-      return offers;
-    },
-    get closes() {
-      return closes;
-    },
-    get manifests() {
-      return manifests;
-    },
-  };
+  const host = hosts[0];
+  if (host === undefined) throw new Error('no decoder pool was made');
+  const asset = (over: Partial<Asset> = {}): Asset => ({
+    lineage: 1,
+    frameFenceToken: 1,
+    epoch: 1,
+    asset: 0,
+    key: 'tile',
+    bytes: new Uint8Array([1, 2, 3]),
+    ...over,
+  });
+  return { context, host, messages, pushed, offered, counts, asset };
 }
 
-test('one decoded tile holds session credit until an actual renderer upload frees capacity', async () => {
-  const host = harness();
-  await host.accept();
-  expect(host.offers).toBe(0);
-  expect(host.messages).toEqual([]);
-  expect(host.context.waitingGraphicsAsset).not.toBeNull();
-  host.retry();
-  expect(host.messages).toEqual([]);
-  host.setCapacity(true);
-  host.retry();
-  expect(host.offers).toBe(1);
-  expect(host.messages).toEqual([
-    { kind: 'client_graphics_consumed', lineage: 1, frameFenceToken: 1, key: 'key', taken: true },
+test('a tile goes to the decoders at once and settles as the renderer takes it', () => {
+  const h = harness();
+  const tile = h.asset();
+  h.context.accept(tile);
+  expect(h.pushed).toEqual([tile]);
+  expect(h.messages).toEqual([]);
+  expect(h.host.space()).toBe(7);
+  h.host.settled(tile, new Uint8Array(4));
+  expect(h.messages).toEqual([{ key: 'tile', taken: true }]);
+  expect(h.counts.wakes).toBe(1);
+  h.host.settled(h.asset({ key: 'other' }), new Uint8Array(4));
+  h.host.settled(tile, null);
+  expect(h.messages.slice(1).map(({ taken }) => taken)).toEqual([false, false]);
+  expect(h.offered).toEqual(['tile', 'other']);
+  expect(h.counts.wakes).toBe(1);
+});
+
+test('a tile of another lineage, fence or renderer is neither wanted nor offered', () => {
+  const h = harness();
+  expect(h.host.wanted(h.asset())).toBe(true);
+  expect(h.host.wanted(h.asset({ key: 'other' }))).toBe(false);
+  for (const stale of [{ lineage: 2 }, { frameFenceToken: 2 }, { epoch: 2 }]) {
+    expect(h.host.wanted(h.asset(stale))).toBe(false);
+    h.host.settled(h.asset(stale), new Uint8Array(4));
+  }
+  Object.assign(h.context, { renderer: null });
+  expect(h.host.wanted(h.asset())).toBe(false);
+  expect(h.host.space()).toBe(0);
+  h.host.settled(h.asset(), new Uint8Array(4));
+  expect(h.offered).toEqual([]);
+  expect(h.messages.map(({ taken }) => taken)).toEqual([false, false, false, false]);
+});
+
+test('a manifest goes to the viewer, a stale one nowhere, and both are wiped and settled', () => {
+  const h = harness();
+  const current = h.asset({ asset: 1, key: 'moving' });
+  const stale = h.asset({ asset: 1, key: 'old', lineage: 0 });
+  h.context.accept(current);
+  h.context.accept(stale);
+  expect(h.counts.manifests).toBe(1);
+  expect(h.messages).toEqual([
+    { key: 'moving', taken: true },
+    { key: 'old', taken: false },
   ]);
-  expect(host.context.waitingGraphicsAsset).toBeNull();
-  host.retry();
-  expect(host.offers).toBe(1);
-});
-
-test('a fence retires the waiting bitmap exactly once and releases its old credit', async () => {
-  const host = harness();
-  await host.accept();
-  host.context.activeSessionEpoch = 2;
-  host.retry();
-  host.retire();
-  expect(host.closes).toBe(1);
-  expect(host.offers).toBe(0);
-  // The credit returns for a tile no renderer took.
-  expect(host.messages).toMatchObject([{ kind: 'client_graphics_consumed', taken: false }]);
-});
-
-test('stale assets and consumed manifests acknowledge once without decoding a bitmap', async () => {
-  const host = harness();
-  await host.accept(0, 0);
-  await host.accept(1);
-  expect(host.closes).toBe(0);
-  expect(host.offers).toBe(0);
-  expect(host.manifests).toBe(1);
-  // The stale asset was dropped; the manifest went to the viewer.
-  expect(host.messages).toMatchObject([{ taken: false }, { taken: true }]);
-});
-
-test('a scene replacement freeing queued upload space returns held delivery credit after the Rust borrow', async () => {
-  const host = harness();
-  await host.accept();
-  host.setCapacity(true);
-  host.context.graphicsOfferSpaceReleased = true;
-  expect(host.messages).toEqual([]);
-  host.observe();
-  expect(host.offers).toBe(1);
-  expect(host.messages).toHaveLength(1);
-  expect(host.context.graphicsOfferSpaceReleased).toBe(false);
-});
-
-test('same-lineage assets from an old session instance cannot enter the replacement renderer', async () => {
-  const host = harness();
-  host.context.activeFrameFenceToken = 2;
-  await host.accept(1, 1, 1);
-  expect(host.manifests).toBe(0);
-  expect(host.messages).toEqual([
-    { kind: 'client_graphics_consumed', lineage: 1, frameFenceToken: 1, key: 'key', taken: false },
-  ]);
-  await host.accept(0, 1, 2);
-  host.context.activeFrameFenceToken = 3;
-  host.setCapacity(true);
-  host.retry();
-  expect(host.offers).toBe(0);
-  expect(host.closes).toBe(1);
-  expect(host.messages[1]?.frameFenceToken).toBe(2);
+  for (const { bytes } of [current, stale]) expect(bytes).toEqual(new Uint8Array(3));
+  expect(h.pushed).toEqual([]);
 });

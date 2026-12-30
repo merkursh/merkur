@@ -31,20 +31,13 @@ fn noise_pair() -> (NoiseTransport, NoiseTransport) {
     )
 }
 
-/// A PNG envelope `TileVerifier` accepts for a `side`-square tile, with
-/// `data` bytes of IDAT: verification is not decoding.
-fn tile_png(side: u32, data: usize) -> Vec<u8> {
-    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    png.extend_from_slice(&side.to_be_bytes());
-    png.extend_from_slice(&side.to_be_bytes());
-    png.extend_from_slice(&[8, 6, 0, 0, 0]);
-    png.extend_from_slice(&[0; 4]);
-    png.extend_from_slice(&(data as u32).to_be_bytes());
-    png.extend_from_slice(b"IDAT");
-    png.extend((0..data).map(|index| index as u8));
-    png.extend_from_slice(&[0; 4]);
-    png.extend_from_slice(b"\0\0\0\0IEND\xae\x42\x60\x82");
-    png
+/// An object `TileVerifier` accepts for a `side`-square tile, with `data` bytes that code
+/// nothing: the session verifies and never decodes.
+fn tile_object(side: u32, data: usize) -> Vec<u8> {
+    let side = (side - 3) as u8;
+    let mut object = vec![side, side, 0];
+    object.extend((0..data).map(|index| index as u8));
+    object
 }
 
 const SIDE: u32 = 258;
@@ -181,10 +174,10 @@ fn a_demanded_tile_is_asked_for_once_and_handed_over_verified() {
     graphics.replace(1, vec![demand("t")], true);
     assert!(graphics.take_out().is_empty());
 
-    let png = tile_png(SIDE, 40_000);
-    let wire = answer(&mut daemon, 1, &png, 0, 3);
+    let object = tile_object(SIDE, 40_000);
+    let wire = answer(&mut daemon, 1, &object, 0, 3);
     deliver(&mut graphics, &mut client, 7, &wire, wire.len(), true);
-    assert_eq!(assets(&graphics.take_out()), [("t".to_string(), png)]);
+    assert_eq!(assets(&graphics.take_out()), [("t".to_string(), object)]);
     // Held: the same scene asks for nothing.
     graphics.replace(1, vec![demand("t")], true);
     assert!(graphics.take_out().is_empty());
@@ -196,8 +189,8 @@ fn a_stream_cut_mid_transfer_resumes_from_what_is_held() {
     let mut graphics = Graphics::default();
     graphics.replace(1, vec![demand("t")], true);
     graphics.take_out();
-    let png = tile_png(SIDE, 40_000);
-    let wire = answer(&mut daemon, 1, &png, 0, 3);
+    let object = tile_object(SIDE, 40_000);
+    let wire = answer(&mut daemon, 1, &object, 0, 3);
     // Two whole chunks arrive, then the carrier dies.
     let two = CONTENT_HEADER_BYTES + 2 * (CONTENT_CHUNK_BYTES + CONTENT_CHUNK_OVERHEAD);
     deliver(&mut graphics, &mut client, 7, &wire, two, false);
@@ -212,9 +205,9 @@ fn a_stream_cut_mid_transfer_resumes_from_what_is_held() {
         panic!("the resume");
     };
     assert_eq!(request(payload), (2, Some((2, 1))));
-    let rest = answer(&mut daemon, 2, &png, 2, 1);
+    let rest = answer(&mut daemon, 2, &object, 2, 1);
     deliver(&mut graphics, &mut client, 8, &rest, rest.len(), true);
-    assert_eq!(assets(&graphics.take_out()), [("t".to_string(), png)]);
+    assert_eq!(assets(&graphics.take_out()), [("t".to_string(), object)]);
 }
 
 #[test]
@@ -224,7 +217,7 @@ fn an_object_that_does_not_verify_is_refused_until_the_scene_changes() {
     graphics.replace(1, vec![demand("t")], true);
     graphics.take_out();
     // A tile of another shape than the demand's.
-    let wrong = tile_png(130, 1_000);
+    let wrong = tile_object(130, 1_000);
     let wire = answer(&mut daemon, 1, &wrong, 0, 1);
     deliver(&mut graphics, &mut client, 7, &wire, wire.len(), true);
     let out = graphics.take_out();
@@ -286,8 +279,8 @@ fn a_stream_for_no_request_is_refused_whole() {
     graphics.replace(1, vec![demand("t")], true);
     graphics.take_out();
     // The daemon answers a request this client never made.
-    let png = tile_png(SIDE, 1_000);
-    let wire = answer(&mut daemon, 9, &png, 0, 1);
+    let object = tile_object(SIDE, 1_000);
+    let wire = answer(&mut daemon, 9, &object, 0, 1);
     deliver(&mut graphics, &mut client, 7, &wire, wire.len(), true);
     assert!(graphics.take_out().is_empty());
 }
@@ -303,8 +296,8 @@ fn a_recording_host_is_told_each_transition_of_a_delivered_job_once() {
         phases(&graphics.take_out()),
         [(Demanded, 1, 0, false), (Requested, 1, 0, false)]
     );
-    let png = tile_png(SIDE, 40_000);
-    let wire = answer(&mut daemon, 1, &png, 0, 3);
+    let object = tile_object(SIDE, 40_000);
+    let wire = answer(&mut daemon, 1, &object, 0, 3);
     deliver(&mut graphics, &mut client, 7, &wire, wire.len(), true);
     let out = graphics.take_out();
     // The job leaves the session at `Published`; its host retires it.
@@ -312,7 +305,7 @@ fn a_recording_host_is_told_each_transition_of_a_delivered_job_once() {
         phases(&out),
         [
             (FirstByte, 1, 0, false),
-            (Fin, 1, png.len() as u32, false),
+            (Fin, 1, object.len() as u32, false),
             (Published, 1, 0, false)
         ]
     );
@@ -330,8 +323,8 @@ fn a_job_is_reported_whole_or_not_at_all() {
     // Demanded before the host records: told to nobody, to its end.
     graphics.replace(1, vec![demand("t")], true);
     graphics.observe(true);
-    let png = tile_png(SIDE, 40_000);
-    let wire = answer(&mut daemon, 1, &png, 0, 3);
+    let object = tile_object(SIDE, 40_000);
+    let wire = answer(&mut daemon, 1, &object, 0, 3);
     deliver(&mut graphics, &mut client, 7, &wire, wire.len(), true);
     let out = graphics.take_out();
     assert!(phases(&out).is_empty());
@@ -363,8 +356,8 @@ fn a_recording_host_is_told_how_a_job_was_interrupted_resumed_or_refused() {
     graphics.observe(true);
     graphics.replace(1, vec![demand("t")], true);
     graphics.take_out();
-    let png = tile_png(SIDE, 40_000);
-    let wire = answer(&mut daemon, 1, &png, 0, 3);
+    let object = tile_object(SIDE, 40_000);
+    let wire = answer(&mut daemon, 1, &object, 0, 3);
     let two = CONTENT_HEADER_BYTES + 2 * (CONTENT_CHUNK_BYTES + CONTENT_CHUNK_OVERHEAD);
     deliver(&mut graphics, &mut client, 7, &wire, two, false);
     assert_eq!(
@@ -376,13 +369,13 @@ fn a_recording_host_is_told_how_a_job_was_interrupted_resumed_or_refused() {
         phases(&graphics.take_out()),
         [(Resumed, 1, 0, false), (Requested, 1, 0, false)]
     );
-    let rest = answer(&mut daemon, 2, &png, 2, 1);
+    let rest = answer(&mut daemon, 2, &object, 2, 1);
     deliver(&mut graphics, &mut client, 8, &rest, rest.len(), true);
     assert_eq!(
         phases(&graphics.take_out()),
         [
             (FirstByte, 1, 0, false),
-            (Fin, 1, png.len() as u32, false),
+            (Fin, 1, object.len() as u32, false),
             (Published, 1, 0, false)
         ]
     );
@@ -390,7 +383,7 @@ fn a_recording_host_is_told_how_a_job_was_interrupted_resumed_or_refused() {
     // An object of another shape than its demand's ends its job without a tile.
     graphics.replace(2, vec![demand("u")], true);
     graphics.take_out();
-    let wrong = tile_png(130, 1_000);
+    let wrong = tile_object(130, 1_000);
     let wire = answer(&mut daemon, 3, &wrong, 0, 1);
     deliver(&mut graphics, &mut client, 9, &wire, wire.len(), true);
     assert_eq!(
@@ -430,8 +423,8 @@ fn a_stream_of_the_wrong_length_ends_the_job_it_answered() {
     graphics.observe(true);
     graphics.replace(1, vec![demand("t")], true);
     graphics.take_out();
-    let png = tile_png(SIDE, 40_000);
-    let wire = answer(&mut daemon, 1, &png, 0, 3);
+    let object = tile_object(SIDE, 40_000);
+    let wire = answer(&mut daemon, 1, &object, 0, 3);
     // One byte more than the header's object and range come to.
     graphics.on_finite(
         &mut client,

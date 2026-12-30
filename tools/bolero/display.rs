@@ -101,7 +101,15 @@ fn fuzz_display_mz() {
             assert_terminal_authority_eq(&terminal, &untouched, 8, 1);
         }
         assert_released(&terminal);
-        let handle = terminal.stage_display_frame_bytes(&seed);
+        // A beginning the payload names stands even where its stream is refused, and an earlier
+        // one is then late. A sender only ever names a newer one, so this frame does too.
+        let named = merkur_codec::mz::MzHead::read(bytes)
+            .and_then(|(head, _)| head.rest.first().copied())
+            .unwrap_or_default();
+        let mut next = seed.clone();
+        // After the flags and the length of what follows them.
+        next[DISPLAY_COMPRESSED_PAYLOAD_OFFSET + 2] = named.wrapping_add(1);
+        let handle = terminal.stage_display_frame_bytes(&next);
         assert_ne!(handle, 0, "decoder must recover after rejection");
         terminal.release_staged_frame(handle);
         assert_released(&terminal);
@@ -109,6 +117,8 @@ fn fuzz_display_mz() {
     for (_, seed) in &seeds {
         check(seed);
     }
+    // A beginning whose stream is missing: refused, and begun all the same.
+    check(&[4, 1, 1]);
     bolero::check!().with_max_len(4096).for_each(check);
 }
 

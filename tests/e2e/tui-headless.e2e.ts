@@ -196,7 +196,7 @@ test('the headless client fetches and verifies the tiles of an image the shell s
     await client.next((event) => event.event === 'graphics_asset', 15_000);
     const asset = client.events.find((event) => event.event === 'graphics_asset');
     expect(asset?.asset, JSON.stringify(asset)).toBe('Tile');
-    expect(asset?.bytes, JSON.stringify(asset)).toBeGreaterThan(57);
+    expect(asset?.bytes, JSON.stringify(asset)).toBeGreaterThan(3);
   });
 });
 

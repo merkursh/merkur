@@ -60,14 +60,7 @@ function fakeDevice() {
   const emptySubmissions: (readonly object[])[] = [];
   let errorListener: ((event: { error: Error }) => void) | undefined;
   let pipelineGate: Promise<object> | null = null;
-  const externalCopies: GPUCopyExternalImageDestInfo[] = [];
   const queue = {
-    copyExternalImageToTexture(
-      _source: GPUCopyExternalImageSourceInfo,
-      destination: GPUCopyExternalImageDestInfo,
-    ) {
-      externalCopies.push(destination);
-    },
     writeBuffer(
       buffer: object,
       offset: number,
@@ -212,7 +205,25 @@ function fakeDevice() {
     writes,
     textures,
     textureWrites,
-    externalCopies,
+    /** The texture writes that carry image tiles: only the image atlas has sixteen layers. */
+    get tileCopies() {
+      const atlases = new Set<object>();
+      for (const texture of textures)
+        if (Array.isArray(texture.descriptor.size) && texture.descriptor.size[2] === 16)
+          atlases.add(texture);
+      return textureWrites.flatMap(({ destination, data, layout, size }) =>
+        atlases.has(destination.texture)
+          ? [
+              {
+                origin: destination.origin,
+                bytes: data.length,
+                bytesPerRow: layout.bytesPerRow,
+                size,
+              },
+            ]
+          : [],
+      );
+    },
     buffers,
     pipelines,
     passes,
@@ -833,22 +844,17 @@ test('image copies share submission completion and retain backing pages across s
   h.renderer.setGraphicsScene(
     { tiles: [tile], quads },
     () => graphicsReady.resolve(),
-    (key) => uploaded.push(key),
+    (keys) => uploaded.push(...keys),
   );
   await graphicsReady.promise;
-  let closed = 0;
-  const bitmap = {
-    width: 3,
-    height: 3,
-    close() {
-      closed++;
-    },
-  } as ImageBitmap;
-  expect(h.renderer.offerGraphicsTile(tile.key, bitmap)).toBe(true);
+  const pixels = new Uint8Array(3 * 3 * 4);
+  expect(h.renderer.wantsGraphicsTile(tile.key)).toBe(true);
+  expect(h.renderer.offerGraphicsTile(tile.key, pixels)).toBe(true);
   draw(h.renderer);
-  expect(closed).toBe(1);
-  expect(fake.externalCopies).toHaveLength(1);
-  expect(fake.externalCopies[0]?.premultipliedAlpha).toBe(true);
+  expect(h.renderer.wantsGraphicsTile(tile.key)).toBe(false);
+  expect(fake.tileCopies).toEqual([
+    { origin: [0, 0, 0], bytes: 36, bytesPerRow: 12, size: [3, 3] },
+  ]);
   expect(fake.passes.slice(-4).map((pass) => pass.draws)).toEqual([[1, 2, 1], [2, 2], [1], [1]]);
   expect(fake.passes.slice(-4).map((pass) => pass.attachment?.view as unknown)).toEqual([
     { format: 'bgra8unorm' },
@@ -878,7 +884,7 @@ test('image copies share submission completion and retain backing pages across s
     () => {},
     () => {},
   );
-  expect(h.renderer.offerGraphicsTile(tile.key, bitmap)).toBe(true);
+  expect(h.renderer.offerGraphicsTile(tile.key, pixels)).toBe(true);
   const priorPasses = fake.passes.length;
   draw(h.renderer, { ...scene(), cursor: buffer(0, 0) });
   expect(fake.passes.slice(priorPasses).map((pass) => pass.draws)).toEqual([
@@ -928,16 +934,16 @@ test('late packed tiles update only one mapping without reuploading scene geomet
     () => {},
   );
   await graphicsReady.promise;
-  const bitmap = { width: 3, height: 3, close() {} } as ImageBitmap;
-  h.renderer.offerGraphicsTile('first', bitmap);
+  const pixels = new Uint8Array(3 * 3 * 4);
+  h.renderer.offerGraphicsTile('first', pixels);
   draw(h.renderer);
   await fake.complete(0);
   fake.writes.length = 0;
-  h.renderer.offerGraphicsTile('second', bitmap);
+  h.renderer.offerGraphicsTile('second', pixels);
   draw(h.renderer);
   expect(fake.writes.map((write) => [write.offset, write.size])).toEqual([[16, 16]]);
-  expect(fake.externalCopies[0]?.origin).toEqual([0, 0, 0]);
-  expect(fake.externalCopies[1]?.origin).toEqual([0, 3, 0]);
+  expect(fake.tileCopies[0]?.origin).toEqual([0, 0, 0]);
+  expect(fake.tileCopies[1]?.origin).toEqual([0, 3, 0]);
   expect(fake.passes.slice(-3).map((pass) => pass.draws)).toEqual([[2, 2, 2], [2], [1]]);
 });
 
@@ -977,14 +983,14 @@ test('whole-scene atlas admission rolls back over-budget reservations before fet
     ),
   ).toBe(true);
   await graphicsReady.promise;
-  const bitmap = { width: 3, height: 3, close() {} } as ImageBitmap;
-  h.renderer.offerGraphicsTile('small1', bitmap);
+  const pixels = new Uint8Array(3 * 3 * 4);
+  h.renderer.offerGraphicsTile('small1', pixels);
   draw(h.renderer);
   await fake.complete(0);
-  h.renderer.offerGraphicsTile('small0', bitmap);
+  h.renderer.offerGraphicsTile('small0', pixels);
   draw(h.renderer);
   // Reservation order, rather than network arrival order, determines placement.
-  expect(fake.externalCopies.map((copy) => copy.origin)).toEqual([
+  expect(fake.tileCopies.map((copy) => copy.origin)).toEqual([
     [0, 3, 0],
     [0, 0, 0],
   ]);
@@ -1000,7 +1006,7 @@ test('animation tiles commit atomically, retain complete frames and only rewrite
   const h = harness([fake]);
   await ready(h);
   const graphicsReady = deferred<void>();
-  const bitmap = { width: 3, height: 3, close() {} } as ImageBitmap;
+  const pixels = new Uint8Array(3 * 3 * 4);
   const quads = [0, 1].map((x) => ({
     key: `slot${x}`,
     layer: 2,
@@ -1050,29 +1056,29 @@ test('animation tiles commit atomically, retain complete frames and only rewrite
   };
   expect(install(0)).toBe(true);
   await graphicsReady.promise;
-  h.renderer.offerGraphicsTile('0:0', bitmap);
+  h.renderer.offerGraphicsTile('0:0', pixels);
   await flushFrame();
   expect(fake.passes.at(-1)?.draws).toEqual([2, 2, 2, 1]);
   fake.writes.length = 0;
-  h.renderer.offerGraphicsTile('0:1', bitmap);
+  h.renderer.offerGraphicsTile('0:1', pixels);
   await flushFrame();
   expect(fake.writes.map((write) => write.size)).toEqual([16, 16]);
   expect(fake.passes.at(-2)?.draws.at(-1)).toBe(2);
   fake.writes.length = 0;
   expect(install(1)).toBe(true);
-  h.renderer.offerGraphicsTile('1:0', bitmap);
+  h.renderer.offerGraphicsTile('1:0', pixels);
   await flushFrame();
   expect(fake.writes).toHaveLength(0);
   expect(fake.passes.at(-2)?.draws.at(-1)).toBe(2);
   expect(h.renderer.hasGraphicsTile('0:0')).toBe(true);
-  h.renderer.offerGraphicsTile('1:1', bitmap);
+  h.renderer.offerGraphicsTile('1:1', pixels);
   await flushFrame();
   expect(fake.writes.map((write) => write.size)).toEqual([16, 16]);
   fake.writes.length = 0;
-  const copies = fake.externalCopies.length;
+  const copies = fake.tileCopies.length;
   expect(install(0)).toBe(true);
   await flushFrame();
-  expect(fake.externalCopies.length).toBe(copies);
+  expect(fake.tileCopies.length).toBe(copies);
   expect(fake.writes.map((write) => write.size)).toEqual([16, 16]);
   h.renderer.clearGraphics();
   expect(h.renderer.hasGraphicsTile('0:0')).toBe(false);
@@ -1127,9 +1133,9 @@ test('running animation admission proves a full successor fits before publishing
   expect(install(scene(121, 0, true))).toBe(false);
   expect(install(scene(120, 0, true))).toBe(true);
   await graphicsReady.promise;
-  const bitmap = { width: 258, height: 258, close() {} } as ImageBitmap;
+  const pixels = new Uint8Array(258 * 258 * 4);
   for (let x = 0; x < 120; x++) {
-    h.renderer.offerGraphicsTile(`0:${x}`, bitmap);
+    h.renderer.offerGraphicsTile(`0:${x}`, pixels);
     draw(h.renderer);
     await fake.complete(fake.completions.length - 1);
   }

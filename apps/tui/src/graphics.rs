@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 mod worker;
 pub(crate) use worker::completed;
-use worker::{Prepared, Source, Worker};
+use worker::{Object, Prepared, Source, Worker};
 
 use crate::host::HostSize;
 
@@ -79,19 +79,6 @@ fn image_id() -> io::Result<u32> {
     Ok(id)
 }
 
-struct Tile {
-    id: u32,
-    source: Arc<Source>,
-    sent: bool,
-    confirmed: bool,
-}
-impl std::ops::Deref for Tile {
-    type Target = Source;
-    fn deref(&self) -> &Source {
-        &self.source
-    }
-}
-
 /// The same source region and scale can occur in many placements. Destination
 /// position is included because a subpixel translation changes the samples.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -117,7 +104,7 @@ struct Placement {
 
 pub struct Graphics {
     epoch: u32,
-    tiles: BTreeMap<String, Tile>,
+    tiles: BTreeMap<String, Arc<Source>>,
     rasters: BTreeMap<RasterKey, Raster>,
     desired: Vec<Placement>,
     shown: Vec<Placement>,
@@ -126,19 +113,15 @@ pub struct Graphics {
     erased: bool,
     complete: bool,
     garbage: Vec<u32>,
+    decoded: Vec<String>,
     retired: Vec<String>,
     budget: Budget,
     worker: Option<Worker>,
     generation: Arc<AtomicBool>,
     pending_tiles: BTreeSet<String>,
     pending_rasters: BTreeMap<RasterKey, Arc<AtomicBool>>,
-    uploads: BTreeMap<u32, Upload>,
+    uploads: BTreeMap<u32, RasterKey>,
     dirty: bool,
-}
-
-enum Upload {
-    Tile(String),
-    Raster(RasterKey),
 }
 
 impl Default for Graphics {
@@ -154,6 +137,7 @@ impl Default for Graphics {
             erased: false,
             complete: false,
             garbage: Vec::new(),
+            decoded: Vec::new(),
             retired: Vec::new(),
             budget: Budget::new(Usage {
                 bytes: WORKING_BYTES,
@@ -176,7 +160,6 @@ impl Drop for Graphics {
 
 impl Graphics {
     pub fn fence(&mut self, epoch: u32) {
-        self.garbage.extend(self.tiles.values().map(|tile| tile.id));
         self.garbage
             .extend(self.rasters.values().map(|raster| raster.id));
         self.tiles.clear();
@@ -190,6 +173,7 @@ impl Graphics {
         self.desired.clear();
         self.shown.clear();
         self.scene = None;
+        self.decoded.clear();
         self.retired.clear();
         self.epoch = epoch;
         self.erased = true;
@@ -198,9 +182,6 @@ impl Graphics {
     pub fn destroy(&mut self, out: &mut Vec<u8>) {
         for id in self.garbage.drain(..) {
             delete(out, id, true);
-        }
-        for tile in self.tiles.values() {
-            delete(out, tile.id, true);
         }
         for raster in self.rasters.values() {
             delete(out, raster.id, true);
@@ -217,28 +198,25 @@ impl Graphics {
         self.shown.clear();
     }
 
-    /// The transport already proved the PNG's commitment and bounded envelope.
-    /// Decode only its canonical RGBA shape, once, to prepare exact placements.
+    /// The transport already proved the tile's commitment and shape. It is decoded once,
+    /// to prepare exact placements; the host never receives the tile itself.
     pub fn tile(&mut self, epoch: u32, key: String, bytes: Vec<u8>) -> io::Result<()> {
         let bytes = Zeroizing::new(bytes);
         if epoch != self.epoch || self.tiles.contains_key(&key) || self.pending_tiles.contains(&key)
         {
             return Ok(());
         }
-        let shape = bytes
-            .get(16..24)
-            .ok_or_else(|| io::Error::other("verified tile lacks its PNG shape"))?;
-        let width = u32::from_be_bytes(shape[..4].try_into().expect("four bytes"));
-        let height = u32::from_be_bytes(shape[4..].try_into().expect("four bytes"));
-        if !(3..=258).contains(&width) || !(3..=258).contains(&height) {
-            return Err(io::Error::other(
-                "verified tile has a noncanonical PNG shape",
-            ));
-        }
-        let storage = self.reserve_pixels(width as usize * height as usize * 4 + bytes.len())?;
+        let header = merkur_image_codec::header(&bytes)
+            .ok_or_else(|| io::Error::other("verified tile lacks its header"))?;
+        let storage = self.reserve_pixels(header.width() * header.height() * 4)?;
+        let object = Object {
+            _storage: self.reserve_pixels(bytes.len())?,
+            bytes,
+            header,
+        };
         let generation = Arc::clone(&self.generation);
         self.worker()?
-            .tile(generation, key.clone(), bytes, storage)?;
+            .tile(generation, key.clone(), object, storage)?;
         self.pending_tiles.insert(key);
         Ok(())
     }
@@ -265,17 +243,8 @@ impl Graphics {
                         if !self.pending_tiles.remove(&key) {
                             continue;
                         }
-                        let id = image_id()?;
-                        self.uploads.insert(id, Upload::Tile(key.clone()));
-                        self.tiles.insert(
-                            key,
-                            Tile {
-                                id,
-                                source: Arc::new(source),
-                                sent: false,
-                                confirmed: false,
-                            },
-                        );
+                        self.decoded.push(key.clone());
+                        self.tiles.insert(key, Arc::new(source));
                         self.scene = None;
                         changed = true;
                     }
@@ -297,7 +266,7 @@ impl Graphics {
                             continue;
                         }
                         let id = image_id()?;
-                        self.uploads.insert(id, Upload::Raster(key.clone()));
+                        self.uploads.insert(id, key.clone());
                         self.rasters.insert(
                             key,
                             Raster {
@@ -318,45 +287,35 @@ impl Graphics {
         Ok(changed)
     }
 
-    /// Returns the original tile whose residency this reply proved. Unknown
+    /// Tiles decoded since the last call: the viewer may count on them.
+    pub fn decoded(&mut self) -> impl Iterator<Item = (u32, String)> + '_ {
+        let epoch = self.epoch;
+        self.decoded.drain(..).map(move |key| (epoch, key))
+    }
+
+    /// Takes the host's answer to an upload and returns whether it proved one. Unknown
     /// identities belong to another tab or to a retired upload and do nothing.
     pub fn reply(
         &mut self,
         id: u32,
         placement: Option<u32>,
         result: Result<(), &str>,
-    ) -> io::Result<Option<(u32, Option<String>)>> {
-        match self.uploads.get(&id) {
-            Some(Upload::Tile(key)) => {
-                let tile = self.tiles.get_mut(key).expect("indexed tile upload");
-                if placement.is_some() || !tile.sent {
-                    return Ok(None);
-                }
-                result.map_err(|error| {
-                    io::Error::other(format!("host rejected graphics tile: {error}"))
-                })?;
-                if std::mem::replace(&mut tile.confirmed, true) {
-                    return Ok(None);
-                }
-                self.dirty = true;
-                return Ok(Some((self.epoch, Some(key.clone()))));
-            }
-            Some(Upload::Raster(key)) => {
-                let raster = self.rasters.get_mut(key).expect("indexed raster upload");
-                if !raster.sent {
-                    return Ok(None);
-                }
-                result.map_err(|error| {
-                    io::Error::other(format!("host rejected graphics placement: {error}"))
-                })?;
-                if placement.is_none() && !std::mem::replace(&mut raster.confirmed, true) {
-                    self.dirty = true;
-                    return Ok(Some((self.epoch, None)));
-                }
-            }
-            None => {}
+    ) -> io::Result<bool> {
+        let Some(key) = self.uploads.get(&id) else {
+            return Ok(false);
+        };
+        let raster = self.rasters.get_mut(key).expect("indexed raster upload");
+        if !raster.sent {
+            return Ok(false);
         }
-        Ok(None)
+        result.map_err(|error| {
+            io::Error::other(format!("host rejected graphics placement: {error}"))
+        })?;
+        if placement.is_some() || std::mem::replace(&mut raster.confirmed, true) {
+            return Ok(false);
+        }
+        self.dirty = true;
+        Ok(true)
     }
 
     /// A modal screen or tab switch removes placements but retains the uploads.
@@ -386,18 +345,11 @@ impl Graphics {
             self.scene = Some(scene.clone());
             self.size = Some(size);
         }
-        for tile in self.tiles.values_mut() {
-            if !tile.sent {
-                upload(out, tile.id, 100, tile.width, tile.height, &tile.png);
-                tile.sent = true;
-            }
-        }
         for (key, raster) in &mut self.rasters {
             if !raster.sent {
                 upload(
                     out,
                     raster.id,
-                    32,
                     key.rect[2] - key.rect[0],
                     key.rect[3] - key.rect[1],
                     &raster.pixels,
@@ -478,7 +430,7 @@ impl Graphics {
                 continue;
             };
             let key = bindings.get(&quad.key).copied().unwrap_or(&quad.key);
-            let Some(tile) = self.tiles.get(key).map(|tile| Arc::clone(&tile.source)) else {
+            let Some(tile) = self.tiles.get(key).map(Arc::clone) else {
                 complete = false;
                 continue;
             };
@@ -547,12 +499,10 @@ impl Graphics {
             false
         });
         let tiles: BTreeSet<_> = scene.tiles.iter().map(|demand| &demand.key).collect();
-        self.tiles.retain(|key, tile| {
+        self.tiles.retain(|key, _| {
             if tiles.contains(key) {
                 return true;
             }
-            delete(out, tile.id, true);
-            self.uploads.remove(&tile.id);
             self.retired.push(key.clone());
             false
         });
@@ -708,7 +658,8 @@ fn command(out: &mut Vec<u8>, arguments: std::fmt::Arguments<'_>) {
     out.extend_from_slice(&bytes[..length]);
 }
 
-fn upload(out: &mut Vec<u8>, id: u32, format: u32, width: u32, height: u32, bytes: &[u8]) {
+/// Sends RGBA pixels to the host as one image.
+fn upload(out: &mut Vec<u8>, id: u32, width: u32, height: u32, bytes: &[u8]) {
     // Three decoded bytes per quartet; no intermediate encoded allocation.
     let mut encoded = [0; 4096];
     let mut chunks = bytes.chunks(3072).peekable();
@@ -718,7 +669,7 @@ fn upload(out: &mut Vec<u8>, id: u32, format: u32, width: u32, height: u32, byte
         if first {
             command(
                 out,
-                format_args!("\x1b_Ga=t,t=d,f={format},s={width},v={height},i={id},m={more};"),
+                format_args!("\x1b_Ga=t,t=d,f=32,s={width},v={height},i={id},m={more};"),
             );
             first = false;
         } else {

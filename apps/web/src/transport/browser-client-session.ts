@@ -163,30 +163,29 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
   let pendingViewport = false;
   let pendingFocus = false;
   let pendingGeometry = false;
-  /** `job` is the session's job for the asset when this host records it, else zero. */
-  let assetCredit: { lineage: number; key: string; job: number; release: () => void } | null = null;
+  /**
+   * Recorded jobs, by asset, whose bytes the terminal worker still holds. Delivery itself waits
+   * for nothing: the viewer asks only for tiles its atlas has reserved, so what the terminal
+   * worker can hold is bounded there, and a tile never delays the frames behind it.
+   */
+  const deliveredJobs = new Map<string, number>();
 
   /**
-   * The delivered asset left this host's hands: the terminal worker took it,
-   * dropped it as stale, or its lineage or session ended first. A recorded
-   * job ends here, as the session's own record of it ended at `published`.
+   * A delivered asset left this host's hands: the terminal worker took it, dropped it as
+   * stale, or its lineage or session ended first. The session's own record of the job ended at
+   * `published`; it ends here.
    */
-  function settleAsset(outcome: 'taken' | 'dropped' | 'cancelled'): void {
-    const credit = assetCredit;
+  function settleJob(key: string, outcome: 'taken' | 'dropped' | 'cancelled'): void {
+    const job = deliveredJobs.get(key);
+    if (job === undefined) return;
+    deliveredJobs.delete(key);
+    if (outcome === 'taken') host.graphicsJob('consumed', job, 0, false);
+    if (outcome === 'cancelled') host.graphicsJob('cancelled', job, 0, false);
+    host.graphicsJob('retired', job, 0, outcome === 'cancelled');
+  }
 
-    if (credit === null) return;
-
-    assetCredit = null;
-
-    if (credit.job !== 0) {
-      if (outcome === 'taken') host.graphicsJob('consumed', credit.job, 0, false);
-
-      if (outcome === 'cancelled') host.graphicsJob('cancelled', credit.job, 0, false);
-
-      host.graphicsJob('retired', credit.job, 0, outcome === 'cancelled');
-    }
-
-    credit.release();
+  function cancelJobs(): void {
+    for (const key of deliveredJobs.keys()) settleJob(key, 'cancelled');
   }
   const carriers = new Map<bigint, ClientCarrier | null>();
   const datagrams = createCarrierDatagramLanes<ClientCarrier>(
@@ -911,6 +910,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
    */
   async function fenceLineage(owner: number, nextLineage: number): Promise<void> {
     lineage = nextLineage;
+    cancelJobs();
     host.input.revokeShadowProvenance();
     frameToken = host.frames.fenceSessionLineage(lineage, newViewerSession);
     newViewerSession = false;
@@ -924,7 +924,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
     }
   }
 
-  async function deliverGraphics(kind: number, w: Uint32Array): Promise<void> {
+  function deliverGraphics(kind: number, w: Uint32Array): void {
     if (session === null) return;
     switch (kind) {
       case 13: {
@@ -955,10 +955,11 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         const bytes = actionBytes().slice();
         const key = session.action_metadata();
         const job = (w[2] ?? 0) + (w[3] ?? 0) * 0x1_0000_0000;
-
-        const acknowledged = new Promise<void>((resolve) => {
-          assetCredit = { lineage: epoch, key, job, release: resolve };
-        });
+        if (job !== 0) {
+          // The session asks again for an asset it dropped, which can pass the first in flight.
+          settleJob(key, 'dropped');
+          deliveredJobs.set(key, job);
+        }
         host.peer.postMessage(
           {
             kind: 'client_graphics_asset',
@@ -971,7 +972,6 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
           } satisfies TransportToTerminalPeer,
           [bytes.buffer],
         );
-        await acknowledged;
         break;
       }
     }
@@ -1027,7 +1027,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         case 13:
         case 14:
         case 15:
-          await deliverGraphics(kind, w);
+          deliverGraphics(kind, w);
           break;
         case 16:
           openUrl(session, w);
@@ -1098,13 +1098,6 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         signalControlCredit();
         flushHostIntents();
       }
-    }
-    if (
-      assetCredit !== null &&
-      session !== null &&
-      assetCredit.lineage !== session.display_lineage()
-    ) {
-      settleAsset('cancelled');
     }
     schedule();
     void runLane(true).catch(failed);
@@ -1216,7 +1209,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
     session?.suspend(performance.now());
     signalSpace();
     signalHostCredit();
-    settleAsset('cancelled');
+    cancelJobs();
     host.endRequests();
     signalControlCredit();
     if (!preserveInput) {
@@ -1306,13 +1299,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
       if (!isCurrentViewerPublication(message, lineage, frameToken)) return;
       switch (message.kind) {
         case 'client_graphics_consumed': {
-          if (
-            assetCredit === null ||
-            message.lineage !== assetCredit.lineage ||
-            message.key !== assetCredit.key
-          )
-            return;
-          settleAsset(message.taken ? 'taken' : 'dropped');
+          settleJob(message.key, message.taken ? 'taken' : 'dropped');
           return;
         }
       }

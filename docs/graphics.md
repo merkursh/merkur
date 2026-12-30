@@ -63,7 +63,12 @@ and never grants access outside the requesting terminal's live authority.
 | --- | --- |
 | Tile interior | 256 pixels |
 | Tile gutter | 1 pixel, clipped from the source neighbour |
-| Encoded cache | Browser-owned, memory-only |
+| Object | [`merkur-image-codec`](../packages/merkur-image-codec/README.md): lossless, with alpha |
+| Decoded pixels | Held on the GPU by the browser, in memory by the terminal client |
+
+Every tile comes back exactly as it was encoded, whatever the image holds. Only the colour of
+a fully transparent pixel, which nothing shows, is not kept. An image shown smaller than its
+source is reduced first, in linear light, and the reduced tile is the exact one.
 
 A bounded processing pool encodes only the requested footprint with reusable scratch.
 Derived tiles are finite transfer objects, not a daemon cache and not a charge against
@@ -80,10 +85,11 @@ the [transport contract](transport.md#edge-relay).
 ## Visibility and GPU ownership
 
 This section covers what images may never cost the text renderer. Only visible image
-demand starts the asset worker. The compositor reserves a complete working set before
-requesting pixels and chooses resolution within its bounded atlas. One tile upload joins an
-eligible terminal submission after interactive uploads, under the existing GPU completion
-credits. Pixel arrival updates texture mappings without rebuilding placement geometry. When
+demand starts the graphics workers, which only decode. The transport worker hands each
+verified tile over and goes on; no frame waits for a tile to decode. The compositor reserves
+a complete working set before requesting pixels and chooses resolution within its bounded
+atlas. Tile uploads up to a fixed byte budget join an eligible terminal submission after
+interactive uploads, under the existing GPU completion credits. Pixel arrival updates texture mappings without rebuilding placement geometry. When
 the last visible image goes away, demand clears and image frame processing detaches;
 bounded backing storage can remain for reuse.
 
@@ -101,13 +107,13 @@ and prepares clipped rasters at the host's pixel size. Adjacent fragments use th
 pixel-centre boundary, and resampling preserves alpha without introducing colours from
 transparent neighbours. The status row is outside the image viewport.
 
-Kitty image identities belong to the client across all tabs. Original tile and prepared
-raster uploads use bounded base64 chunks and explicit acknowledgements. A complete
+Kitty image identities belong to the client across all tabs. Only prepared rasters are sent
+to the host, in bounded base64 chunks and explicit acknowledgements. A complete
 acknowledged scene replaces the previous placements inside synchronized output. A host
 refusal fails the client with the reported error. Retained encoded and raster pixels share
 a 128 MiB resource budget, independent of the host terminal's storage quota.
 
-Native PNG decoding and pixel preparation run on a lazy graphics worker. Completion
+Tile decoding and pixel preparation run on a lazy graphics worker. Completion
 wakes the UI reactor directly; scene and lineage cancellation discard stale work.
 Reservations remain held through the worker and its completion queue until their
 buffers are released. Host resize requests fresh cell metrics with `CSI 16 t`;
@@ -117,7 +123,7 @@ images.
 
 Switching tabs or opening a dialog removes placements while keeping acknowledged uploads
 available. Closing a tab, replacing its authenticated lineage or retiring an unused tile
-releases its host images. Retiring a tile also removes its residency from the shared
+releases its host images. Retiring a tile removes its residency from the shared
 viewer, so an animation or later placement cannot rely on deleted pixels. Hidden timelines
 own no animation deadline. Accepted scene geometry and animation bindings advance a shared
 viewer revision; an unpainted revision requests a native host frame even without text damage.

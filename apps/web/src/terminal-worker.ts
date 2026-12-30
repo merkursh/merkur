@@ -1,4 +1,5 @@
 import { observeStorageFailures } from '@merkur/browser-storage';
+import { decoderCount, TileDecoders } from './graphics/tile-decoders';
 import type { OwnedTimeout } from './lib/owned-scheduled-callback';
 
 import { createOwnedAnimationFrame, createOwnedTimeout } from './lib/owned-scheduled-callback';
@@ -509,11 +510,13 @@ function wakeGraphics(): void {
   scheduleRenderFrame();
 }
 
-function graphicsUploaded(epoch: number, owner: string, key: string): void {
+function graphicsUploaded(epoch: number, owner: string, keys: readonly string[]): void {
   if (epoch !== graphicsEpoch || owner !== graphicsOwner || wasmTerminal === null) return;
-  retryWaitingGraphicsAsset();
-  graphicsResidents.add(key);
-  wasmTerminal.viewer.set_graphics_resident(viewerNowMs(), epoch, key, true);
+  graphicsTiles.pump();
+  for (const key of keys) {
+    graphicsResidents.add(key);
+    wasmTerminal.viewer.set_graphics_resident(viewerNowMs(), epoch, key, true);
+  }
   drainViewerOutputs();
   armViewerDeadline();
   wakeGraphics();
@@ -608,7 +611,7 @@ function handleRingWakeEdge(event: MessageEvent<number | TransportToTerminalPeer
   installPublishedFence();
   switch (data.kind) {
     case 'client_graphics_asset':
-      void acceptClientGraphicsAsset(data).catch(reportFatal);
+      acceptClientGraphicsAsset(data);
       return;
     case 'client_graphics_clock':
       // A fence this worker cannot install yet (its runtime is still starting)
@@ -1694,12 +1697,11 @@ async function handleInit(cmd: Extract<WorkerCommand, { kind: 'init' }>): Promis
         const epoch = graphicsEpoch;
         const owner = graphicsOwner;
         const accepted =
-          preparedRenderer?.setGraphicsScene(scene, wakeGraphics, (key) =>
-            graphicsUploaded(epoch, owner, key),
+          preparedRenderer?.setGraphicsScene(scene, wakeGraphics, (keys) =>
+            graphicsUploaded(epoch, owner, keys),
           ) === true;
         graphicsPresentationDirty ||= accepted;
-        graphicsOfferSpaceReleased ||=
-          waitingGraphicsAsset !== null && preparedRenderer?.graphicsTileCapacity() === true;
+        graphicsSceneOffered = true;
         return accepted;
       },
     );
@@ -1817,7 +1819,7 @@ function disposeInstalledRuntime(): void {
   cancelRenderOpportunity();
   renderSubmissions.contextDestroyed(discardLatencyToken);
   resetRenderGateAccumulators();
-  retireWaitingGraphicsAsset();
+  graphicsTiles.destroy();
   renderer?.destroy();
   // What the viewer still holds offscreen is never shown: its record closes
   // while the observer can still write it.
@@ -1865,7 +1867,7 @@ function disposeInstalledRuntime(): void {
   graphicsOwner = '';
   graphicsResidents.clear();
   graphicsPresentationDirty = false;
-  graphicsOfferSpaceReleased = false;
+  graphicsSceneOffered = false;
   pendingPresentationTrace = false;
   authoritativePresentationUrgent = false;
   displaySurfaceReplacementPending = false;
@@ -3525,9 +3527,9 @@ function observeViewerPresentation(): void {
   const terminal = wasmTerminal;
   if (terminal === null) return;
   const viewer = terminal.viewer;
-  if (graphicsOfferSpaceReleased) {
-    graphicsOfferSpaceReleased = false;
-    retryWaitingGraphicsAsset();
+  if (graphicsSceneOffered) {
+    graphicsSceneOffered = false;
+    graphicsTiles.pump();
   }
   const generation = viewer.generation();
   if (displayEpoch.generation !== generation) {
@@ -3670,7 +3672,7 @@ function applyLineageFence(fence: FrameRingFence): void {
   pendingPresentationTrace = false;
   authoritativePresentationUrgent = false;
   graphicsPresentationDirty = false;
-  graphicsOfferSpaceReleased = false;
+  graphicsSceneOffered = false;
   activeSessionEpoch = fence.lineage;
   activeFrameFenceToken = fence.token;
   graphicsEpoch = fence.lineage;
@@ -3683,7 +3685,7 @@ function applyLineageFence(fence: FrameRingFence): void {
   if (receivedGeometryState?.epoch !== fence.lineage) receivedGeometryState = null;
   graphicsOwner = crypto.randomUUID();
   observedLinkRevision = -1;
-  retireWaitingGraphicsAsset();
+  graphicsTiles.clear();
   graphicsResidents.clear();
   renderer?.clearGraphics();
   terminal.viewer.fence(viewerNowMs(), fence.lineage);
@@ -3718,65 +3720,55 @@ function drainViewerOutputs(): void {
   }
 }
 
-async function acceptClientGraphicsAsset(asset: ClientGraphicsAsset): Promise<void> {
-  const terminal = wasmTerminal;
-  const target = renderer;
-  try {
-    if (
-      terminal === null ||
-      target === null ||
-      asset.lineage !== activeSessionEpoch ||
-      asset.frameFenceToken !== activeFrameFenceToken ||
-      asset.epoch !== graphicsEpoch
-    ) {
-      consumeClientGraphicsAsset(asset, false);
-      return;
-    }
-    if (asset.asset === 1) {
-      terminal.viewer.graphics_manifest(viewerNowMs(), asset.epoch, asset.key, asset.bytes);
-      observeViewerPresentation();
-      drainViewerOutputs();
-      wakeGraphics();
-      armViewerDeadline();
-      consumeClientGraphicsAsset(asset, true);
-      return;
-    }
-    const bitmap = await createImageBitmap(
-      new Blob([asset.bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' }),
-    );
-    if (
-      wasmTerminal !== terminal ||
-      renderer !== target ||
-      asset.lineage !== activeSessionEpoch ||
-      asset.frameFenceToken !== activeFrameFenceToken
-    ) {
-      bitmap.close();
-      consumeClientGraphicsAsset(asset, false);
-      return;
-    }
-    if (!target.graphicsTileCapacity()) {
-      if (waitingGraphicsAsset !== null) {
-        bitmap.close();
-        throw new Error('session exceeded graphics delivery credit');
-      }
-      waitingGraphicsAsset = { asset, bitmap, target };
-      return;
-    }
-    if (target.offerGraphicsTile(asset.key, bitmap)) wakeGraphics();
-    consumeClientGraphicsAsset(asset, true);
-  } finally {
-    asset.bytes.fill(0);
+function currentGraphicsAsset(asset: ClientGraphicsAsset): boolean {
+  return (
+    wasmTerminal !== null &&
+    renderer !== null &&
+    asset.lineage === activeSessionEpoch &&
+    asset.frameFenceToken === activeFrameFenceToken &&
+    asset.epoch === graphicsEpoch
+  );
+}
+
+const graphicsTiles = new TileDecoders<ClientGraphicsAsset>({
+  workers: decoderCount(navigator.hardwareConcurrency || 1),
+  startWorker: () =>
+    new Worker(new URL('./graphics-worker.ts', import.meta.url), {
+      type: 'module',
+      name: 'graphics',
+    }),
+  wanted: (asset) => currentGraphicsAsset(asset) && renderer?.wantsGraphicsTile(asset.key) === true,
+  space: () => renderer?.graphicsTileSpace() ?? 0,
+  settled(asset, pixels): void {
+    const taken =
+      pixels !== null &&
+      currentGraphicsAsset(asset) &&
+      renderer?.offerGraphicsTile(asset.key, pixels) === true;
+    if (taken) wakeGraphics();
+    consumeClientGraphicsAsset(asset, taken);
+  },
+  failed: reportFatal,
+});
+
+function acceptClientGraphicsAsset(asset: ClientGraphicsAsset): void {
+  if (asset.asset === 0) {
+    graphicsTiles.push(asset);
+    return;
   }
+  const terminal = wasmTerminal;
+  const current = currentGraphicsAsset(asset);
+  if (current && terminal !== null) {
+    terminal.viewer.graphics_manifest(viewerNowMs(), asset.epoch, asset.key, asset.bytes);
+    observeViewerPresentation();
+    drainViewerOutputs();
+    wakeGraphics();
+    armViewerDeadline();
+  }
+  asset.bytes.fill(0);
+  consumeClientGraphicsAsset(asset, current);
 }
-interface WaitingGraphicsAsset {
-  asset: ClientGraphicsAsset;
-  bitmap: ImageBitmap;
-  target: GpuRenderer;
-}
-let waitingGraphicsAsset: WaitingGraphicsAsset | null = null;
-let graphicsPresentationDirty = false;
-let graphicsOfferSpaceReleased = false;
-/** Return the asset's delivery credit; `taken` says the viewer or renderer holds it. */
+
+/** Say the asset is settled; `taken` says the viewer or renderer holds it. */
 function consumeClientGraphicsAsset(asset: ClientGraphicsAsset, taken: boolean): void {
   ringWakePort?.postMessage({
     kind: 'client_graphics_consumed',
@@ -3786,29 +3778,10 @@ function consumeClientGraphicsAsset(asset: ClientGraphicsAsset, taken: boolean):
     taken,
   } satisfies TerminalToTransportPeer);
 }
-function retryWaitingGraphicsAsset(): void {
-  const waiting = waitingGraphicsAsset;
-  if (waiting === null) return;
-  if (
-    waiting.asset.lineage !== activeSessionEpoch ||
-    waiting.asset.frameFenceToken !== activeFrameFenceToken ||
-    renderer !== waiting.target
-  ) {
-    retireWaitingGraphicsAsset();
-    return;
-  }
-  if (!waiting.target.graphicsTileCapacity()) return;
-  waitingGraphicsAsset = null;
-  if (waiting.target.offerGraphicsTile(waiting.asset.key, waiting.bitmap)) wakeGraphics();
-  consumeClientGraphicsAsset(waiting.asset, true);
-}
-function retireWaitingGraphicsAsset(): void {
-  const waiting = waitingGraphicsAsset;
-  waitingGraphicsAsset = null;
-  if (waiting === null) return;
-  waiting.bitmap.close();
-  consumeClientGraphicsAsset(waiting.asset, false);
-}
+
+let graphicsPresentationDirty = false;
+/** The viewer has shown the renderer another scene, so other tiles may be wanted. */
+let graphicsSceneOffered = false;
 
 let observedLinkRevision = -1;
 

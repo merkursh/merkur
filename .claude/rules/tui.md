@@ -39,11 +39,11 @@ The session, the viewer and the native driver under it are the client core's (`c
   the changed cells. Local chrome never writes `ED`/`2J` to the host; tmux redraws a
   popup between pty reads, so a clear-then-repaint flashes blank. A remote frame
   invalidates the chrome; local chrome paints explicit RGB or the host default only.
-- `merkur_tui::graphics` prepares clipped rasters in host pixels from verified PNG tiles.
-  Uploads have process-wide identities and explicit Kitty acknowledgements. A complete
+- `merkur_tui::graphics` prepares clipped rasters in host pixels from verified tiles and
+  sends the host only those. Uploads have process-wide identities and explicit Kitty acknowledgements. A complete
   prepared scene replaces placements together; tab hiding retains uploads, while closing,
   lineage changes and retirement delete them. Retirement also revokes viewer residency.
-  Native encoded and raster pixels share a 128 MiB working-set budget. PNG decoding
+  Native encoded and raster pixels share a 128 MiB working-set budget. Tile decoding
   and pixel preparation run on a lazy worker; completion wakes the UI without a timer.
   Reservations follow live buffers through cancellation and completion queues.
 - `merkur-tui connect` reads its password with echo disabled on a separately opened

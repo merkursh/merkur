@@ -42,3 +42,6 @@ tools/bazel/rust/audit_tool/data.bzl linguist-generated
 tools/bazel/wasm/bindgen_source/bindgen_units.bzl linguist-generated
 tools/bazel/wasm/bindgen_source/data.bzl linguist-generated
 tools/bazel/packaging/rust-providers.bzl linguist-generated
+
+# Pixels, whatever bytes they begin with
+packages/graphics-wasm/test-vectors/* binary

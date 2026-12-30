@@ -125,7 +125,7 @@ async function harness() {
     observedViewerPresentations: terminal.viewer.applied_presentations(),
     observedPresentationRevision: terminal.presentationRevision(),
     self: { postMessage() {} },
-    graphicsOfferSpaceReleased: false,
+    graphicsSceneOffered: false,
     graphicsPresentationDirty: false,
     graphicsResidents: new Set(),
     noteViewerLinkDefinitions() {},

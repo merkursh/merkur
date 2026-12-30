@@ -1,4 +1,8 @@
-// Run the generated corpus in an isolated module worker in each browser engine.
+// Decode a corpus of tiles in a module worker of each browser engine.
+//
+//   cargo run --release -p merkur-image-worker --example tile-codec-bench -- \
+//     test-results/graphics-codec-fixtures
+//   bun run bench:graphics-codec:browser [chromium|firefox|webkit ...]
 import path from 'node:path';
 import { chromium, firefox, webkit } from '@playwright/test';
 
@@ -25,12 +29,6 @@ const server = Bun.serve({
       return new Response('<!doctype html><title>Tile codec measurement</title>', { headers });
     if (url.pathname === '/worker.js')
       return new Response(worker, { headers: { ...headers, 'Content-Type': 'text/javascript' } });
-    if (url.pathname === '/graphics_codec_probe_bg.wasm') {
-      return new Response(
-        Bun.file(path.join(root, 'packages/graphics-codec-probe/pkg/graphics_codec_probe_bg.wasm')),
-        { headers },
-      );
-    }
     if (url.pathname === '/graphics_wasm_bg.wasm') {
       return new Response(
         Bun.file(path.join(root, 'packages/graphics-wasm/pkg/graphics_wasm_bg.wasm')),
@@ -45,9 +43,13 @@ const server = Bun.serve({
     return new Response(null, { status: 404 });
   },
 });
+const named = process.argv.slice(2);
+const engines = [chromium, firefox, webkit].filter(
+  (engine) => named.length === 0 || named.includes(engine.name()),
+);
 const results = [];
 try {
-  for (const engine of [chromium, firefox, webkit]) {
+  for (const engine of engines) {
     const browser = await engine.launch();
     try {
       const page = await browser.newPage();

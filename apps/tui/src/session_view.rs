@@ -342,32 +342,27 @@ impl SessionView {
         Ok(())
     }
 
-    pub fn graphics_reply(
-        &mut self,
-        now_ms: f64,
-        reply: &crate::host_input::Reply,
-    ) -> io::Result<()> {
+    pub fn graphics_reply(&mut self, reply: &crate::host_input::Reply) -> io::Result<()> {
         if let crate::host_input::Reply::Graphics {
             image,
             placement,
             result,
         } = reply
-            && let Some((epoch, key)) = self.graphics.reply(
+        {
+            self.dirty |= self.graphics.reply(
                 *image,
                 *placement,
                 result.as_ref().map(|_| ()).map_err(String::as_str),
-            )?
-        {
-            if let Some(key) = key {
-                self.viewer.set_graphics_resident(now_ms, epoch, &key, true);
-            }
-            self.dirty = true;
+            )?;
         }
         Ok(())
     }
 
-    pub fn graphics_completed(&mut self) -> io::Result<()> {
+    pub fn graphics_completed(&mut self, now_ms: f64) -> io::Result<()> {
         self.dirty |= self.graphics.completed()?;
+        for (epoch, key) in self.graphics.decoded() {
+            self.viewer.set_graphics_resident(now_ms, epoch, &key, true);
+        }
         Ok(())
     }
 
